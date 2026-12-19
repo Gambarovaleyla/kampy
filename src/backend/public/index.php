@@ -1,0 +1,236 @@
+<?php
+declare(strict_types=1);
+
+use Kampy\AccountService;
+use Kampy\ApiError;
+use Kampy\AuthService;
+use Kampy\CampusService;
+use Kampy\Config;
+use Kampy\Database;
+use Kampy\EmailVerificationService;
+use Kampy\Mailer;
+use Kampy\RateLimiter;
+use Kampy\Request;
+
+spl_autoload_register(static function (string $class): void {
+    $prefix = 'Kampy\\';
+    if (str_starts_with($class, $prefix)) {
+        require dirname(__DIR__) . '/src/' . substr($class, strlen($prefix)) . '.php';
+    }
+});
+
+date_default_timezone_set('UTC');
+header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store');
+header('X-Content-Type-Options: nosniff');
+
+$config = new Config(dirname(__DIR__) . '/.env');
+$origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+if ($origin !== '' && $origin === $config->get('APP_ALLOWED_ORIGIN')) {
+    header('Access-Control-Allow-Origin: ' . $origin);
+    header('Vary: Origin');
+    header('Access-Control-Allow-Headers: Content-Type, Authorization');
+    header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+}
+
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$path = rtrim(parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/', '/');
+$basePath = rtrim($config->get('APP_BASE_PATH'), '/');
+if ($basePath !== '' && str_starts_with($path, $basePath . '/')) {
+    $path = substr($path, strlen($basePath));
+}
+
+if ($method === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
+
+function respond(array $data, int $status = 200): never
+{
+    http_response_code($status);
+    echo json_encode(['data' => $data], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+    exit;
+}
+
+try {
+    if ($method === 'GET' && $path === '/api/v1/health') {
+        respond(['service' => 'kampy', 'status' => 'ok']);
+    }
+    $route = $method . ' ' . $path;
+    if (!in_array($route, [
+        'GET /api/v1/universities', 'GET /api/v1/help', 'POST /api/v1/auth/register', 'POST /api/v1/auth/login',
+        'POST /api/v1/auth/refresh', 'POST /api/v1/auth/logout', 'GET /api/v1/me',
+        'GET /api/v1/feed', 'POST /api/v1/posts', 'GET /api/v1/activities',
+        'POST /api/v1/auth/email/send', 'POST /api/v1/auth/email/verify',
+        'POST /api/v1/auth/backup-email/send', 'POST /api/v1/auth/backup-email/verify', 'POST /api/v1/auth/backup-email/cancel',
+        'POST /api/v1/auth/password/forgot', 'POST /api/v1/auth/password/reset', 'POST /api/v1/auth/student-email/check',
+        'POST /api/v1/profile', 'GET /api/v1/preferences', 'POST /api/v1/preferences',
+        'POST /api/v1/auth/password/change', 'POST /api/v1/auth/logout-others',
+        'GET /api/v1/feedback', 'POST /api/v1/feedback',
+        'GET /api/v1/notifications', 'GET /api/v1/notifications/count', 'POST /api/v1/notifications/read',
+        'POST /api/v1/notifications/read-all', 'POST /api/v1/notifications/device', 'POST /api/v1/notifications/device/remove',
+    ], true)) {
+        throw new ApiError(404, 'not_found', 'Bu API adresi bulunamadı.');
+    }
+
+    $campusRoutes = ['GET /api/v1/feed', 'POST /api/v1/posts', 'GET /api/v1/activities'];
+    $emailRoutes = ['POST /api/v1/auth/email/send', 'POST /api/v1/auth/email/verify'];
+    $backupRoutes = ['POST /api/v1/auth/backup-email/send', 'POST /api/v1/auth/backup-email/verify', 'POST /api/v1/auth/backup-email/cancel'];
+    $passwordRoutes = ['POST /api/v1/auth/password/forgot', 'POST /api/v1/auth/password/reset'];
+    $accountRoutes = ['POST /api/v1/profile', 'GET /api/v1/preferences', 'POST /api/v1/preferences',
+        'POST /api/v1/auth/password/change', 'POST /api/v1/auth/logout-others', 'GET /api/v1/feedback', 'POST /api/v1/feedback'];
+    $notificationRoutes = ['GET /api/v1/notifications', 'GET /api/v1/notifications/count', 'POST /api/v1/notifications/read',
+        'POST /api/v1/notifications/read-all', 'POST /api/v1/notifications/device', 'POST /api/v1/notifications/device/remove'];
+    $protectedRoutes = [...$campusRoutes, ...$emailRoutes, ...$backupRoutes, ...$accountRoutes, ...$notificationRoutes, 'GET /api/v1/me', 'POST /api/v1/auth/logout'];
+    $token = in_array($route, $protectedRoutes, true) ? Request::bearerToken() : null;
+
+    $db = Database::connect($config);
+    $auth = new AuthService($db);
+    $rateLimiter = new RateLimiter($db, $config->get('RATE_LIMIT_SECRET') ?: ($config->get('EMAIL_VERIFICATION_SECRET') ?: $config->get('DB_PASSWORD')));
+    $rateLimiter->checkIp($route, $_SERVER['REMOTE_ADDR'] ?? null);
+    $session = $token !== null ? $auth->authenticatedUser($token) : null;
+    if ($session) $rateLimiter->checkUser($route, (string) $session['user_id']);
+
+    $input = [];
+    if (in_array($route, ['POST /api/v1/auth/register', 'POST /api/v1/auth/login', ...$passwordRoutes], true)) {
+        $input = Request::json();
+        $rateLimiter->checkEmail($route, $input['email'] ?? null, $_SERVER['REMOTE_ADDR'] ?? null);
+    }
+
+    if (in_array($route, $notificationRoutes, true)) {
+        $userId = (string) $session['user_id'];
+        $auth->requireVerified($auth->profile($userId));
+        $notifications = new \Kampy\NotificationService($db);
+        switch ($route) {
+            case 'GET /api/v1/notifications':
+                respond($notifications->inbox($userId));
+            case 'GET /api/v1/notifications/count':
+                respond(['unread_count' => $notifications->unreadCount($userId)]);
+            case 'POST /api/v1/notifications/read':
+                $notifications->markRead($userId, Request::json()['id'] ?? null);
+                respond(['unread_count' => $notifications->unreadCount($userId)]);
+            case 'POST /api/v1/notifications/read-all':
+                $notifications->markAllRead($userId);
+                respond(['unread_count' => $notifications->unreadCount($userId)]);
+            case 'POST /api/v1/notifications/device':
+                $notifications->registerDevice($session, Request::json());
+                respond(['success' => true]);
+            case 'POST /api/v1/notifications/device/remove':
+                $notifications->unregisterDevice($session, Request::json()['token'] ?? null);
+                respond(['success' => true]);
+        }
+    }
+
+    if (in_array($route, $accountRoutes, true)) {
+        $userId = (string) $session['user_id'];
+        $profile = new \Kampy\ProfileService($db);
+        $feedback = new \Kampy\FeedbackService($db);
+        switch ($route) {
+            case 'POST /api/v1/profile':
+                $profile->update($userId, Request::json());
+                respond(['user' => $auth->profile($userId)]);
+            case 'GET /api/v1/preferences':
+                respond(['preferences' => $profile->preferences($userId)]);
+            case 'POST /api/v1/preferences':
+                respond(['preferences' => $profile->updatePreferences($userId, Request::json())]);
+            case 'POST /api/v1/auth/password/change':
+                respond($auth->changePassword($session, Request::json()));
+            case 'POST /api/v1/auth/logout-others':
+                $auth->logoutOtherSessions($session);
+                respond(['success' => true]);
+            case 'GET /api/v1/feedback':
+                respond(['feedback' => $feedback->history($userId)]);
+            case 'POST /api/v1/feedback':
+                respond($feedback->submit($userId, Request::json()), 201);
+        }
+    }
+
+    if (in_array($route, $backupRoutes, true) || in_array($route, $passwordRoutes, true)) {
+        $account = new AccountService($db, new Mailer($config), $config, $auth);
+        if ($route === 'POST /api/v1/auth/password/forgot') {
+            $account->forgotPassword($input['email'] ?? null);
+            respond(['sent' => true]);
+        }
+        if ($route === 'POST /api/v1/auth/password/reset') {
+            respond($account->resetPassword($input));
+        }
+        $userId = (string) $session['user_id'];
+        if ($route === 'POST /api/v1/auth/backup-email/send') {
+            respond(['sent_to' => $account->sendBackupCode($userId, Request::json()['email'] ?? null), 'resend_after' => EmailVerificationService::RESEND_AFTER]);
+        }
+        if ($route === 'POST /api/v1/auth/backup-email/verify') {
+            $account->verifyBackup($userId, Request::json()['code'] ?? null);
+        } else {
+            $account->cancelPendingBackup($userId);
+        }
+        respond(['user' => $auth->profile($userId)]);
+    }
+
+    if (in_array($route, $emailRoutes, true)) {
+        $userId = (string) $session['user_id'];
+        $verification = new EmailVerificationService($db, new Mailer($config), $config);
+        if ($route === 'POST /api/v1/auth/email/send') {
+            $verification->send($userId);
+            respond(['sent' => true, 'resend_after' => EmailVerificationService::RESEND_AFTER]);
+        }
+        $verification->verify($userId, Request::json()['code'] ?? null);
+        respond(['user' => $auth->profile($userId)]);
+    }
+
+    if (in_array($route, $campusRoutes, true)) {
+        $viewer = $auth->profile((string) $session['user_id']);
+        $auth->requireVerified($viewer);
+        $campus = new CampusService($db);
+        switch ($route) {
+            case 'GET /api/v1/feed':
+                respond(['posts' => $campus->feed($viewer)]);
+            case 'POST /api/v1/posts':
+                respond($campus->createPost($viewer, Request::json()), 201);
+            case 'GET /api/v1/activities':
+                respond(['activities' => $campus->activities($viewer)]);
+        }
+    }
+
+    switch ($route) {
+        case 'GET /api/v1/help':
+            respond(['faq' => \Kampy\FeedbackService::faq()]);
+        case 'GET /api/v1/universities':
+            $result = $db->query('SELECT id, name, short_name, slug, city FROM universities WHERE is_enabled = 1 ORDER BY name');
+            respond(['universities' => $result->fetchAll()]);
+        case 'POST /api/v1/auth/student-email/check':
+            respond(['university' => \Kampy\StudentEmailRules::describe($db, Request::json()['email'] ?? null)]);
+        case 'POST /api/v1/auth/register':
+            $result = $auth->register($input);
+            // The first code goes out with the sign-up, so the student lands on a screen that already has one.
+            // A mail failure does not undo the account: the app offers "resend" right away.
+            try {
+                (new EmailVerificationService($db, new Mailer($config), $config))->send($result['user']['id']);
+                $result['verification'] = ['sent' => true, 'resend_after' => EmailVerificationService::RESEND_AFTER];
+            } catch (ApiError) {
+                $result['verification'] = ['sent' => false, 'resend_after' => 0];
+            }
+            respond($result, 201);
+        case 'POST /api/v1/auth/login':
+            respond($auth->login($input));
+        case 'POST /api/v1/auth/refresh':
+            respond($auth->refresh(Request::json()));
+        case 'POST /api/v1/auth/logout':
+            $auth->logout($token);
+            respond(['success' => true]);
+        case 'GET /api/v1/me':
+            respond(['user' => $auth->profile((string) $session['user_id'])]);
+    }
+} catch (ApiError $error) {
+    http_response_code($error->status);
+    $body = ['code' => $error->errorCode, 'message' => $error->getMessage()];
+    if ($error->retryAfter !== null) {
+        header('Retry-After: ' . $error->retryAfter);
+        $body['retry_after'] = $error->retryAfter;
+    }
+    echo json_encode(['error' => $body], JSON_UNESCAPED_UNICODE);
+} catch (Throwable $error) {
+    // Error details stay in the server log; responses never include database credentials.
+    error_log('Kampy API: ' . get_class($error) . ' (' . $error->getCode() . ')');
+    http_response_code(503);
+    echo json_encode(['error' => ['code' => 'service_unavailable', 'message' => 'Servis şu anda kullanılamıyor.']], JSON_UNESCAPED_UNICODE);
+}

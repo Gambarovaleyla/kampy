@@ -1,0 +1,49 @@
+{
+  "expo": {
+    "name": "Kampy",
+    "slug": "kampy",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./src/mobile/assets/icon.png",
+    "scheme": "kampy",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.lulusolutions.kampy"
+    },
+    "android": {
+      "package": "com.lulusolutions.kampy"
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-notifications",
+        {
+          "color": "#2F5583",
+          "defaultChannel": "campus"
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#213A57",
+          "image": "./src/mobile/assets/splash.png",
+          "resizeMode": "cover",
+          "enableFullScreenImage_legacy": true,
+          "android": {
+            "image": "./src/mobile/assets/icon.png",
+            "imageWidth": 228,
+            "resizeMode": "contain",
+            "backgroundColor": "#213A57"
+          }
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "735a9828-9062-41af-b73b-b1a349ffb380"
+      }
+    },
+    "owner": "jeuff"
+  }
+}

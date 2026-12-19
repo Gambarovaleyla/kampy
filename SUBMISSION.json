@@ -1,0 +1,16 @@
+{
+  "project_name": "Kampy - Üniversite Öğrencileri İçin Kampüs Sosyal Ağı",
+  "live_url": "",
+  "health_endpoint": "https://lulusolutions.com.tr/backend/kampy/api/v1/health",
+  "repo_url": "",
+  "ci_run_url": "",
+  "demo_video_url": "",
+  "demo_timestamps": {
+    "live_product_walkthrough": "",
+    "core_logic_and_error_case": "",
+    "ci_cd_and_ai_workflow": ""
+  },
+  "tech_stack": ["Expo", "React Native", "TypeScript", "PHP", "MySQL", "Docker", "GitHub Actions"],
+  "ai_tools_used": ["Codex"],
+  "team_members": []
+}

@@ -1,0 +1,156 @@
+# Kampy
+
+Doğrulanmış üniversite öğrencileri için kampüs merkezli sosyal ağ.
+
+## Altyapı
+
+- Mobil uygulama Expo SDK 58 / React Native 0.88 / TypeScript kullanır.
+- API, PHP 8.2+ ve PDO üzerine kurulur.
+- Veritabanı MySQL 8.0+ (InnoDB, UTF-8) kullanır.
+- Öğrenci doğrulaması öğrenci e-postasıyla yapılır; `student_memberships` tablosu ve erişim kontrolü bulunur.
+- Tasarımın mavi renk paleti `src/mobile/theme.ts` dosyasındadır.
+
+## Canlı Kampy sunucusu
+
+Veridyen'deki API `https://lulusolutions.com.tr/backend/kampy/api/v1` adresinde yayında. Mobil uygulama varsayılan olarak bu adrese bağlanır.
+
+- MySQL bağlantı bilgileri ve SMTP kimlik bilgileri sunucunun özel ortam yapılandırmasında tutulur.
+- PHP kaynakları web belge kökünün dışındaki özel dizindedir. Herkese açık dizinde yalnızca API giriş noktası bulunur.
+- Doğrulama e-postaları SSL/TLS üzerinden yapılandırılan SMTP hizmetiyle gönderilir.
+
+Mobil uygulamayı canlı API ile başlatmak için proje kökünde `npx expo start` komutunu çalıştır.
+
+## Yerel geliştirme
+
+### Docker ile API ve MySQL
+
+Docker kuruluysa proje kökünde şu komutla yeni bir yerel veritabanı ve API başlatılabilir:
+
+```bash
+docker compose up --build -d --wait
+```
+
+API sağlık kontrolü `http://localhost:8000/api/v1/health` adresindedir. Numaralı SQL göçleri ilk veritabanı açılışında uygulanır. Mobil istemci için proje kökündeki `.env` içinde `EXPO_PUBLIC_API_URL` değerini cihazın erişebileceği API adresine ayarla ve `npm start` komutunu çalıştır. E-posta doğrulaması için SMTP ve `EMAIL_VERIFICATION_SECRET` ayarları da gereklidir. Docker ortamındaki değişkenler kök `.env` dosyasından alınır.
+
+Kaynak düzeni `src/mobile/` (Expo uygulaması), `src/backend/` (PHP API ve SQL), `docs/` (proje belgeleri) ve `tests/` (otomatik testler) şeklindedir.
+
+### 1. Veritabanı
+
+MySQL 8 çalışan bir sunucuda Kampy için ayrı bir veritabanı oluştur. Veritabanı karakter kümesi `utf8mb4`, sıralaması `utf8mb4_unicode_ci` olmalı.
+
+```sql
+CREATE DATABASE kampy CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+```
+
+Bu boş veritabanına sırasıyla şu SQL dosyalarını uygula:
+
+1. `src/backend/database/001_initial_schema.sql`
+2. `src/backend/database/002_seed_reference_data.sql`
+3. `src/backend/database/003_email_verification.sql`
+4. `src/backend/database/004_turkey_universities.sql`
+5. `src/backend/database/005_student_verification.sql`
+6. `src/backend/database/006_student_email_verification.sql`
+7. `src/backend/database/007_student_email_signup.sql` (SheerID kalıntılarını ve ayrı öğrenci e-postası tablosunu kaldırır, yedek e-posta ekler)
+8. `src/backend/database/008_account_codes.sql` (yedek e-posta ve şifre sıfırlama kodları)
+9. `src/backend/database/009_more_student_email_domains.sql` (24 üniversitenin daha öğrenci e-posta kuralı, kaynaklarıyla)
+10. `src/backend/database/010_third_round_student_email_domains.sql` (104 üniversitenin daha öğrenci e-posta kuralı, kaynaklarıyla)
+11. `src/backend/database/011_campus_only.sql` (Türkiye geneli kapsamı kaldırır; gönderi ve etkinlikler yalnızca kendi kampüsünde görünür)
+12. `src/backend/database/012_account_preferences_feedback.sql` (hesap tercihleri ve geri bildirim kayıtları)
+13. `src/backend/database/013_notification_delivery.sql` (kampüs bildirimleri, oturumla ilişkili cihazlar ve push kuyruğu)
+14. `src/backend/database/014_api_rate_limits.sql` (sunucu tarafında atomik istek sınırları)
+
+`src/backend/.env.example` dosyasını `src/backend/.env` adıyla kopyala ve MySQL bağlantı bilgilerini gir. İlk göç yalnızca yeni veritabanına uygulanır.
+
+### 2. PHP API
+
+PHP'de PDO MySQL sürücüsünü (`pdo_mysql`) etkinleştir. Proje kökünden geliştirici sunucusunu başlat:
+
+```powershell
+php -S 127.0.0.1:8000 -t src/backend/public src/backend/public/index.php
+```
+
+Windows'ta PHP yapılandırma dosyası yüklenmemişse mevcut sürücüyü sadece bu işlem için etkinleştirebilirsin.
+
+```powershell
+$kampyPhpExtensions = Join-Path (Split-Path (Get-Command php).Source) 'ext'
+php -d "extension_dir=$kampyPhpExtensions" -d extension=pdo_mysql -S 127.0.0.1:8000 -t src/backend/public src/backend/public/index.php
+```
+
+API sağlık kontrolü `http://127.0.0.1:8000/api/v1/health` adresindedir. Üniversite listesini `GET /api/v1/universities` üzerinden kontrol edebilirsin. Sağlık adresi PHP uygulamasının çalıştığını, üniversite listesi ise veritabanı bağlantısını doğrular.
+
+Yayın ortamında API için ayrı alan adı ve HTTPS kullan. Web sunucusunun belge kökü `src/backend/public` olmalı. `.env`, kaynak kodu ve SQL dosyaları web erişimine açılmamalı.
+
+### 3. Mobil uygulama
+
+```powershell
+npm install
+Copy-Item .env.example .env
+npm start
+```
+
+Yerel PHP API ile geliştirmek için mobil `.env` dosyasındaki API adresini `http://127.0.0.1:8000/api/v1` olarak değiştir. Backend'in `APP_BASE_PATH` ayarı yerel geliştirmede boş olmalı.
+
+Expo Go ile fiziksel telefonda çalıştırırken `.env` içindeki `EXPO_PUBLIC_API_URL` değerinde bilgisayarının yerel ağ IP adresini kullan. PHP geliştirici sunucusunu `0.0.0.0:8000` üzerinde başlat. Android emülatöründe ana makine için `10.0.2.2:8000` kullan.
+
+TypeScript denetimi `npm run typecheck` komutuyla çalıştırılabilir.
+
+PHP birim testleri `php tests/unit/student_email_test.php`, `php tests/unit/account_validation_test.php` ve `php tests/unit/notification_validation_test.php` komutlarıyla çalıştırılır. API ve MySQL çalışırken Git Bash üzerinden `bash tests/integration/api.sh` komutuyla entegrasyon testleri yürütülür. Docker yerel test ortamında `docker compose exec -T api php < tests/integration/account_test.php` komutu hesap ve bildirim uçlarını test eder.
+
+## İlk API uçları
+
+| Yöntem | Adres | Erişim |
+|---|---|---|
+| GET | `/api/v1/health` | Açık |
+| GET | `/api/v1/universities` | Açık |
+| POST | `/api/v1/auth/register` | Açık |
+| POST | `/api/v1/auth/login` | Açık |
+| POST | `/api/v1/auth/refresh` | Refresh token |
+| POST | `/api/v1/auth/logout` | Oturum |
+| POST | `/api/v1/auth/email/send` | Oturum (öğrenci e-postasına kod) |
+| POST | `/api/v1/auth/email/verify` | Oturum (öğrenciliği de doğrular) |
+| POST | `/api/v1/auth/backup-email/send` | Oturum |
+| POST | `/api/v1/auth/backup-email/verify` | Oturum |
+| POST | `/api/v1/auth/backup-email/cancel` | Oturum |
+| POST | `/api/v1/auth/password/forgot` | Açık |
+| POST | `/api/v1/auth/password/reset` | Açık (kod) |
+| GET | `/api/v1/me` | Oturum |
+| POST | `/api/v1/profile` | Oturum (ad, kullanıcı adı, biyografi) |
+| GET / POST | `/api/v1/preferences` | Oturum (bildirim tercihi) |
+| POST | `/api/v1/auth/password/change` | Oturum (mevcut şifreyle) |
+| POST | `/api/v1/auth/logout-others` | Oturum |
+| GET | `/api/v1/help` | Açık |
+| GET / POST | `/api/v1/feedback` | Oturum (kişinin kendi mesajları) |
+| GET | `/api/v1/notifications`, `/api/v1/notifications/count` | Doğrulanmış öğrenci (bildirim kutusu ve okunmamış sayı) |
+| POST | `/api/v1/notifications/read`, `/api/v1/notifications/read-all` | Doğrulanmış öğrenci (okundu işaretleme) |
+| POST | `/api/v1/notifications/device`, `/api/v1/notifications/device/remove` | Doğrulanmış öğrenci (cihaz kaydı) |
+| GET | `/api/v1/feed` | Doğrulanmış öğrenci |
+| POST | `/api/v1/posts` | Doğrulanmış öğrenci |
+| GET | `/api/v1/activities` | Doğrulanmış öğrenci |
+
+Kampy yalnızca kampüs içidir: akış, gönderiler ve etkinlikler sadece öğrencinin kendi üniversitesindeki öğrencilere görünür; Türkiye geneli bir kapsam yoktur. Üniversite istemciden alınmaz, doğrulanmış üyelikten gelir. Kayıt formu `POST /api/v1/auth/student-email/check` ile adresin üniversitesini kayıttan önce gösterir; bu uç hesabın var olup olmadığını söylemez. Kayıt ilk öğrenci e-posta kodunu kendisi gönderir; kod uçları bekleme süresini `retry_after` ile bildirir. Oturumlar kısa ömürlü erişim belirteci ve her yenilemede değişen refresh token kullanır. Belirteçler veritabanında hash olarak tutulur.
+
+## İlk geliştirme durumu
+
+Veritabanı şeması, referans üniversiteleri ve aktivite kategorileri, üyelik durumu, kayıt/giriş ve oturum altyapısı, metin gönderileri, akış ve aktivite listeleme uçları, mobil giriş/kayıt ve beş ana sekme hazırlandı.
+
+Kayıt yalnızca üniversitenin verdiği öğrenci e-posta adresiyle yapılır. Kayıtta isteğe bağlı yedek e-posta yazılabilir. Yedek adres her ihtimale karşıdır (öğrenci adresine erişilemediğinde giriş ve şifre sıfırlama için); mezuniyetten sonra kullanım sağlamaz, çünkü öğrenci doğrulaması her yıl öğrenci adresiyle yenilenmek zorundadır; bu adres `pending_backup_email` alanında bekler, uygulamada ayrı bir kodla doğrulanınca `backup_email` olur. Yedek adres hesap ayarlarından sonradan da eklenip değiştirilebilir. Üniversite, öğrenci adresinin alan adından `university_domains` kurallarıyla sunucuda belirlenir (öğrenciye özel alan adları veya belgelenmiş öğrenci kullanıcı adı kalıpları). Öğrenci adresine gönderilen altı haneli, on dakikalık kod hem e-posta sahipliğini hem öğrenciliği doğrular; doğrulama bir yıl geçerlidir ve süre dolunca aynı adrese yeni kodla yenilenir. Bir adres yalnızca bir hesapta (öğrenci ya da yedek olarak) kullanılabilir. Giriş öğrenci veya doğrulanmış yedek adresle yapılabilir. Şifre sıfırlama kodu doğrulanmış yedek adrese, yoksa öğrenci adresine gönderilir; şifre değişince bütün oturumlar kapatılır. Şifre sıfırlama ucu hesabın var olup olmadığını açığa vermez. E-posta sahipliği aktif öğrenci statüsünün resmî sorgusu değildir. Şu anda 138 üniversitenin öğrenci e-posta kuralı tanımlı (`006`, `009` ve `010`); kuralı olmayan üniversitelerin öğrencileri kayıt olamaz. Yeni kural yalnızca üniversitenin kendi sitesindeki bir kaynağa dayanarak eklenir; öğrenci ve personelin aynı alan adını paylaştığı yerlerde öğrenci numarası kalıbı (`student_local_part_pattern`) kullanılır.
+
+Üniversite kataloğu 18 Aralık 2026 tarihinde YÖK'ün [devlet](https://www.yok.gov.tr/university?type=1), [vakıf](https://www.yok.gov.tr/university?type=2) ve [vakıf meslek yüksekokulları](https://www.yok.gov.tr/university?type=3) dizininden çıkarılmıştır. YÖK ana sayfasında ayrı listelenen Milli Savunma Üniversitesi ile beraber 208 Türkiye merkezli kurum içerir. Mevcut üniversite kimlikleri korunur.
+
+Aktivite oluşturma/katılım, beğeni/yorum, ilan ve takas işlemleri, gerçek zamanlı mesajlaşma, yönetim paneli ve moderasyonun API/arayüz geliştirmeleri sonraki adımlardır. İlgili temel ilişkisel tablolar mevcut.
+
+## Bildirim sistemi
+
+Yeni kampüs gönderisi yayımlandığında, aynı üniversitedeki doğrulanmış ve bildirime izin veren diğer öğrencilere bildirim kaydedilir. Engellenmiş hesaplar ve gönderiyi oluşturan öğrenci hariç tutulur. Uygulama içi kutu ve okunmamış sayacı API üzerinden senkronize edilir. Cihaz bildirimi izni veren kullanıcılar için Expo gönderim kuyruğu oluşturulur. Çıkış yapılan veya süresi dolan oturuma bağlı cihaz kayıtları gönderimde kullanılmaz.
+
+19 Aralık 2026'da canlı veritabanına `012_account_preferences_feedback.sql` ve `013_notification_delivery.sql` uygulandı ve güncel PHP kaynakları yüklendi. Canlı PHP uygulamasının `bin/process-push.php` komutu her dakika cron ile çalışır; son başarılı çalışma zamanı özel dizindeki `push-worker-last.log` dosyasında bulunur. Expo push güvenliği etkinleştirildiyse `EXPO_PUSH_ACCESS_TOKEN` backend ortam değişkeninde tanımlanmalıdır. Yerel Docker ortamında gönderici `docker compose --profile push up -d --build` ile çalıştırılabilir.
+
+Kampy kendi [EAS projesine](https://expo.dev/accounts/jeuff/projects/kampy) bağlanmıştır. Telefonun arka planında bildirim alabilmesi için Android FCM ve iOS APNs bildirim bilgilerinin EAS üzerinde ayarlanması ve yeni cihaz uygulamasının paketlenmesi gerekir. `eas.json` içindeki `preview` profiliyle Android APK oluşturulabilir. Expo Go Android'de uzaktan push desteklenmez, ancak uygulama içi bildirim kutusu çalışır. [Expo push kurulum kılavuzu](https://docs.expo.dev/push-notifications/push-notifications-setup/)
+
+## API güvenliği
+
+Sunucu, genel API isteklerini istemci IP adresine ve doğrulanmış oturumun kullanıcı kimliğine göre sınırlandırır. Giriş, kayıt, parola kurtarma ve diğer maliyetli işlemlerde ek işlem sınırları bulunur. İstemcinin gönderdiği proxy başlıklarına güvenilmez. Sınır aşıldığında API HTTP 429 ve `Retry-After` döndürür. `/health` ve `OPTIONS` hafif durum/preflight işlemleri olarak kalır. Sayaçlar MySQL'de atomik olarak güncellenir ve süresi dolan sayaçlar cron tarafından temizlenir.
+
+PHP e-posta bağımlılığı PHPMailer 7.4.1'dir. [PHPMailer güvenlik duyuruları](https://github.com/PHPMailer/PHPMailer/security)
+
+Canlı uygulama hesabı için yalnızca ilgili veritabanında `SELECT`, `INSERT`, `UPDATE` ve `DELETE` yetkileri yeterlidir. Şema göçleri ayrı yönetim hesabından uygulanır. Ortam değişkenleri, yerel dağıtım arşivleri, anahtarlar, SQL yedekleri ve cihaz bildirim kimlik bilgileri `.gitignore` ile hariç tutulur. Public depoya yalnızca Git tarafından izlenmeye uygun dosyalar eklenmelidir.

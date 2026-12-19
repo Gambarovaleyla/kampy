@@ -1,0 +1,123 @@
+<?php
+declare(strict_types=1);
+
+namespace Kampy;
+
+use PDO;
+use Throwable;
+
+final class RateLimiter
+{
+    private const IP_LIMITS = [
+        'POST /api/v1/auth/login' => [60, 900],
+        'POST /api/v1/auth/register' => [30, 3600],
+        'POST /api/v1/auth/password/forgot' => [20, 3600],
+        'POST /api/v1/auth/password/reset' => [30, 900],
+        'POST /api/v1/auth/student-email/check' => [60, 60],
+        'POST /api/v1/auth/refresh' => [120, 60],
+    ];
+
+    private const EMAIL_LIMITS = [
+        // Kept high: anyone can send requests for someone else's address, so a low
+        // email-only limit would let an attacker lock the real owner out of their account.
+        'POST /api/v1/auth/login' => [50, 900],
+        'POST /api/v1/auth/register' => [3, 3600],
+        'POST /api/v1/auth/password/forgot' => [5, 3600],
+        'POST /api/v1/auth/password/reset' => [10, 900],
+    ];
+
+    private const USER_LIMITS = [
+        'POST /api/v1/posts' => [5, 60],
+        'POST /api/v1/feedback' => [5, 3600],
+        'POST /api/v1/auth/password/change' => [5, 900],
+        'POST /api/v1/auth/backup-email/send' => [5, 3600],
+        'POST /api/v1/auth/backup-email/verify' => [20, 3600],
+        'POST /api/v1/auth/email/send' => [5, 3600],
+        'POST /api/v1/auth/email/verify' => [20, 3600],
+        'POST /api/v1/notifications/device' => [60, 3600],
+    ];
+
+    public function __construct(private readonly PDO $db, private readonly string $secret)
+    {
+    }
+
+    public static function clientAddress(mixed $address): string
+    {
+        if (!is_string($address) || !filter_var($address, FILTER_VALIDATE_IP)) return 'unknown';
+        $packed = inet_pton($address);
+        if (strlen($packed) === 4) return inet_ntop($packed);
+        // Limit rotating IPv6 addresses within one /64. Normalize IPv4 mapped addresses separately.
+        if (substr($packed, 0, 12) === str_repeat("\0", 10) . "\xff\xff") return inet_ntop(substr($packed, 12));
+        return inet_ntop(substr($packed, 0, 8) . str_repeat("\0", 8)) . '/64';
+    }
+
+    public function checkIp(string $route, mixed $address): void
+    {
+        $ip = self::clientAddress($address);
+        $this->consume('api:ip', $ip, 300, 60);
+        if (isset(self::IP_LIMITS[$route])) {
+            [$maximum, $window] = self::IP_LIMITS[$route];
+            $this->consume('ip:' . $route, $ip, $maximum, $window);
+        }
+    }
+
+    /** Password guessing per account: strict per network, loose per address alone. */
+    private const EMAIL_IP_LIMITS = [
+        'POST /api/v1/auth/login' => [8, 900],
+    ];
+
+    public function checkEmail(string $route, mixed $email, mixed $address = null): void
+    {
+        if (!isset(self::EMAIL_LIMITS[$route]) || !is_string($email)) return;
+        $email = strtolower(trim($email));
+        if (strlen($email) > 254 || !filter_var($email, FILTER_VALIDATE_EMAIL)) return;
+        if (isset(self::EMAIL_IP_LIMITS[$route])) {
+            [$maximum, $window] = self::EMAIL_IP_LIMITS[$route];
+            $this->consume('email-ip:' . $route, $email . "\0" . self::clientAddress($address), $maximum, $window);
+        }
+        [$maximum, $window] = self::EMAIL_LIMITS[$route];
+        $this->consume('email:' . $route, $email, $maximum, $window);
+    }
+
+    public function checkUser(string $route, string $userId): void
+    {
+        $this->consume('api:user', $userId, 120, 60);
+        if (isset(self::USER_LIMITS[$route])) {
+            [$maximum, $window] = self::USER_LIMITS[$route];
+            $this->consume('user:' . $route, $userId, $maximum, $window);
+        }
+    }
+
+    /** Atomic fixed window; the transaction serializes requests for the same bucket. */
+    public function consume(string $scope, string $identity, int $maximum, int $window): void
+    {
+        $key = hash_hmac('sha256', $scope . "\0" . $identity, $this->secret);
+        $this->db->beginTransaction();
+        try {
+            $insert = $this->db->prepare('INSERT INTO api_rate_limits (bucket_key, expires_at) VALUES (?, UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE bucket_key = VALUES(bucket_key)');
+            $insert->execute([$key]);
+            $read = $this->db->prepare('SELECT request_count, expires_at FROM api_rate_limits WHERE bucket_key = ? FOR UPDATE');
+            $read->execute([$key]);
+            $row = $read->fetch();
+            $now = time();
+            $expiry = strtotime($row['expires_at'] . ' UTC');
+            $count = (int) $row['request_count'];
+            if ($expiry <= $now) {
+                $count = 0;
+                $expiry = $now + $window;
+            }
+            $allowed = $count < $maximum;
+            if ($allowed) {
+                $update = $this->db->prepare('UPDATE api_rate_limits SET request_count = ?, expires_at = ? WHERE bucket_key = ?');
+                $update->execute([$count + 1, gmdate('Y-m-d H:i:s', $expiry), $key]);
+            }
+            $this->db->commit();
+        } catch (Throwable $error) {
+            $this->db->rollBack();
+            throw $error;
+        }
+        if (!$allowed) {
+            throw new ApiError(429, 'rate_limit_exceeded', 'Çok fazla istek gönderdin. Bir süre sonra tekrar dene.', max(1, $expiry - time()));
+        }
+    }
+}
