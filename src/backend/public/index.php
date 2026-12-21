@@ -60,7 +60,7 @@ try {
     if (!in_array($route, [
         'GET /api/v1/universities', 'GET /api/v1/help', 'POST /api/v1/auth/register', 'POST /api/v1/auth/login',
         'POST /api/v1/auth/refresh', 'POST /api/v1/auth/logout', 'GET /api/v1/me',
-        'GET /api/v1/feed', 'POST /api/v1/posts', 'GET /api/v1/activities',
+        'GET /api/v1/feed', 'POST /api/v1/follow', 'POST /api/v1/like', 'POST /api/v1/posts', 'GET /api/v1/activities',
         'POST /api/v1/auth/email/send', 'POST /api/v1/auth/email/verify',
         'POST /api/v1/auth/backup-email/send', 'POST /api/v1/auth/backup-email/verify', 'POST /api/v1/auth/backup-email/cancel',
         'POST /api/v1/auth/password/forgot', 'POST /api/v1/auth/password/reset', 'POST /api/v1/auth/student-email/check',
@@ -73,7 +73,7 @@ try {
         throw new ApiError(404, 'not_found', 'Bu API adresi bulunamadı.');
     }
 
-    $campusRoutes = ['GET /api/v1/feed', 'POST /api/v1/posts', 'GET /api/v1/activities'];
+    $campusRoutes = ['GET /api/v1/feed', 'POST /api/v1/follow', 'POST /api/v1/like', 'POST /api/v1/posts', 'GET /api/v1/activities'];
     $emailRoutes = ['POST /api/v1/auth/email/send', 'POST /api/v1/auth/email/verify'];
     $backupRoutes = ['POST /api/v1/auth/backup-email/send', 'POST /api/v1/auth/backup-email/verify', 'POST /api/v1/auth/backup-email/cancel'];
     $passwordRoutes = ['POST /api/v1/auth/password/forgot', 'POST /api/v1/auth/password/reset'];
@@ -183,7 +183,11 @@ try {
         $campus = new CampusService($db);
         switch ($route) {
             case 'GET /api/v1/feed':
-                respond(['posts' => $campus->feed($viewer)]);
+                respond($campus->timeline($viewer, $_GET));
+            case 'POST /api/v1/follow':
+                respond($campus->follow($viewer, Request::json()));
+            case 'POST /api/v1/like':
+                respond($campus->like($viewer, Request::json()));
             case 'POST /api/v1/posts':
                 respond($campus->createPost($viewer, Request::json()), 201);
             case 'GET /api/v1/activities':

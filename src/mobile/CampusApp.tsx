@@ -2,9 +2,10 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Activity, api, ApiError, errorMessage, FeedbackType, Post, User } from './api';
+import { Activity, api, ApiError, errorMessage, FeedbackType, User } from './api';
 import { EditProfilePanel, FeedbackPanel, HelpPanel, PasswordPanel, SettingsPanel } from './AccountPanels';
 import { BackupEmailPanel } from './BackupEmailPanel';
+import { SocialScreen } from './SocialScreen';
 import { NotificationPanel } from './NotificationPanel';
 import { subscribeToPush, syncPushRegistration, unregisterPushDevice } from './pushNotifications';
 import {
@@ -13,7 +14,7 @@ import {
 import { colors, radius, shadow, spacing, type } from './theme';
 
 type Tab = 'home' | 'explore' | 'create' | 'activities' | 'profile';
-type Overlay = 'messages' | 'notifications' | 'backup' | 'profileEdit' | 'settings' | 'password' | 'help' | 'feedback' | 'logout' | null;
+type Overlay = 'menu' | 'member' | 'messages' | 'notifications' | 'backup' | 'profileEdit' | 'settings' | 'password' | 'help' | 'feedback' | 'logout' | null;
 const tabs: { id: Tab; label: string; icon: IconName; active: IconName }[] = [
   { id: 'home', label: 'Akış', icon: 'home-outline', active: 'home' },
   { id: 'explore', label: 'Keşfet', icon: 'compass-outline', active: 'compass' },
@@ -22,7 +23,7 @@ const tabs: { id: Tab; label: string; icon: IconName; active: IconName }[] = [
   { id: 'profile', label: 'Profil', icon: 'person-outline', active: 'person' },
 ];
 const overlayTitles: Record<Exclude<Overlay, null>, string> = {
-  messages: 'Mesajlar', notifications: 'Bildirimler', backup: 'Yedek e-posta', profileEdit: 'Profili düzenle',
+  member: 'Profil', menu: 'Menü', messages: 'Mesajlar', notifications: 'Bildirimler', backup: 'Yedek e-posta', profileEdit: 'Profili düzenle',
   settings: 'Ayarlar', password: 'Şifre değiştir', help: 'Yardım', feedback: 'Geri bildirim', logout: 'Çıkış yap',
 };
 const MAX_POST = 2000;
@@ -37,7 +38,8 @@ export function CampusApp({ user, onLogout, onSessionChanged, onUserChanged, log
   const [overlayParent, setOverlayParent] = useState<Overlay>(null);
   const [feedbackType, setFeedbackType] = useState<FeedbackType>('suggestion');
   const [accountNotice, setAccountNotice] = useState<string | null>(null);
-  const [posts, setPosts] = useState<Post[]>([]);
+  const [memberId, setMemberId] = useState('');
+  const [following, setFollowing] = useState(false);
   const [activities, setActivities] = useState<Activity[]>([]);
   const [search, setSearch] = useState('');
   const [body, setBody] = useState('');
@@ -105,15 +107,13 @@ export function CampusApp({ user, onLogout, onSessionChanged, onUserChanged, log
     setError(errorMessage(err, 'Bir sorun oluştu.'));
   }
 
-  const listTab = tab === 'home' || tab === 'explore' || tab === 'activities';
+  const listTab = tab === 'explore' || tab === 'activities';
   useEffect(() => {
     if (overlay || !listTab) return;
     let cancelled = false;
     if (!refreshing) setLoading(true);
     setError(null);
-    const load = tab === 'home'
-      ? api.feed().then(result => { if (!cancelled) setPosts(result); })
-      : api.activities().then(result => { if (!cancelled) setActivities(result); });
+    const load = api.activities().then(result => { if (!cancelled) setActivities(result); });
     load.catch(err => { if (!cancelled) handleError(err); })
       .finally(() => { if (!cancelled) { setLoading(false); setRefreshing(false); } });
     return () => { cancelled = true; };
@@ -128,6 +128,7 @@ export function CampusApp({ user, onLogout, onSessionChanged, onUserChanged, log
       await api.createPost(text);
       setBody('');
       setJustPosted(true);
+      setFollowing(false);
       setTab('home');
     } catch (err) { handleError(err); }
     finally { setPublishing(false); }
@@ -150,7 +151,7 @@ export function CampusApp({ user, onLogout, onSessionChanged, onUserChanged, log
 
   function goBack() {
     if (loggingOut) return;
-    setOverlay(overlayParent);
+    setOverlay(overlayParent ?? (['settings', 'help', 'feedback', 'logout'].includes(overlay ?? '') ? 'menu' : null));
     setOverlayParent(null);
     setError(null);
   }
@@ -170,7 +171,8 @@ export function CampusApp({ user, onLogout, onSessionChanged, onUserChanged, log
   const visibleActivities = tab === 'explore' && query
     ? activities.filter(a => `${a.title} ${a.category} ${a.location ?? ''} ${a.description}`.toLocaleLowerCase('tr-TR').includes(query))
     : activities;
-  const firstName = user.display_name.trim().split(/\s+/)[0];
+  const author = overlay === 'member' ? memberId : tab === 'profile' ? user.id : undefined;
+  const social = overlay === 'member' || (!overlay && (tab === 'home' || tab === 'profile'));
   const campusChip = <Chip icon="school" label={`${user.university_name} kampüsü`} />;
 
   return (
@@ -179,6 +181,9 @@ export function CampusApp({ user, onLogout, onSessionChanged, onUserChanged, log
         {overlay ? <>
           <BackButton onPress={goBack} />
           <Text style={[type.heading, styles.flex]}>{overlayTitles[overlay]}</Text>
+        </> : tab === 'profile' ? <>
+          <Text numberOfLines={1} style={[type.heading, styles.flex]}>{user.username ? '@' + user.username : 'Profilim'}</Text>
+          <HeaderIcon icon="menu" label="Hesap menüsü" onPress={() => setOverlay('menu')} />
         </> : <>
           <Brand size="small" />
           <View style={styles.headerActions}>
@@ -188,7 +193,27 @@ export function CampusApp({ user, onLogout, onSessionChanged, onUserChanged, log
         </>}
       </View>
 
-      <ScrollView style={styles.flex} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled"
+      {social ? <SocialScreen key={author ?? String(following)} user={user} author={author} following={!author && following}
+        notice={author === user.id ? accountNotice : !author && justPosted ? 'Gönderin paylaşıldı' :
+          !author && showLoginSuccess ? 'Giriş başarılı. Hoş geldin!' : null}
+        backupPrompt={!author && user.pending_backup_email ? (
+          <Card onPress={() => openBackup(true)} style={styles.banner}>
+            <View style={styles.bannerIcon}><Ionicons name="mail-unread-outline" size={20} color={colors.warning} /></View>
+            <View style={styles.flex}>
+              <Text style={styles.bannerTitle}>Yedek e-postanı doğrula</Text>
+              <Text style={type.small} numberOfLines={2}>{user.pending_backup_email} · Dokun, kodu hemen gönderelim.</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
+          </Card>
+        ) : null}
+        onFilter={value => { setFollowing(value); setJustPosted(false); }}
+        onProfile={id => {
+          if (id === user.id) selectTab('profile');
+          else { setMemberId(id); setOverlayParent(null); setOverlay('member'); }
+        }}
+        onEdit={() => { setAccountNotice(null); setOverlay('profileEdit'); }}
+        onCreate={() => selectTab('create')} onSessionChanged={onSessionChanged} />
+      : <ScrollView key={overlay ?? tab} style={styles.flex} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled"
         refreshControl={!overlay && listTab ? <RefreshControl refreshing={refreshing} tintColor={colors.primary}
           onRefresh={() => { setRefreshing(true); setRevision(v => v + 1); }} /> : undefined}>
 
@@ -203,10 +228,10 @@ export function CampusApp({ user, onLogout, onSessionChanged, onUserChanged, log
         }} />}
         {overlay === 'help' && <HelpPanel onFeedback={() => openFeedback('support', 'help')} />}
         {overlay === 'feedback' && <FeedbackPanel initialType={feedbackType} onError={handleError} />}
-        {accountNotice && (overlay === 'settings' || (!overlay && tab === 'profile')) &&
+        {accountNotice && overlay === 'settings' &&
           <Chip icon="checkmark-circle" tone="success" label={accountNotice} />}
         {overlay === 'notifications' && <NotificationPanel revision={notificationRevision} onCount={updateUnreadCount} onError={handleError}
-          onOpenFeed={() => { selectTab('home'); setRevision(v => v + 1); }} />}
+          onOpenFeed={() => { setFollowing(false); selectTab('home'); }} />}
         {overlay === 'messages' && <EmptyState icon="chatbubbles-outline" title="Mesajlar yakında"
           description="Kampüsündeki öğrencilerle birebir mesajlaşma çok yakında burada." />}
         {overlay === 'logout' && <Card>
@@ -215,35 +240,6 @@ export function CampusApp({ user, onLogout, onSessionChanged, onUserChanged, log
           <Button label="Çıkış yap" variant="danger" icon="log-out-outline" loading={loggingOut} onPress={onLogout} />
           <Button label="Vazgeç" variant="secondary" disabled={loggingOut} onPress={goBack} />
         </Card>}
-
-        {!overlay && tab === 'home' && <>
-          <View style={styles.greeting}>
-            <Text style={type.title}>Merhaba, {firstName}</Text>
-          </View>
-          {campusChip}
-          {showLoginSuccess && <Chip icon="checkmark-circle" tone="success" label="Giriş başarılı. Hoş geldin!" />}
-          {user.pending_backup_email && <Card onPress={() => openBackup(true)} style={styles.banner}>
-            <View style={styles.bannerIcon}><Ionicons name="mail-unread-outline" size={20} color={colors.warning} /></View>
-            <View style={styles.flex}>
-              <Text style={styles.bannerTitle}>Yedek e-postanı doğrula</Text>
-              <Text style={type.small} numberOfLines={2}>{user.pending_backup_email} · Dokun, kodu hemen gönderelim.</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
-          </Card>}
-          <Card onPress={() => selectTab('create')} style={styles.composerPrompt}>
-            <Avatar name={user.display_name} size={38} />
-            <Text style={[type.bodyMuted, styles.flex]}>Kampüsünde neler oluyor?</Text>
-            <Ionicons name="create-outline" size={20} color={colors.primary} />
-          </Card>
-          {justPosted && <Chip icon="checkmark-circle" tone="success" label="Gönderin paylaşıldı" />}
-          <ErrorMessage message={error} />
-          {loading && <Loader />}
-          {!loading && !error && posts.length === 0 && <EmptyState icon="sparkles-outline" title="İlk paylaşım senden olsun"
-            description="Bir duyuru, soru ya da kampüsten bir an paylaş.">
-            <Button label="Gönderi oluştur" icon="add" onPress={() => selectTab('create')} />
-          </EmptyState>}
-          {posts.map(post => <PostCard key={post.id} post={post} />)}
-        </>}
 
         {!overlay && (tab === 'explore' || tab === 'activities') && <>
           <View style={styles.greeting}>
@@ -288,23 +284,14 @@ export function CampusApp({ user, onLogout, onSessionChanged, onUserChanged, log
           <Button label="Paylaş" icon="paper-plane" onPress={() => void publish()} loading={publishing} disabled={!body.trim()} />
         </>}
 
-        {!overlay && tab === 'profile' && <>
-          <Card style={styles.profileCard}>
-            <Avatar name={user.display_name} size={84} />
-            <Text style={type.title}>{user.display_name}</Text>
-            {user.username && <Text style={type.bodyMuted}>@{user.username}</Text>}
-            <Text style={type.bodyMuted}>{user.university_name}</Text>
-            <Chip icon="shield-checkmark" tone="success" label="Doğrulanmış öğrenci" />
-            {user.bio ? <Text style={[type.body, styles.center]}>{user.bio}</Text> : null}
-            <Button label="Profili düzenle" variant="secondary" icon="create-outline" onPress={() => { setAccountNotice(null); setOverlay('profileEdit'); }} />
-          </Card>
+        {overlay === 'menu' && <>
           <SectionLabel>Hesap</SectionLabel>
           <Card style={styles.list}>
             <ListRow icon="school-outline" title="Öğrenci e-postası" value={user.email} />
             <View style={styles.divider} />
             <ListRow icon="shield-half-outline" title="Yedek e-posta"
               value={user.backup_email ?? (user.pending_backup_email ? `Doğrulama bekliyor · ${user.pending_backup_email}` : 'Eklenmedi')}
-              onPress={() => openBackup(false)} />
+              onPress={() => openBackup(false, 'menu')} />
           </Card>
           <SectionLabel>Uygulama</SectionLabel>
           <Card style={styles.list}>
@@ -318,7 +305,7 @@ export function CampusApp({ user, onLogout, onSessionChanged, onUserChanged, log
             <ListRow icon="log-out-outline" title="Çıkış yap" tone="danger" onPress={() => confirmLogout()} />
           </Card>
         </>}
-      </ScrollView>
+      </ScrollView>}
 
       <View style={[styles.navigation, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]} accessibilityRole="tablist">
         {tabs.map(item => {
@@ -358,21 +345,6 @@ function Loader() {
   return <View style={styles.loader}><ActivityIndicator color={colors.primary} /></View>;
 }
 
-function PostCard({ post }: { post: Post }) {
-  return (
-    <Card>
-      <View style={styles.row}>
-        <Avatar name={post.display_name} size={40} />
-        <View style={styles.flex}>
-          <Text style={styles.name}>{post.display_name}</Text>
-          <Text style={type.small}>{relativeTime(post.created_at)}</Text>
-        </View>
-      </View>
-      {post.body ? <Text style={type.body}>{post.body}</Text> : null}
-    </Card>
-  );
-}
-
 function ActivityCard({ activity }: { activity: Activity }) {
   const start = new Date(activity.starts_at);
   const full = activity.capacity !== null && activity.participant_count >= activity.capacity;
@@ -403,19 +375,9 @@ function MetaItem({ icon, text }: { icon: IconName; text: string }) {
   return <View style={styles.metaItem}><Ionicons name={icon} size={15} color={colors.primary} /><Text style={type.small} numberOfLines={1}>{text}</Text></View>;
 }
 
-function relativeTime(iso: string): string {
-  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
-  if (seconds < 60) return 'şimdi';
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} dk`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)} sa`;
-  if (seconds < 604800) return `${Math.floor(seconds / 86400)} gün`;
-  return new Date(iso).toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' });
-}
-
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
   flex: { flex: 1 },
-  center: { textAlign: 'center' },
   pressed: { opacity: 0.6 },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   header: { paddingHorizontal: spacing.lg + 2, paddingBottom: spacing.md, flexDirection: 'row', alignItems: 'center', gap: spacing.md, justifyContent: 'space-between', backgroundColor: colors.background },
@@ -428,7 +390,6 @@ const styles = StyleSheet.create({
   banner: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, backgroundColor: colors.warningTint, borderColor: colors.warningTint },
   bannerIcon: { width: 38, height: 38, borderRadius: 12, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
   bannerTitle: { fontSize: 15, fontWeight: '700', color: colors.navy },
-  composerPrompt: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingVertical: spacing.md },
   loader: { paddingVertical: spacing.xxl },
   name: { fontSize: 15, fontWeight: '700', color: colors.navy },
   search: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.lg, borderRadius: radius.full, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.hairline, minHeight: 48 },
@@ -444,7 +405,6 @@ const styles = StyleSheet.create({
   dateMonth: { fontSize: 11, fontWeight: '700', color: colors.primary, letterSpacing: 0.8 },
   meta: { gap: 6 },
   metaItem: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  profileCard: { alignItems: 'center', paddingVertical: spacing.xxl, gap: spacing.sm },
   list: { padding: 0, gap: 0, overflow: 'hidden' },
   divider: { height: 1, backgroundColor: colors.hairline, marginLeft: 64 },
   navigation: { flexDirection: 'row', alignItems: 'center', paddingTop: spacing.sm, paddingHorizontal: spacing.sm, backgroundColor: colors.surface, borderTopWidth: 1, borderTopColor: colors.hairline },

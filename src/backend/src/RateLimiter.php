@@ -27,6 +27,8 @@ final class RateLimiter
     ];
 
     private const USER_LIMITS = [
+        'POST /api/v1/like' => [120, 60],
+        'POST /api/v1/follow' => [60, 60],
         'POST /api/v1/posts' => [5, 60],
         'POST /api/v1/feedback' => [5, 3600],
         'POST /api/v1/auth/password/change' => [5, 900],

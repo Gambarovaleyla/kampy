@@ -26,7 +26,11 @@ export type Feedback = { id: string; type: FeedbackType; message: string; create
 export type FAQ = { question: string; answer: string };
 export type CampusNotification = { id: string; type: string; title: string; body: string; read: boolean; created_at: string };
 export type NotificationInbox = { notifications: CampusNotification[]; unread_count: number };
-export type Post = { id: string; body: string | null; created_at: string; display_name: string };
+export type SocialProfile = Pick<User, 'id' | 'display_name' | 'username' | 'bio'> & {
+  post_count: number; follower_count: number; following_count: number; following: boolean;
+};
+export type Timeline = { posts: Post[]; profile: SocialProfile | null; has_more: boolean };
+export type Post = { id: string; author_id: string; username: string | null; liked: boolean; like_count: number; body: string | null; created_at: string; display_name: string };
 export type Activity = {
   id: string; title: string; description: string; starts_at: string; location: string | null;
   category: string; capacity: number | null; participant_count: number;
@@ -249,9 +253,22 @@ export const api = {
     return result.user;
   },
   /** Posts from the student's own campus only. */
-  async feed(): Promise<Post[]> {
-    const result = await authenticatedRequest<{ posts: Post[] }>('/feed');
-    return result.posts;
+  async feed(author?: string, following = false, before?: string): Promise<Timeline> {
+    const query = new URLSearchParams();
+    if (author) query.set('author', author);
+    if (following) query.set('following', '1');
+    if (before) query.set('before', before);
+    const result = await authenticatedRequest<Timeline>('/feed?' + query.toString());
+    if (typeof result.has_more !== 'boolean' || (author && result.profile?.id !== author)) {
+      throw new ApiError(503, 'timeline_unavailable', 'Sunucu henüz yeni profil ve akış özelliklerini desteklemiyor.');
+    }
+    return result;
+  },
+  async follow(user_id: string, following: boolean) {
+    return (await authenticatedRequest<{ profile: SocialProfile }>('/follow', { user_id, following })).profile;
+  },
+  async like(post_id: string, liked: boolean) {
+    return authenticatedRequest<Pick<Post, 'liked' | 'like_count'>>('/like', { post_id, liked });
   },
   async createPost(body: string): Promise<void> {
     await authenticatedRequest('/posts', { body });

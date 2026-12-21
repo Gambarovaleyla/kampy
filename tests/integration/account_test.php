@@ -73,6 +73,26 @@ try {
     $fakeToken = 'ExponentPushToken[test_' . $suffix . ']';
     request('/notifications/device', 200, ['token' => $fakeToken, 'platform' => 'android'], $second);
     request('/posts', 201, ['body' => 'Notification integration test'], $changed);
+    $profilePath = '/feed?author=' . $ids[0];
+    $page = request($profilePath, 200, null, $second)['data'];
+    check($page['profile']['post_count'] === 1 && $page['profile']['id'] === $ids[0]);
+    check(!array_key_exists('email', $page['profile']) && !array_key_exists('backup_email', $page['profile']));
+    $post = $page['posts'][0];
+    check($post['author_id'] === $ids[0] && !$post['liked']);
+    foreach ([$other, $blocked] as $denied) {
+        request($profilePath, 404, null, $denied);
+        request('/follow', 404, ['user_id' => $ids[0], 'following' => true], $denied);
+        request('/like', 404, ['post_id' => $post['id'], 'liked' => true], $denied);
+    }
+    request('/follow', 422, ['user_id' => $ids[1], 'following' => true], $second);
+    foreach ([true, true, false] as $enabled) {
+        $result = request('/follow', 200, ['user_id' => $ids[0], 'following' => $enabled], $second)['data']['profile'];
+        check($result['following'] === $enabled && $result['follower_count'] === (int) $enabled);
+        $feed = request('/feed?following=1', 200, null, $second)['data']['posts'];
+        check(array_column($feed, 'id') === ($enabled ? [$post['id']] : []));
+        $reaction = request('/like', 200, ['post_id' => $post['id'], 'liked' => $enabled], $second)['data'];
+        check($reaction['liked'] === $enabled && $reaction['like_count'] === (int) $enabled);
+    }
     $inbox = request('/notifications', 200, null, $second)['data'];
     check($inbox['unread_count'] === 1 && count($inbox['notifications']) === 1);
     foreach ([$changed, $muted, $other, $blocked] as $accessToken) {
