@@ -169,11 +169,12 @@ try {
     request('/auth/refresh', 401, $retry);
     $device->execute([$fakeToken]);
     check((int) $device->fetchColumn() === 0);
-    echo "Account and notification integration checks passed.\n";
 } finally {
     foreach ($ids as $id) {
         $db->prepare('DELETE FROM notifications WHERE source_post_id IN (SELECT id FROM posts WHERE author_id = ?)')->execute([$id]);
         $db->prepare('DELETE FROM posts WHERE author_id = ?')->execute([$id]);
+        $db->prepare('DELETE FROM reports WHERE reporter_id = ?')->execute([$id]);
         $db->prepare('DELETE FROM users WHERE id = ?')->execute([$id]);
     }
 }
+echo "Account and notification integration checks passed.\n";
