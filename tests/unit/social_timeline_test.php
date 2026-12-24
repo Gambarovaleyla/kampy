@@ -6,6 +6,8 @@ use Kampy\CampusService;
 
 require __DIR__ . '/../../src/backend/src/ApiError.php';
 require __DIR__ . '/../../src/backend/src/CampusService.php';
+require __DIR__ . '/../../src/backend/src/CampusImage.php';
+require __DIR__ . '/../../src/backend/src/ProfileService.php';
 
 function expectSocial(bool $condition, string $label): void
 {
@@ -14,7 +16,12 @@ function expectSocial(bool $condition, string $label): void
 
 $db = new PDO('sqlite::memory:', null, null, [PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
 $db->sqliteCreateFunction('UTC_TIMESTAMP', fn() => '2026-01-01');
-$db->exec("CREATE TABLE profiles(user_id INTEGER, display_name, username, bio, email);
+$db->exec("CREATE TABLE profiles(user_id INTEGER, display_name, username, bio, email, avatar_key, cover_key, department_name, study_year, pinned_post_id INTEGER);
+    CREATE TABLE campus_images(storage_key TEXT PRIMARY KEY, owner_id INTEGER, post_id INTEGER, jpeg BLOB);
+    CREATE TABLE post_media(post_id INTEGER, storage_key, media_type, position INTEGER DEFAULT 0);
+    CREATE TABLE saved_posts(user_id INTEGER, post_id INTEGER, PRIMARY KEY(user_id,post_id));
+    CREATE TABLE reports(reporter_id INTEGER, target_type, target_id INTEGER, reason);
+    CREATE TABLE comments(id INTEGER PRIMARY KEY, post_id INTEGER, author_id INTEGER, body, created_at DEFAULT CURRENT_TIMESTAMP, removed_at);
     CREATE TABLE users(id INTEGER, account_status);
     CREATE TABLE student_memberships(user_id INTEGER, university_id INTEGER, status, expires_at);
     CREATE TABLE posts(id INTEGER PRIMARY KEY, author_id INTEGER, university_id INTEGER, body, created_at, removed_at);
@@ -26,7 +33,7 @@ $db->exec("CREATE TABLE profiles(user_id INTEGER, display_name, username, bio, e
     INSERT INTO blocked_users VALUES (1,4), (5,1);");
 foreach (range(1, 7) as $id) {
     $db->exec("INSERT INTO users VALUES ($id,'active');
-        INSERT INTO profiles VALUES ($id,'Student','name','bio','private');
+        INSERT INTO profiles(user_id,display_name,username,bio,email) VALUES ($id,'Student','name','bio','private');
         INSERT INTO student_memberships VALUES ($id,1,'verified','2027-01-01');
         INSERT INTO posts VALUES (100+$id,$id,1,'post','2026-01-01 00:00:00',NULL)");
 }
@@ -61,4 +68,95 @@ foreach (range(3,7) as $id) {
 expectSocial($service->like($viewer, ['post_id'=>'31','liked'=>false])['like_count'] === 0, 'unlike');
 expectSocial(!$service->follow($viewer, ['user_id'=>'2','following'=>false])['profile']['following'], 'unfollow');
 expectSocial($feed(['following'=>'1'])['posts'] === [], 'empty following feed');
+function denied(callable $fn, int $status = 404): void
+{
+    try {
+        $fn();
+    } catch (ApiError $error) {
+        expectSocial($error->status === $status, $error->errorCode);
+        return;
+    }
+    throw new RuntimeException('Unexpected access');
+}
+
+$other = ['id' => '2', 'university_id' => 1];
+$outsider = ['id' => '3', 'university_id' => 2];
+$db->exec('INSERT INTO follows VALUES (1,2),(2,1),(3,2),(4,2)');
+expectSocial(array_column($service->people($viewer, ['author'=>'2', 'list'=>'followers'])['people'], 'id') === ['1'], 'followers scope');
+expectSocial($service->people($viewer, ['author'=>'1', 'list'=>'following'])['people'][0]['id'] === '2', 'following');
+denied(fn() => $service->people($viewer, ['author'=>'2', 'list'=>'blocked']), 422);
+denied(fn() => $service->people($viewer, ['author'=>'3', 'list'=>'followers']));
+
+$service->pin($other, ['post_id'=>'1','pinned'=>true]);
+$pinned = $feed(['author'=>'2']);
+expectSocial($pinned['posts'][0]['id'] === '1' && $pinned['posts'][0]['pinned'], 'pinned first');
+$rest = $feed(['author'=>'2','before'=>$pinned['posts'][29]['id']]);
+expectSocial(array_column($rest['posts'],'id') === ['2'], 'pin excluded from later pages');
+denied(fn() => $service->pin($viewer, ['post_id'=>'1','pinned'=>true]), 422);
+$service->pin($other, ['post_id'=>'1','pinned'=>false]);
+expectSocial($feed(['author'=>'2'])['posts'][0]['id'] === '31', 'unpin');
+
+$db->exec('INSERT INTO post_likes VALUES (30,1)');
+$service->save($viewer, ['post_id'=>'31','saved'=>true]);
+expectSocial($feed(['view'=>'saved'])['posts'][0]['saved'], 'bookmark');
+expectSocial($feed(['view'=>'liked'])['posts'][0]['id'] === '30', 'my likes');
+foreach (['saved','liked'] as $view) {
+    expectSocial(!$service->timeline($other, ['view'=>$view])['posts'], 'private list');
+    denied(fn() => $feed(['view'=>$view,'author'=>'1']), 422);
+}
+$service->save($viewer, ['post_id'=>'31','saved'=>false]);
+expectSocial(!$feed(['view'=>'saved'])['posts'], 'unsave');
+denied(fn() => $service->save($outsider, ['post_id'=>'31','saved'=>true]));
+
+$editor = new Kampy\ProfileService($db);
+$form = ['display_name'=>'Deniz', 'username'=>'deniz', 'bio'=>'Merhaba'];
+denied(fn() => $editor->update('2', $form + ['study_year'=>7]), 422);
+denied(fn() => $editor->update('2', $form + ['department_name'=>str_repeat('a',121)]), 422);
+denied(fn() => $editor->update('2', $form + ['avatar'=>base64_encode('invalid')]), 422);
+$img = imagecreatetruecolor(12, 10);
+ob_start();
+imagejpeg($img);
+$jpeg = ob_get_clean();
+$photo = base64_encode($jpeg);
+$editor->update('2', $form + ['study_year'=>0,'department_name'=>'Fizik','avatar'=>$photo,'cover'=>$photo]);
+$profile = $feed(['author'=>'2'])['profile'];
+expectSocial($profile['study_year'] === 0 && $profile['department_name'] === 'Fizik', 'education');
+foreach (['avatar_key','cover_key'] as $slot) {
+    $args = ['key'=>$profile[$slot]];
+    expectSocial(getimagesizefromstring(base64_decode($service->image($viewer, $args)['jpeg']))[0] === 12, 'valid photo');
+    denied(fn() => $service->image($outsider, $args));
+}
+$editor->update('2', $form + ['avatar'=>$photo, 'cover'=>null]);
+$changed = $feed(['author'=>'2'])['profile'];
+expectSocial($changed['avatar_key'] !== $profile['avatar_key'] && $changed['cover_key'] === null, 'replace and remove');
+denied(fn() => $service->image($viewer, ['key'=>$profile['avatar_key']]));
+expectSocial((int)$db->query('SELECT COUNT(*) FROM campus_images')->fetchColumn() === 1, 'delete replaced image bytes');
+$key = Kampy\CampusImage::store($db, '2', $jpeg, '1');
+$db->prepare("INSERT INTO post_media (post_id,storage_key,media_type) VALUES (1,?,'image')")->execute([$key]);
+expectSocial(array_column($feed(['author'=>'2','view'=>'media'])['posts'],'image_key') === [$key], 'media tab');
+expectSocial($service->image($viewer, ['key'=>$key])['jpeg'] === $photo, 'media owner');
+denied(fn() => $service->image($outsider, ['key'=>$key]));
+denied(fn() => $service->reply($viewer, ['post_id'=>'1','body'=>' ']), 422);
+denied(fn() => $service->reply($outsider, ['post_id'=>'1','body'=>'hello']));
+$service->reply($viewer, ['post_id'=>'1', 'body'=>'Görüşürüz']);
+expectSocial($service->replies($other, ['post_id'=>'1'])['replies'][0]['body'] === 'Görüşürüz', 'thread');
+expectSocial($service->replies($viewer, ['author'=>'1'])['replies'][0]['post_id'] === '1', 'replies tab');
+$db->exec("UPDATE posts SET removed_at='2026-01-01' WHERE id=1");
+expectSocial(!$service->replies($viewer, ['author'=>'1'])['replies'], 'removed parent');
+denied(fn() => $service->image($viewer, ['key'=>$key]));
+$db->exec('UPDATE posts SET removed_at=NULL WHERE id=1');
+denied(fn() => $service->report($viewer, ['user_id'=>'2','reason'=>'']), 422);
+denied(fn() => $service->report($viewer, ['user_id'=>'3','reason'=>'spam']));
+$service->report($viewer, ['user_id'=>'2','reason'=>'spam']);
+expectSocial((int)$db->query("SELECT COUNT(*) FROM reports WHERE reporter_id=1 AND target_id=2 AND target_type='user'")->fetchColumn() === 1, 'report');
+denied(fn() => $service->block($viewer, ['user_id'=>'1','blocked'=>true]), 422);
+$service->block($viewer, ['user_id'=>'2','blocked'=>true]);
+denied(fn() => $feed(['author'=>'2']));
+denied(fn() => $service->timeline($other, ['author'=>'1']));
+denied(fn() => $service->image($viewer, ['key'=>$changed['avatar_key']]));
+expectSocial(!$service->replies($viewer, ['author'=>'1'])['replies'], 'blocked parent');
+expectSocial(!$service->replies($other, ['post_id'=>'1'])['replies'], 'blocked respondent');
+expectSocial(in_array('2',array_column($service->people($viewer, ['author'=>'1','list'=>'blocked'])['people'],'id'),true), 'blocked list');
+$service->block($viewer, ['user_id'=>'2','blocked'=>false]);
+expectSocial(!$feed(['author'=>'2'])['profile']['following'] && !$feed(['author'=>'1'])['profile']['follower_count'], 'unblock does not restore follows');
 echo "Social timeline checks passed.\n";

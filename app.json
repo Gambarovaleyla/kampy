@@ -17,9 +17,17 @@
     "plugins": [
       "expo-secure-store",
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "Kampy profilin ve gönderilerin için seçtiğin fotoğrafları kullanır.",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ],
+      [
         "expo-notifications",
         {
-          "color": "#2F5583",
+          "color": "#1761DC",
           "defaultChannel": "campus"
         }
       ],

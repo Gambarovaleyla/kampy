@@ -7,10 +7,10 @@ use JsonException;
 
 final class Request
 {
-    public static function json(): array
+    public static function json(int $limit = 16384): array
     {
-        $body = file_get_contents('php://input', false, null, 0, 16385);
-        if ($body === false || strlen($body) > 16384) {
+        $body = file_get_contents('php://input', false, null, 0, $limit + 1);
+        if ($body === false || strlen($body) > $limit) {
             throw new ApiError(413, 'payload_too_large', 'İstek çok büyük.');
         }
 

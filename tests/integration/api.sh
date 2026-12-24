@@ -7,11 +7,15 @@ curl --fail --silent --show-error "$base_url/universities" | php -r '$data=json_
 status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$base_url/feed")
 test "$status" = 401
 curl --fail --silent --show-error "$base_url/help" | php -r '$data=json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR); if (empty($data["data"]["faq"])) exit(1);'
-for route in preferences feedback notifications notifications/count; do
+for route in preferences feedback notifications notifications/count people image replies; do
   status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$base_url/$route")
   test "$status" = 401
 done
-echo '8 API integration checks passed.'
+for route in pin save block report replies; do
+  status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' -X POST "$base_url/$route")
+  test "$status" = 401
+done
+echo '16 API integration checks passed.'
 
 # The integration environment is a disposable Docker database. Never run this against production.
 if [[ "$base_url" == 'http://localhost:8000/api/v1' ]]; then

@@ -93,21 +93,34 @@ final class AuthService
             throw new ApiError(401, 'invalid_session', 'Oturumun sona ermiş.');
         }
 
+        // A retry can reproduce only this rotation, and only while its successor is still active.
+        $nonce = $input['rotation_id'] ?? null;
+        if ($nonce !== null && (!is_string($nonce) || !preg_match('/^[a-f0-9]{64}$/D', $nonce))) {
+            throw new ApiError(422, 'invalid_rotation', 'Geçersiz oturum yenileme isteği.');
+        }
+        $access = $nonce === null ? null : hash_hmac('sha256', 'kampy/access/v1/' . $nonce, $token);
+        $refresh = $nonce === null ? null : hash_hmac('sha256', 'kampy/refresh/v1/' . $nonce, $token);
+
         $this->db->beginTransaction();
         try {
-            $query = $this->db->prepare("SELECT s.id, s.user_id FROM user_sessions s JOIN users u ON u.id = s.user_id
+            $query = $this->db->prepare("SELECT s.id, s.user_id, UNIX_TIMESTAMP(s.access_expires_at) AS expires_at FROM user_sessions s JOIN users u ON u.id = s.user_id
                 WHERE s.refresh_token_hash = ? AND s.revoked_at IS NULL AND s.refresh_expires_at > UTC_TIMESTAMP()
                 AND u.account_status = 'active' FOR UPDATE");
             $query->execute([hash('sha256', $token)]);
             $session = $query->fetch();
+            if ($session) {
+                $revoke = $this->db->prepare('UPDATE user_sessions SET revoked_at = UTC_TIMESTAMP() WHERE id = ?');
+                $revoke->execute([$session['id']]);
+                $replacement = $this->issueSession((string) $session['user_id'], $access, $refresh);
+                $this->moveDeviceTokens((string) $session['id'], $replacement);
+            } elseif ($refresh !== null) {
+                $query->execute([hash('sha256', $refresh)]);
+                $session = $query->fetch();
+                $replacement = ['access_token' => $access, 'refresh_token' => $refresh, 'expires_at' => (int) ($session['expires_at'] ?? 0)];
+            }
             if (!$session) {
                 throw new ApiError(401, 'invalid_session', 'Oturumun sona ermiş.');
             }
-
-            $revoke = $this->db->prepare('UPDATE user_sessions SET revoked_at = UTC_TIMESTAMP() WHERE id = ?');
-            $revoke->execute([$session['id']]);
-            $replacement = $this->newSession((string) $session['user_id']);
-            $this->moveDeviceTokens((string) $session['id'], $replacement);
             $this->db->commit();
         } catch (Throwable $error) {
             $this->db->rollBack();
@@ -179,6 +192,7 @@ final class AuthService
     public function profile(string $userId): array
     {
         $query = $this->db->prepare("SELECT u.id, u.email, u.backup_email, u.pending_backup_email, u.email_verified_at, p.display_name, p.username, p.bio,
+            p.avatar_key, p.cover_key, p.department_name, p.study_year,
             m.university_id, v.name AS university_name, v.short_name AS university_short_name,
             CASE WHEN m.status = 'verified' AND (m.expires_at IS NULL OR m.expires_at <= UTC_TIMESTAMP() OR v.is_enabled = 0)
                 THEN 'expired' ELSE m.status END AS verification_status
@@ -192,6 +206,7 @@ final class AuthService
         }
 
         $user['id'] = (string) $user['id'];
+        if ($user['study_year'] !== null) $user['study_year'] = (int) $user['study_year'];
         $user['university_id'] = (int) $user['university_id'];
         $user['email_verified'] = $user['email_verified_at'] !== null;
         unset($user['email_verified_at']);
@@ -251,8 +266,13 @@ final class AuthService
 
     public function newSession(string $userId): array
     {
-        $accessToken = bin2hex(random_bytes(32));
-        $refreshToken = bin2hex(random_bytes(32));
+        return $this->issueSession($userId, null, null);
+    }
+
+    private function issueSession(string $userId, ?string $accessToken, ?string $refreshToken): array
+    {
+        $accessToken ??= bin2hex(random_bytes(32));
+        $refreshToken ??= bin2hex(random_bytes(32));
         $accessExpiry = time() + 900;
         $refreshExpiry = time() + 2592000;
 

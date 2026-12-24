@@ -14,7 +14,7 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-          extensions: pdo_sqlite
+          extensions: pdo_sqlite, gd
       - run: npm ci
       - run: npm run typecheck
       - name: PHP lint
@@ -26,6 +26,9 @@ jobs:
           php tests/unit/notification_validation_test.php
           php tests/unit/rate_limiter_test.php
           php tests/unit/social_timeline_test.php
+          php tests/unit/session_rotation_test.php
+          node --experimental-strip-types tests/unit/profile_tools_test.mjs
+          node tests/unit/session_test.mjs
       - name: Integration tests
         run: |
           docker compose up -d --build --wait

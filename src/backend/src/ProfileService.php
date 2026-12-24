@@ -33,11 +33,50 @@ final class ProfileService
     public function update(string $userId, array $input): void
     {
         [$name, $username, $bio] = self::validate($input);
+        $fields = ['display_name' => $name, 'username' => $username, 'bio' => $bio];
+        if (array_key_exists('department_name', $input)) {
+            $department = $input['department_name'] ?? '';
+            if (!is_string($department) || !preg_match('/^.{0,120}$/uD', trim($department))) {
+                throw new ApiError(422, 'invalid_department', 'Bölüm en fazla 120 karakter olabilir.');
+            }
+            $fields['department_name'] = trim($department) === '' ? null : trim($department);
+        }
+        if (array_key_exists('study_year', $input)) {
+            $year = $input['study_year'];
+            if ($year !== null && (!is_int($year) || $year < 0 || $year > 6)) {
+                throw new ApiError(422, 'invalid_year', 'Geçerli bir sınıf seç.');
+            }
+            $fields['study_year'] = $year;
+        }
+        $photos = [];
+        foreach (['avatar' => 512, 'cover' => 1280] as $slot => $edge) {
+            if (array_key_exists($slot, $input)) {
+                $photos[$slot . '_key'] = $input[$slot] === null ? null : CampusImage::clean($input[$slot], $edge);
+            }
+        }
+
+        $this->db->beginTransaction();
         try {
-            $query = $this->db->prepare('UPDATE profiles SET display_name = ?, username = ?, bio = ? WHERE user_id = ?');
-            $query->execute([$name, $username, $bio, $userId]);
-        } catch (PDOException $error) {
-            if (($error->errorInfo[1] ?? null) === 1062) {
+            $sets = [];
+            foreach ($fields as $column => $value) $sets[] = "$column = ?";
+            // Update first to lock the profile before replacing its image references.
+            $query = $this->db->prepare('UPDATE profiles SET ' . implode(', ', $sets) . ' WHERE user_id = ?');
+            $query->execute([...array_values($fields), $userId]);
+            foreach ($photos as $column => $jpeg) {
+                $old = $this->db->prepare("SELECT $column FROM profiles WHERE user_id = ?");
+                $old->execute([$userId]);
+                $previous = $old->fetchColumn();
+                $key = $jpeg === null ? null : CampusImage::store($this->db, $userId, $jpeg);
+                $this->db->prepare("UPDATE profiles SET $column = ? WHERE user_id = ?")->execute([$key, $userId]);
+                if ($previous) {
+                    $this->db->prepare('DELETE FROM campus_images WHERE storage_key = ? AND owner_id = ? AND post_id IS NULL')
+                        ->execute([$previous, $userId]);
+                }
+            }
+            $this->db->commit();
+        } catch (Throwable $error) {
+            $this->db->rollBack();
+            if ($error instanceof PDOException && ($error->errorInfo[1] ?? null) === 1062) {
                 throw new ApiError(409, 'username_taken', 'Bu kullanıcı adı zaten kullanılıyor.');
             }
             throw $error;

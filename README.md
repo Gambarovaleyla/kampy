@@ -58,6 +58,11 @@ Bu boş veritabanına sırasıyla şu SQL dosyalarını uygula:
 12. `src/backend/database/012_account_preferences_feedback.sql` (hesap tercihleri ve geri bildirim kayıtları)
 13. `src/backend/database/013_notification_delivery.sql` (kampüs bildirimleri, oturumla ilişkili cihazlar ve push kuyruğu)
 14. `src/backend/database/014_api_rate_limits.sql` (sunucu tarafında atomik istek sınırları)
+15. `src/backend/database/015_social_profiles.sql` (kapak, bölüm, sabitlenmiş gönderi, kayıtlar ve fotoğraflar)
+
+Mevcut veritabanında önce yedek al ve henüz uygulanmamış göçleri sırayla çalıştır. Profil sürümü için önce 015 göçünü uygula, sonra PHP dosyalarını, son olarak mobil paketi güncelle. Mevcut Docker veri birimlerinde yeni göçler kendiliğinden çalışmaz.
+
+Fotoğraf yükleme için PHP GD ve JPEG desteği gerekir. Sunucu, profil isteklerinde 2.900.000 bayta kadar JSON kabul eder. Fotoğraflar yeniden kodlanarak MySQL içinde saklanır. Yedek boyutunu planlarken fotoğrafları da hesaba kat. Profil bağlantıları `kampy://profile/<id>` biçimindedir. Bağlantı, Kampy yüklüyse açılır ve yalnızca aynı kampüsteki doğrulanmış üyeler profili görebilir.
 
 `src/backend/.env.example` dosyasını `src/backend/.env` adıyla kopyala ve MySQL bağlantı bilgilerini gir. İlk göç yalnızca yeni veritabanına uygulanır.
 
@@ -73,7 +78,7 @@ Windows'ta PHP yapılandırma dosyası yüklenmemişse mevcut sürücüyü sadec
 
 ```powershell
 $kampyPhpExtensions = Join-Path (Split-Path (Get-Command php).Source) 'ext'
-php -d "extension_dir=$kampyPhpExtensions" -d extension=pdo_mysql -S 127.0.0.1:8000 -t src/backend/public src/backend/public/index.php
+php -d "extension_dir=$kampyPhpExtensions" -d extension=pdo_mysql -d extension=gd -S 127.0.0.1:8000 -t src/backend/public src/backend/public/index.php
 ```
 
 API sağlık kontrolü `http://127.0.0.1:8000/api/v1/health` adresindedir. Üniversite listesini `GET /api/v1/universities` üzerinden kontrol edebilirsin. Sağlık adresi PHP uygulamasının çalıştığını, üniversite listesi ise veritabanı bağlantısını doğrular.
@@ -92,9 +97,15 @@ Yerel PHP API ile geliştirmek için mobil `.env` dosyasındaki API adresini `ht
 
 Expo Go ile fiziksel telefonda çalıştırırken `.env` içindeki `EXPO_PUBLIC_API_URL` değerinde bilgisayarının yerel ağ IP adresini kullan. PHP geliştirici sunucusunu `0.0.0.0:8000` üzerinde başlat. Android emülatöründe ana makine için `10.0.2.2:8000` kullan.
 
-TypeScript denetimi `npm run typecheck` komutuyla çalıştırılabilir.
+TypeScript denetimi `npm run typecheck` komutuyla çalıştırılabilir. Mobil oturum testlerini `node tests/unit/session_test.mjs`, profil ve menü testlerini `node --experimental-strip-types tests/unit/profile_tools_test.mjs` ile çalıştır. Sunucu oturum testleri için `pdo_sqlite` ile `php tests/unit/session_rotation_test.php` çalıştırılır.
 
 PHP birim testleri `php tests/unit/student_email_test.php`, `php tests/unit/account_validation_test.php` ve `php tests/unit/notification_validation_test.php` komutlarıyla çalıştırılır. API ve MySQL çalışırken Git Bash üzerinden `bash tests/integration/api.sh` komutuyla entegrasyon testleri yürütülür. Docker yerel test ortamında `docker compose exec -T api php < tests/integration/account_test.php` komutu hesap ve bildirim uçlarını test eder.
+
+## Mobil oturum
+
+Android ve iOS, yenilemeden önce her işlem için yeni bir rastgele değer oluşturur ve oturumla birlikte SecureStore'a kaydeder. Ağ kesilirse aynı yenileme anahtarı ve aynı `rotation_id` ile tekrar denenir. Sunucu yalnızca bu işlemle oluşan oturum hâlâ geçerliyse aynı yanıtı döndürür. Tekrarlar süreyi uzatmaz. Bu iki değeri de gizli tut ve günlüklere yazma.
+
+Kesinti sonrası kurtarmayı etkinleştirmek için önce `src/backend/src/AuthService.php` dosyasını güncelle. Eski istemciler yenileme yapmaya devam eder. Yeni mobil sürüm `expo-crypto` ve `react-native-svg` kullanır. Bu modülleri içermeyen özel cihaz paketleri yeniden derlenmelidir.
 
 ## İlk API uçları
 
@@ -104,7 +115,7 @@ PHP birim testleri `php tests/unit/student_email_test.php`, `php tests/unit/acco
 | GET | `/api/v1/universities` | Açık |
 | POST | `/api/v1/auth/register` | Açık |
 | POST | `/api/v1/auth/login` | Açık |
-| POST | `/api/v1/auth/refresh` | Refresh token |
+| POST | `/api/v1/auth/refresh` | Yenileme anahtarı ve isteğe bağlı `rotation_id` |
 | POST | `/api/v1/auth/logout` | Oturum |
 | POST | `/api/v1/auth/email/send` | Oturum (öğrenci e-postasına kod) |
 | POST | `/api/v1/auth/email/verify` | Oturum (öğrenciliği de doğrular) |
@@ -114,7 +125,7 @@ PHP birim testleri `php tests/unit/student_email_test.php`, `php tests/unit/acco
 | POST | `/api/v1/auth/password/forgot` | Açık |
 | POST | `/api/v1/auth/password/reset` | Açık (kod) |
 | GET | `/api/v1/me` | Oturum |
-| POST | `/api/v1/profile` | Oturum (ad, kullanıcı adı, biyografi) |
+| POST | `/api/v1/profile` | Doğrulanmış öğrenci (ad, kullanıcı adı, biyografi, bölüm, sınıf, profil ve kapak fotoğrafları) |
 | GET / POST | `/api/v1/preferences` | Oturum (bildirim tercihi) |
 | POST | `/api/v1/auth/password/change` | Oturum (mevcut şifreyle) |
 | POST | `/api/v1/auth/logout-others` | Oturum |
@@ -123,7 +134,13 @@ PHP birim testleri `php tests/unit/student_email_test.php`, `php tests/unit/acco
 | GET | `/api/v1/notifications`, `/api/v1/notifications/count` | Doğrulanmış öğrenci (bildirim kutusu ve okunmamış sayı) |
 | POST | `/api/v1/notifications/read`, `/api/v1/notifications/read-all` | Doğrulanmış öğrenci (okundu işaretleme) |
 | POST | `/api/v1/notifications/device`, `/api/v1/notifications/device/remove` | Doğrulanmış öğrenci (cihaz kaydı) |
-| GET | `/api/v1/feed` | Doğrulanmış öğrenci |
+| GET | `/api/v1/feed` | Doğrulanmış öğrenci. `author` ile profil, `view=media` ile fotoğraflar, `view=saved` ve `view=liked` ile yalnızca kendi listeleri |
+| GET | `/api/v1/image` | Görüntüleme yetkisi bulunan öğrenci |
+| GET | `/api/v1/people` | Takipçi ve takip listeleri, yalnızca kendi engellediği kişiler |
+| GET / POST | `/api/v1/replies` | Gönderi veya profil yanıtları, gönderiye yanıt yazma |
+| POST | `/api/v1/follow`, `/api/v1/like`, `/api/v1/save` | Takip, beğeni, kaydetme |
+| POST | `/api/v1/pin` | Yalnızca kendi gönderisini sabitleme |
+| POST | `/api/v1/block`, `/api/v1/report` | Hesabı engelleme, engeli kaldırma ve şikâyet |
 | POST | `/api/v1/posts` | Doğrulanmış öğrenci |
 | GET | `/api/v1/activities` | Doğrulanmış öğrenci |
 

@@ -57,10 +57,13 @@ try {
         respond(['service' => 'kampy', 'status' => 'ok']);
     }
     $route = $method . ' ' . $path;
+    $campusRoutes = ['GET /api/v1/feed', 'POST /api/v1/follow', 'POST /api/v1/like', 'POST /api/v1/posts', 'GET /api/v1/activities',
+        'GET /api/v1/image', 'GET /api/v1/people', 'POST /api/v1/save', 'POST /api/v1/pin',
+        'POST /api/v1/report', 'POST /api/v1/block', 'GET /api/v1/replies', 'POST /api/v1/replies'];
     if (!in_array($route, [
         'GET /api/v1/universities', 'GET /api/v1/help', 'POST /api/v1/auth/register', 'POST /api/v1/auth/login',
         'POST /api/v1/auth/refresh', 'POST /api/v1/auth/logout', 'GET /api/v1/me',
-        'GET /api/v1/feed', 'POST /api/v1/follow', 'POST /api/v1/like', 'POST /api/v1/posts', 'GET /api/v1/activities',
+        ...$campusRoutes,
         'POST /api/v1/auth/email/send', 'POST /api/v1/auth/email/verify',
         'POST /api/v1/auth/backup-email/send', 'POST /api/v1/auth/backup-email/verify', 'POST /api/v1/auth/backup-email/cancel',
         'POST /api/v1/auth/password/forgot', 'POST /api/v1/auth/password/reset', 'POST /api/v1/auth/student-email/check',
@@ -73,7 +76,6 @@ try {
         throw new ApiError(404, 'not_found', 'Bu API adresi bulunamadı.');
     }
 
-    $campusRoutes = ['GET /api/v1/feed', 'POST /api/v1/follow', 'POST /api/v1/like', 'POST /api/v1/posts', 'GET /api/v1/activities'];
     $emailRoutes = ['POST /api/v1/auth/email/send', 'POST /api/v1/auth/email/verify'];
     $backupRoutes = ['POST /api/v1/auth/backup-email/send', 'POST /api/v1/auth/backup-email/verify', 'POST /api/v1/auth/backup-email/cancel'];
     $passwordRoutes = ['POST /api/v1/auth/password/forgot', 'POST /api/v1/auth/password/reset'];
@@ -127,7 +129,8 @@ try {
         $feedback = new \Kampy\FeedbackService($db);
         switch ($route) {
             case 'POST /api/v1/profile':
-                $profile->update($userId, Request::json());
+                $auth->requireVerified($auth->profile($userId));
+                $profile->update($userId, Request::json(2900000));
                 respond(['user' => $auth->profile($userId)]);
             case 'GET /api/v1/preferences':
                 respond(['preferences' => $profile->preferences($userId)]);
@@ -182,6 +185,22 @@ try {
         $auth->requireVerified($viewer);
         $campus = new CampusService($db);
         switch ($route) {
+            case 'GET /api/v1/image':
+                respond($campus->image($viewer, $_GET));
+            case 'GET /api/v1/people':
+                respond($campus->people($viewer, $_GET));
+            case 'POST /api/v1/save':
+                respond($campus->save($viewer, Request::json()));
+            case 'POST /api/v1/pin':
+                respond($campus->pin($viewer, Request::json()));
+            case 'POST /api/v1/block':
+                respond($campus->block($viewer, Request::json()));
+            case 'POST /api/v1/report':
+                respond($campus->report($viewer, Request::json()));
+            case 'GET /api/v1/replies':
+                respond($campus->replies($viewer, $_GET));
+            case 'POST /api/v1/replies':
+                respond($campus->reply($viewer, Request::json()), 201);
             case 'GET /api/v1/feed':
                 respond($campus->timeline($viewer, $_GET));
             case 'POST /api/v1/follow':
@@ -189,7 +208,7 @@ try {
             case 'POST /api/v1/like':
                 respond($campus->like($viewer, Request::json()));
             case 'POST /api/v1/posts':
-                respond($campus->createPost($viewer, Request::json()), 201);
+                respond($campus->createPost($viewer, Request::json(1450000)), 201);
             case 'GET /api/v1/activities':
                 respond(['activities' => $campus->activities($viewer)]);
         }
