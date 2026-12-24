@@ -1,77 +1,43 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { CampusArt } from './CampusArt';
+import { COVER_RATIO } from './profileTools';
 import { api, ApiError, CodeDelivery, errorMessage, loginErrorMessage, University, User } from './api';
-import { Brand, Button, Chip, ErrorMessage, IconName, Notice, Screen, TextField } from './components';
+import { Brand, Button, Chip, ErrorMessage, Notice, Screen, TextField } from './components';
 import { ForgotPasswordScreen } from './ForgotPasswordScreen';
 import { HelpPanel } from './AccountPanels';
 import { colors, radius, spacing, type } from './theme';
 import { emailPattern, MIN_PASSWORD } from './validation';
 
-type Step = 'welcome' | 'login' | 'register' | 'forgot' | 'help';
+type Step = 'login' | 'register' | 'forgot' | 'help';
 export type AuthNotice = { tone: 'success' | 'warning' | 'info'; message: string };
 type Props = { onAuthenticated: (user: User, delivery?: CodeDelivery) => void; notice?: AuthNotice };
 
 
 export function AuthScreen({ onAuthenticated, notice }: Props) {
-  const [step, setStep] = useState<Step>(notice ? 'login' : 'welcome');
+  const [step, setStep] = useState<Step>('login');
   const [email, setEmail] = useState('');
-  const [helpReturn, setHelpReturn] = useState<Step>('welcome');
+  const { top } = useSafeAreaInsets();
+  const login = () => setStep('login');
 
-  function openHelp() { setHelpReturn(step); setStep('help'); }
-
-  if (step === 'help') return <Screen onBack={() => setStep(helpReturn)}><HelpPanel /></Screen>;
-
-  if (step === 'forgot') {
-    return <ForgotPasswordScreen initialEmail={email} onAuthenticated={user => onAuthenticated(user)} onBack={() => setStep('login')} />;
-  }
   if (step === 'login') {
-    return <LoginScreen email={email} onEmail={setEmail} onBack={() => setStep('welcome')} onForgot={() => setStep('forgot')}
-      onRegister={() => setStep('register')} onAuthenticated={onAuthenticated} onHelp={openHelp} notice={notice} />;
+    return <LoginScreen email={email} onEmail={setEmail} onForgot={() => setStep('forgot')}
+      onRegister={() => setStep('register')} onAuthenticated={onAuthenticated} onHelp={() => setStep('help')} notice={notice} />;
   }
-  if (step === 'register') {
-    return <RegisterScreen onBack={() => setStep('welcome')} onLogin={() => setStep('login')} onAuthenticated={onAuthenticated} />;
-  }
-  return <WelcomeScreen onRegister={() => setStep('register')} onLogin={() => setStep('login')} onHelp={openHelp} />;
+  return <View style={[styles.flex, { paddingTop: top }]}>
+    {step === 'help' ? <Screen onBack={login}><HelpPanel /></Screen>
+      : step === 'forgot' ? <ForgotPasswordScreen initialEmail={email} onAuthenticated={user => onAuthenticated(user)} onBack={login} />
+      : <RegisterScreen onBack={login} onLogin={login} onAuthenticated={onAuthenticated} />}
+  </View>;
 }
 
-const features: { icon: IconName; title: string; text: string }[] = [
-  { icon: 'shield-checkmark-outline', title: 'Sadece öğrenciler', text: 'Herkes üniversite e-postasıyla doğrulanır.' },
-  { icon: 'people-outline', title: 'Sadece senin kampüsün', text: 'Akışı ve etkinlikleri yalnızca kendi üniversitenden öğrenciler görür.' },
-  { icon: 'calendar-outline', title: 'Birlikte bir şeyler yap', text: 'Etkinliklere katıl, kendi aktiviteni başlat.' },
-];
-
-function WelcomeScreen({ onRegister, onLogin, onHelp }: { onRegister: () => void; onLogin: () => void; onHelp: () => void }) {
-  return (
-    <Screen footer={<View style={styles.actions}>
-      <Button label="Kampy'ye katıl" icon="arrow-forward" onPress={onRegister} />
-      <Button label="Hesabım var, giriş yap" variant="secondary" onPress={onLogin} />
-      <Button label="Yardıma ihtiyacım var" variant="ghost" onPress={onHelp} />
-    </View>}>
-      <Brand />
-      <View style={styles.welcomeIntro}>
-        <Text style={type.hero}>Kampüs hayatın{'\n'}tek bir yerde.</Text>
-        <Text style={type.bodyMuted}>Kendi kampüsündeki öğrencilerle paylaş, keşfet ve tanış. Sadece öğrenciyken.</Text>
-      </View>
-      <View style={styles.features}>
-        {features.map(item => (
-          <View key={item.title} style={styles.feature}>
-            <View style={styles.featureIcon}><Ionicons name={item.icon} size={21} color={colors.primary} /></View>
-            <View style={styles.flex}>
-              <Text style={styles.featureTitle}>{item.title}</Text>
-              <Text style={type.small}>{item.text}</Text>
-            </View>
-          </View>
-        ))}
-      </View>
-    </Screen>
-  );
-}
-
-function LoginScreen({ email, onEmail, onBack, onForgot, onRegister, onAuthenticated, onHelp, notice }: {
-  email: string; onEmail: (value: string) => void; onBack: () => void; onForgot: () => void; onRegister: () => void;
+function LoginScreen({ email, onEmail, onForgot, onRegister, onAuthenticated, onHelp, notice }: {
+  email: string; onEmail: (value: string) => void; onForgot: () => void; onRegister: () => void;
   onAuthenticated: Props['onAuthenticated']; onHelp: () => void; notice?: AuthNotice;
 }) {
+  const { top } = useSafeAreaInsets();
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -92,30 +58,43 @@ function LoginScreen({ email, onEmail, onBack, onForgot, onRegister, onAuthentic
   }
 
   return (
-    <Screen onBack={onBack}>
-      <View style={styles.header}>
-        <Text style={type.title}>Tekrar hoş geldin</Text>
-        <Text style={type.bodyMuted}>Öğrenci e-postan ya da doğruladığın yedek e-postanla giriş yap.</Text>
-      </View>
-      {notice && showNotice && <Notice tone={notice.tone}>{notice.message}</Notice>}
-      <View style={styles.form}>
-        <TextField label="E-posta" icon="mail-outline" value={email} onChangeText={value => { onEmail(value); setError(null); }}
-          onBlur={() => setTouched(value => ({ ...value, email: true }))} error={touched.email && !emailPattern.test(email.trim()) ? 'Geçerli bir e-posta adresi gir.' : null}
-          placeholder="ad@ogr.universite.edu.tr" keyboardType="email-address" autoCapitalize="none" autoCorrect={false}
-          autoComplete="email" textContentType="username" returnKeyType="next" editable={!busy} />
-        <TextField label="Şifre" icon="lock-closed-outline" value={password} onChangeText={value => { setPassword(value); setError(null); }}
-          onBlur={() => setTouched(value => ({ ...value, password: true }))} error={touched.password && !password ? 'Şifreni gir.' : null}
-          placeholder="Şifren" password autoCapitalize="none" autoComplete="current-password" textContentType="password"
-          returnKeyType="go" onSubmitEditing={() => void submit()} editable={!busy} />
-        <Pressable onPress={onForgot} disabled={busy} accessibilityRole="button" hitSlop={8} style={styles.forgot}>
-          <Text style={styles.link}>Şifremi unuttum</Text>
-        </Pressable>
-        <ErrorMessage message={error} />
-        <Button label="Giriş yap" onPress={() => void submit()} loading={busy} />
-      </View>
-      <SwitchPrompt text="Henüz hesabın yok mu?" action="Kaydol" onPress={onRegister} disabled={busy} />
-      <Button label="Giriş için yardım" variant="ghost" disabled={busy} onPress={onHelp} />
-    </Screen>
+    <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView contentContainerStyle={styles.login} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        <View style={[styles.sky, { paddingTop: top + 10 }]}>
+          <View style={styles.landscape}><CampusArt /></View>
+          <View style={[styles.brandRow, { top: top + 12 }]}>
+            <Brand />
+            <Pressable onPress={onHelp} accessibilityRole="button" accessibilityLabel="Giriş için yardım"
+              style={({ pressed }) => [styles.help, pressed && styles.pressed]} disabled={busy}>
+              <Ionicons name="help-circle-outline" size={25} color={colors.navy} />
+            </Pressable>
+          </View>
+        </View>
+        <View style={styles.sheet}>
+          <View style={styles.header}>
+            <Text style={type.title} accessibilityRole="header">Kampüsüne giriş yap</Text>
+            <Text style={type.bodyMuted}>Öğrenci veya yedek e-postanı kullanabilirsin.</Text>
+          </View>
+          {notice && showNotice && <Notice tone={notice.tone}>{notice.message}</Notice>}
+          <View style={styles.form}>
+            <TextField label="E-posta" icon="mail-outline" value={email} onChangeText={value => { onEmail(value); setError(null); }}
+              onBlur={() => setTouched(value => ({ ...value, email: true }))} error={touched.email && !emailPattern.test(email.trim()) ? 'Geçerli bir e-posta adresi gir.' : null}
+              placeholder="ad@ogr.universite.edu.tr" keyboardType="email-address" autoCapitalize="none" autoCorrect={false}
+              autoComplete="email" textContentType="username" returnKeyType="next" editable={!busy} />
+            <TextField label="Şifre" icon="lock-closed-outline" value={password} onChangeText={value => { setPassword(value); setError(null); }}
+              onBlur={() => setTouched(value => ({ ...value, password: true }))} error={touched.password && !password ? 'Şifreni gir.' : null}
+              labelAction={<Pressable onPress={onForgot} disabled={busy} accessibilityRole="button" hitSlop={9}>
+                <Text style={styles.forgot}>Şifremi unuttum</Text>
+              </Pressable>}
+              placeholder="Şifren" password autoCapitalize="none" autoComplete="current-password" textContentType="password"
+              returnKeyType="go" onSubmitEditing={() => void submit()} editable={!busy} />
+            <ErrorMessage message={error} />
+            <Button label="Giriş yap" onPress={() => void submit()} loading={busy} />
+          </View>
+          <SwitchPrompt text="Hesabın yok mu?" action="Kaydol" onPress={onRegister} disabled={busy} />
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -175,7 +154,7 @@ function RegisterScreen({ onBack, onLogin, onAuthenticated }: { onBack: () => vo
     <Screen onBack={onBack}>
       <View style={styles.header}>
         <Text style={type.title}>Hesabını oluştur</Text>
-        <Text style={type.bodyMuted}>Üniversitenin verdiği öğrenci e-postanla kaydol. Kampüsün bu adresten otomatik belirlenir.</Text>
+        <Text style={type.bodyMuted}>Kampüsünü öğrenci e-postanla bulacağız.</Text>
       </View>
       <View style={styles.form}>
         <View style={styles.fieldGroup}>
@@ -199,7 +178,7 @@ function RegisterScreen({ onBack, onLogin, onAuthenticated }: { onBack: () => vo
           <View style={styles.backupBox}>
             <TextField label="Yedek e-posta" icon="mail-outline" value={backupEmail} onChangeText={setBackupEmail}
               placeholder="ornek@gmail.com" keyboardType="email-address" autoCapitalize="none" autoCorrect={false} editable={!busy}
-              error={backupError} hint="Öğrenci adresine erişemezsen giriş yapmak ve şifreni sıfırlamak için. Öğrenci adresini doğruladıktan sonra bunu da tek dokunuşla doğrularsın." />
+              error={backupError} hint="Bu adresle giriş yapabilir ve şifreni sıfırlayabilirsin." />
             <Pressable onPress={() => { setBackupOpen(false); setBackupEmail(''); }} accessibilityRole="button" hitSlop={8}>
               <Text style={styles.linkMuted}>Şimdilik ekleme</Text>
             </Pressable>
@@ -209,7 +188,7 @@ function RegisterScreen({ onBack, onLogin, onAuthenticated }: { onBack: () => vo
             <Ionicons name="add-circle-outline" size={20} color={colors.primary} />
             <View style={styles.flex}>
               <Text style={styles.link}>Yedek e-posta ekle</Text>
-              <Text style={type.small}>Önerilir · Öğrenci e-postana erişemezsen hesabını kurtarırsın</Text>
+              <Text style={type.small}>İsteğe bağlı, hesabını kurtarmaya yardımcı olur.</Text>
             </View>
           </Pressable>
         )}
@@ -235,19 +214,20 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   centerText: { textAlign: 'center' },
   pressed: { opacity: 0.7 },
-  actions: { gap: spacing.md },
-  welcomeIntro: { gap: spacing.md, marginTop: spacing.lg },
-  features: { gap: spacing.lg, marginTop: spacing.sm },
-  feature: { flexDirection: 'row', gap: spacing.lg, alignItems: 'center' },
-  featureIcon: { width: 46, height: 46, borderRadius: 15, backgroundColor: colors.tint, alignItems: 'center', justifyContent: 'center' },
-  featureTitle: { fontSize: 16, fontWeight: '700', color: colors.navy, marginBottom: 2 },
+  login: { flexGrow: 1, alignItems: 'center', backgroundColor: colors.surface },
+  sky: { backgroundColor: colors.border, width: '100%', maxWidth: 620 },
+  landscape: { width: '100%', aspectRatio: COVER_RATIO },
+  brandRow: { position: 'absolute', left: 24, right: 22, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  help: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFFA8', borderRadius: 22 },
+  sheet: { marginTop: -22, backgroundColor: colors.surface, paddingHorizontal: 24, paddingTop: 32, paddingBottom: 18,
+    width: '100%', maxWidth: 620, borderTopLeftRadius: 28, borderTopRightRadius: 28, gap: 24 },
   header: { gap: spacing.sm },
   form: { gap: spacing.lg + 2 },
   fieldGroup: { gap: spacing.sm },
-  forgot: { alignSelf: 'flex-end', marginTop: -spacing.sm },
+  forgot: { fontSize: 14, color: colors.primary, fontWeight: '600' },
   link: { color: colors.primary, fontWeight: '700', fontSize: 15 },
   linkMuted: { color: colors.muted, fontWeight: '600', fontSize: 14, alignSelf: 'flex-start' },
   switch: { alignItems: 'center', paddingVertical: spacing.sm },
-  addBackup: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.lg, borderRadius: radius.md, borderWidth: 1.5, borderStyle: 'dashed', borderColor: colors.lightBlue },
+  addBackup: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.lg, borderRadius: radius.md, backgroundColor: colors.background },
   backupBox: { gap: spacing.md },
 });

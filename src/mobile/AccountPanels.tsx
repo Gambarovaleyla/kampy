@@ -2,7 +2,8 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { api, errorMessage, FAQ, Feedback, FeedbackType, Preferences, User } from './api';
-import { Avatar, Button, Card, Chip, ErrorMessage, ListRow, Notice, SectionLabel, TextField } from './components';
+import { PhotoPicker } from './Photos';
+import { Button, Card, Chip, ErrorMessage, ListRow, Notice, SectionLabel, TextField } from './components';
 import { colors, radius, spacing, type } from './theme';
 import { MIN_PASSWORD } from './validation';
 import { PushStatus, syncPushRegistration, unregisterPushDevice } from './pushNotifications';
@@ -12,6 +13,10 @@ type ErrorHandler = (error: unknown) => void;
 export function EditProfilePanel({ user, onSaved, onError }: { user: User; onSaved: (user: User) => void; onError: ErrorHandler }) {
   const [name, setName] = useState(user.display_name);
   const [username, setUsername] = useState(user.username ?? '');
+  const [avatar, setAvatar] = useState<string | null>();
+  const [cover, setCover] = useState<string | null>();
+  const [department, setDepartment] = useState(user.department_name ?? '');
+  const [year, setYear] = useState(user.study_year ?? null);
   const [bio, setBio] = useState(user.bio ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -21,23 +26,45 @@ export function EditProfilePanel({ user, onSaved, onError }: { user: User; onSav
     if (!ready || busy) return;
     setBusy(true);
     setError(null);
-    try { onSaved(await api.updateProfile({ display_name: name.trim(), username: username.trim(), bio: bio.trim() })); }
+    if (user.avatar_key === undefined && (avatar !== undefined || cover !== undefined || department.trim() || year !== null)) {
+      setError('Sunucu henüz fotoğraf ve eğitim bilgilerini desteklemiyor.');
+      setBusy(false);
+      return;
+    }
+    try { onSaved(await api.updateProfile({ display_name: name.trim(), username: username.trim(), bio: bio.trim(),
+      department_name: department.trim(), study_year: year, avatar, cover })); }
     catch (err) { onError(err); setError(errorMessage(err, 'Profil kaydedilemedi.')); }
     finally { setBusy(false); }
   }
 
   return <>
     <Card style={styles.profile}>
-      <Avatar name={name} size={76} />
-      <Text style={type.heading}>{name || 'Profilin'}</Text>
-      <Chip icon="school-outline" label={user.university_short_name} />
+      <PhotoPicker slot="cover" imageKey={user.cover_key} value={cover} onChange={setCover} disabled={busy} />
+      <PhotoPicker slot="avatar" imageKey={user.avatar_key} value={avatar} onChange={setAvatar} disabled={busy} name={name} />
+      <View style={styles.identity}>
+        <Text style={type.heading}>{name || 'Profilin'}</Text>
+        <Text style={type.bodyMuted}>{user.university_name}</Text>
+      </View>
     </Card>
+    <SectionLabel>Profil bilgileri</SectionLabel>
     <Card>
       <TextField label="Ad soyad" value={name} onChangeText={setName} maxLength={80} editable={!busy} />
       <TextField label="Kullanıcı adı" value={username} onChangeText={setUsername} autoCapitalize="none" autoCorrect={false}
         maxLength={32} editable={!busy} placeholder="kampuslu" hint="3–32 harf, rakam veya alt çizgi. İsteğe bağlı." />
       <TextField label="Hakkımda" value={bio} onChangeText={setBio} maxLength={500} multiline editable={!busy} placeholder="Kendinden bahset" />
       <Text style={styles.counter}>{bio.length}/500</Text>
+    </Card>
+    <SectionLabel>Eğitim</SectionLabel>
+    <Card>
+      <TextField label="Bölüm" value={department} onChangeText={setDepartment} maxLength={120} editable={!busy} placeholder="Örn. Bilgisayar Mühendisliği" />
+      <Text style={type.label}>Sınıf</Text>
+      <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+        {[null, 0, 1, 2, 3, 4, 5, 6].map(item => <Pressable key={String(item)} disabled={busy}
+          accessibilityRole="button" accessibilityState={{ selected: year === item }} onPress={() => setYear(item)}
+          style={{ padding: 12, borderRadius: 22, backgroundColor: year === item ? colors.primary : colors.tint }}>
+          <Text style={[type.label, year === item && { color: colors.onPrimary }]}>{item === null ? 'Gizle' : item === 0 ? 'Hazırlık' : item + '. sınıf'}</Text>
+        </Pressable>)}
+      </View>
     </Card>
     <ErrorMessage message={error} />
     <Button label="Değişiklikleri kaydet" icon="checkmark" onPress={() => void save()} disabled={!ready} loading={busy} />
@@ -55,9 +82,9 @@ export function SettingsPanel({ user, onBackup, onPassword, onLogout, onError }:
   const [pushStatus, setPushStatus] = useState<PushStatus>('disabled');
   const pushMessages: Record<PushStatus, string> = {
     active: 'Bu cihazda anlık bildirimler etkin.', disabled: 'Kampüs bildirimleri kapalı.',
-    permission: 'Uygulama içi bildirimler açık. Cihaz izinleri kapalı.', unavailable: 'Uygulama içi bildirimler açık. Anlık bildirimler cihaz uygulamasında kullanılabilir.',
+    permission: 'Uygulama içi bildirimler açık. Cihaz izinleri kapalı.', unavailable: 'Uygulama içi bildirimler açık. Anlık bildirimler mobil cihazlarda kullanılabilir.',
     'not-configured': 'Uygulama içi bildirimler açık. Anlık bildirim yapılandırması tamamlanmadı.',
-    error: 'Uygulama içi bildirimler açık. Cihaz bildirimi kurulamadı; tekrar dene.',
+    error: 'Uygulama içi bildirimler açık. Bildirimler açılamadı. Tekrar dene.',
   };
 
   async function load() {
@@ -97,7 +124,7 @@ export function SettingsPanel({ user, onBackup, onPassword, onLogout, onError }:
 
   return <>
     <SectionLabel>Hesap ve güvenlik</SectionLabel>
-    <Card>
+    <Card style={styles.list}>
       <ListRow icon="school-outline" title="Öğrenci e-postası" value={user.email} />
       <View style={styles.divider} />
       <ListRow icon="mail-outline" title="Yedek e-posta" value={user.backup_email ?? 'Eklenmedi'} onPress={onBackup} />
@@ -115,7 +142,7 @@ export function SettingsPanel({ user, onBackup, onPassword, onLogout, onError }:
     <Card>
       {preferences ? <View style={styles.row}>
         <View style={styles.flex}>
-          <Text style={type.label}>Kampüs bildirim tercihleri</Text>
+          <Text style={type.label}>Kampüs bildirimleri</Text>
           <Text style={type.small}>{pushMessages[pushStatus]}</Text>
         </View>
         <Switch accessibilityLabel="Kampüs bildirimleri" disabled={busy} value={preferences.campus_notifications}
@@ -126,7 +153,7 @@ export function SettingsPanel({ user, onBackup, onPassword, onLogout, onError }:
     </Card>
     <ErrorMessage message={error} />
     {notice && <Notice tone="success">{notice}</Notice>}
-    <Card><ListRow icon="log-out-outline" title="Çıkış yap" tone="danger" onPress={onLogout} /></Card>
+    <Card style={styles.list}><ListRow icon="log-out-outline" title="Çıkış yap" tone="danger" onPress={onLogout} /></Card>
   </>;
 }
 
@@ -241,11 +268,13 @@ export function FeedbackPanel({ initialType = 'suggestion', onError }: { initial
 }
 
 const styles = StyleSheet.create({
-  profile: { alignItems: 'center' },
+  profile: { padding: 0, gap: 0, alignItems: 'flex-start', overflow: 'hidden' },
+  identity: { gap: 4, padding: 18, paddingTop: 8 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
   flex: { flex: 1 },
-  stack: { gap: spacing.md },
-  divider: { height: 1, backgroundColor: colors.hairline },
+  list: { padding: 0, gap: 0, overflow: 'hidden' },
+  stack: { gap: spacing.md, padding: spacing.lg },
+  divider: { height: 1, backgroundColor: colors.hairline, marginLeft: 64 },
   counter: { ...type.small, textAlign: 'right' },
   options: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   option: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border },

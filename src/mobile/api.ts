@@ -1,3 +1,4 @@
+import { getRandomBytesAsync } from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
@@ -13,6 +14,10 @@ export type User = {
   display_name: string;
   username: string | null;
   bio: string | null;
+  avatar_key: string | null;
+  cover_key: string | null;
+  department_name: string | null;
+  study_year: number | null;
   university_id: number;
   university_name: string;
   university_short_name: string;
@@ -26,11 +31,16 @@ export type Feedback = { id: string; type: FeedbackType; message: string; create
 export type FAQ = { question: string; answer: string };
 export type CampusNotification = { id: string; type: string; title: string; body: string; read: boolean; created_at: string };
 export type NotificationInbox = { notifications: CampusNotification[]; unread_count: number };
-export type SocialProfile = Pick<User, 'id' | 'display_name' | 'username' | 'bio'> & {
+export type Person = Pick<User, 'id' | 'display_name' | 'username' | 'avatar_key'>;
+export type PeopleList = 'followers' | 'following' | 'blocked';
+export type PostView = 'posts' | 'media' | 'saved' | 'liked';
+export type Reply = Omit<Person, 'id'> & { id: string; author_id: string; post_id: string; original: string; body: string; created_at: string };
+export type SocialProfile = Person & Pick<User, 'bio' | 'cover_key' | 'department_name' | 'study_year'> & {
   post_count: number; follower_count: number; following_count: number; following: boolean;
 };
-export type Timeline = { posts: Post[]; profile: SocialProfile | null; has_more: boolean };
-export type Post = { id: string; author_id: string; username: string | null; liked: boolean; like_count: number; body: string | null; created_at: string; display_name: string };
+export type Timeline = { view: PostView; posts: Post[]; profile: SocialProfile | null; has_more: boolean };
+export type Post = { avatar_key: string | null; image_key: string | null; saved: boolean; pinned: boolean;
+  id: string; author_id: string; username: string | null; liked: boolean; like_count: number; body: string | null; created_at: string; display_name: string };
 export type Activity = {
   id: string; title: string; description: string; starts_at: string; location: string | null;
   category: string; capacity: number | null; participant_count: number;
@@ -47,20 +57,30 @@ export type University = { id: number; name: string; short_name: string; city: s
 /** Whether the sign-up already sent the first student e-mail code, and when "resend" becomes available. */
 export type CodeDelivery = { sent: boolean; resend_after: number };
 
-let session: Session | null = null;
+type LocalSession = Session & { rotation_id?: string };
+let session: LocalSession | null = null;
+let restoration: Promise<User | null> | null = null;
+let storageQueue = Promise.resolve();
 let refreshPromise: Promise<AuthResult> | null = null;
 let sessionVersion = 0;
 
 export function currentSessionVersion(): number { return sessionVersion; }
 
-async function persistSession(value: Session | null): Promise<void> {
+export function sessionEnded(error: unknown): boolean {
+  return !session && error instanceof ApiError && error.status === 401 && error.code === 'invalid_session';
+}
+
+function store(value: LocalSession | null): Promise<void> {
+  if (Platform.OS === 'web') return Promise.resolve();
+  const json = value && JSON.stringify(value);
+  const task = storageQueue.then(() => json ? SecureStore.setItemAsync(storageKey, json) : SecureStore.deleteItemAsync(storageKey));
+  storageQueue = task.catch(() => {});
+  return task;
+}
+
+async function persistSession(value: LocalSession | null): Promise<void> {
   session = value;
-  if (Platform.OS === 'web') return;
-  if (value) {
-    await SecureStore.setItemAsync(storageKey, JSON.stringify(value));
-  } else {
-    await SecureStore.deleteItemAsync(storageKey);
-  }
+  await store(value);
 }
 
 async function request<T>(path: string, body?: object, token?: string): Promise<T> {
@@ -96,15 +116,28 @@ async function request<T>(path: string, body?: object, token?: string): Promise<
 async function refresh(): Promise<AuthResult> {
   if (refreshPromise) return refreshPromise;
   if (!session) throw new ApiError(401, 'invalid_session', 'Oturumun sona ermiş.');
-  const refreshingSession = session;
+  const current = session;
+  const assertCurrent = () => {
+    if (session !== current) throw new ApiError(401, 'invalid_session', 'Oturumun değişti.');
+  };
   refreshPromise = (async () => {
     try {
-      const result = await request<AuthResult>('/auth/refresh', { refresh_token: refreshingSession.refresh_token });
-      if (session !== refreshingSession) throw new ApiError(401, 'invalid_session', 'Oturumun değişti.');
+      // Save before sending. An interrupted rotation must use the same secret on restart.
+      if (!current.rotation_id) {
+        const bytes = await getRandomBytesAsync(32);
+        assertCurrent();
+        current.rotation_id = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+      }
+      await store(current);
+      assertCurrent();
+      const result = await request<AuthResult>('/auth/refresh', {
+        refresh_token: current.refresh_token, rotation_id: current.rotation_id,
+      });
+      assertCurrent();
       await persistSession(result.session);
       return result;
     } catch (error) {
-      if (session === refreshingSession && error instanceof ApiError && error.status === 401) {
+      if (session === current && error instanceof ApiError && error.status === 401 && error.code === 'invalid_session') {
         await persistSession(null);
       }
       throw error;
@@ -118,7 +151,7 @@ async function refresh(): Promise<AuthResult> {
 export async function authenticatedRequest<T>(path: string, body?: object): Promise<T> {
   const version = sessionVersion;
   if (!session) throw new ApiError(401, 'invalid_session', 'Oturumun sona ermiş.');
-  if (session.expires_at <= Math.floor(Date.now() / 1000) + 15) await refresh();
+  if (session.rotation_id || session.expires_at <= Math.floor(Date.now() / 1000) + 15) await refresh();
   if (version !== sessionVersion) throw new ApiError(401, 'invalid_session', 'Oturumun değişti.');
   const activeSession = session;
   if (!activeSession) throw new ApiError(401, 'invalid_session', 'Oturumun sona ermiş.');
@@ -127,7 +160,7 @@ export async function authenticatedRequest<T>(path: string, body?: object): Prom
     if (version !== sessionVersion) throw new ApiError(401, 'invalid_session', 'Oturumun değişti.');
     return result;
   } catch (error) {
-    if (version !== sessionVersion || !(error instanceof ApiError) || error.status !== 401) throw error;
+    if (version !== sessionVersion || !(error instanceof ApiError) || error.status !== 401 || error.code !== 'invalid_session') throw error;
     if (session === activeSession) await refresh();
     if (!session || version !== sessionVersion) throw error;
     const result = await request<T>(path, body, session.access_token);
@@ -154,20 +187,28 @@ export const api = {
     return result.user;
   },
   async restore(): Promise<User | null> {
-    if (Platform.OS !== 'web') {
-      const stored = await SecureStore.getItemAsync(storageKey);
-      if (stored) {
-        try { session = JSON.parse(stored) as Session; } catch { await persistSession(null); }
+    if (restoration) return restoration;
+    const version = sessionVersion;
+    restoration = (async () => {
+      if (!session && Platform.OS !== 'web') {
+        const stored = await SecureStore.getItemAsync(storageKey);
+        if (version !== sessionVersion) return null;
+        if (stored) {
+          try { session = JSON.parse(stored) as LocalSession; }
+          catch { await persistSession(null); }
+        }
       }
-    }
-    if (!session) return null;
-    return api.me();
+      if (!session) return null;
+      return api.me();
+    })().finally(() => { restoration = null; });
+    return restoration;
   },
   async me(): Promise<User> {
     const result = await authenticatedRequest<{ user: User }>('/me');
     return result.user;
   },
-  async updateProfile(input: { display_name: string; username: string; bio: string }): Promise<User> {
+  async updateProfile(input: { display_name: string; username: string; bio: string; department_name: string;
+    study_year: number | null; avatar?: string | null; cover?: string | null }): Promise<User> {
     const result = await authenticatedRequest<{ user: User }>('/profile', input);
     return result.user;
   },
@@ -253,13 +294,15 @@ export const api = {
     return result.user;
   },
   /** Posts from the student's own campus only. */
-  async feed(author?: string, following = false, before?: string): Promise<Timeline> {
+  async feed(author?: string, following = false, before?: string, view: PostView = 'posts'): Promise<Timeline> {
     const query = new URLSearchParams();
+    if (view !== 'posts') query.set('view', view);
     if (author) query.set('author', author);
     if (following) query.set('following', '1');
     if (before) query.set('before', before);
     const result = await authenticatedRequest<Timeline>('/feed?' + query.toString());
-    if (typeof result.has_more !== 'boolean' || (author && result.profile?.id !== author)) {
+    if (typeof result.has_more !== 'boolean' || (author && result.profile?.id !== author)
+        || (view !== 'posts' && result.view !== view)) {
       throw new ApiError(503, 'timeline_unavailable', 'Sunucu henüz yeni profil ve akış özelliklerini desteklemiyor.');
     }
     return result;
@@ -270,8 +313,36 @@ export const api = {
   async like(post_id: string, liked: boolean) {
     return authenticatedRequest<Pick<Post, 'liked' | 'like_count'>>('/like', { post_id, liked });
   },
-  async createPost(body: string): Promise<void> {
-    await authenticatedRequest('/posts', { body });
+  async image(key: string) {
+    return (await authenticatedRequest<{ jpeg: string }>('/image?key=' + encodeURIComponent(key))).jpeg;
+  },
+  async people(author: string, list: PeopleList, before?: string) {
+    const query = new URLSearchParams({ author, list });
+    if (before) query.set('before', before);
+    return authenticatedRequest<{ people: Person[]; has_more: boolean }>('/people?' + query.toString());
+  },
+  async replies(target: { author: string } | { post_id: string }, before?: string) {
+    const query = new URLSearchParams(target);
+    if (before) query.set('before', before);
+    return authenticatedRequest<{ replies: Reply[]; has_more: boolean }>('/replies?' + query.toString());
+  },
+  async reply(post_id: string, body: string) {
+    return authenticatedRequest<{ id: string }>('/replies', { post_id, body });
+  },
+  async save(post_id: string, saved: boolean) {
+    return authenticatedRequest<{ saved: boolean }>('/save', { post_id, saved });
+  },
+  async pin(post_id: string, pinned: boolean) {
+    return authenticatedRequest<{ pinned: boolean }>('/pin', { post_id, pinned });
+  },
+  async block(user_id: string, blocked: boolean) {
+    return authenticatedRequest<{ blocked: boolean }>('/block', { user_id, blocked });
+  },
+  async report(user_id: string, reason: string) {
+    await authenticatedRequest('/report', { user_id, reason });
+  },
+  async createPost(body: string, image?: string): Promise<void> {
+    await authenticatedRequest('/posts', { body, image });
   },
   async activities(): Promise<Activity[]> {
     const result = await authenticatedRequest<{ activities: Activity[] }>('/activities');

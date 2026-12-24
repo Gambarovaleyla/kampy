@@ -1,8 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { api, CampusNotification, errorMessage } from './api';
-import { Button, Card, EmptyState, ErrorMessage, SectionLabel } from './components';
+import { Card, EmptyState, ErrorMessage } from './components';
 import { colors, radius, spacing, type } from './theme';
 
 export function NotificationPanel({ revision, onCount, onError, onOpenFeed }: {
@@ -58,34 +58,49 @@ export function NotificationPanel({ revision, onCount, onError, onOpenFeed }: {
 
   return <>
     <View style={styles.row}>
-      <Text style={type.heading}>{unread ? `${unread} okunmamış bildirim` : 'Bildirimler'}</Text>
-      <Button label="Yenile" icon="refresh" variant="ghost" disabled={busy || loading} onPress={() => void load()} />
+      <Text style={[type.bodyMuted, styles.flex]}>{unread ? String(unread) + ' okunmamış' : 'Son bildirimler'}</Text>
+      {unread > 0 && <Pressable accessibilityRole="button" disabled={busy} hitSlop={6} onPress={() => void readAll()}>
+        <Text style={styles.action}>Tümünü okundu işaretle</Text>
+      </Pressable>}
+      <Pressable accessibilityRole="button" accessibilityLabel="Bildirimleri yenile" style={styles.reload}
+        disabled={busy || loading} onPress={() => void load()}>
+        <Ionicons name="refresh-outline" color={colors.primary} size={22} />
+      </Pressable>
     </View>
-    {unread > 0 && <Button label="Tümünü okundu işaretle" variant="secondary" icon="checkmark-done-outline" loading={busy} onPress={() => void readAll()} />}
     <ErrorMessage message={error} />
-    {loading && <ActivityIndicator color={colors.primary} />}
+    {loading && !items.length && <ActivityIndicator color={colors.primary} />}
     {!loading && !error && items.length === 0 && <EmptyState icon="notifications-outline" title="Henüz bildirim yok"
       description="Kampüsündeki yeni paylaşımlar burada görünür." />}
-    {items.length > 0 && <SectionLabel>Son bildirimler</SectionLabel>}
-    {items.map(item => <Card key={item.id} onPress={() => void open(item)} style={!item.read ? styles.unread : undefined}>
-      <View style={styles.row}>
-        <View style={styles.icon}><Ionicons name="megaphone-outline" size={21} color={colors.primary} /></View>
+    {items.length > 0 && <Card style={styles.inbox}>
+      {items.map((item, i) => <Pressable key={item.id} accessibilityRole="button"
+        disabled={busy} onPress={() => void open(item)}
+        style={({ pressed }) => [styles.row, styles.item, i > 0 && styles.divider, (!item.read || pressed) && styles.unread]}>
+        <View style={[styles.icon, !item.read && styles.fresh]}>
+          <Ionicons name={item.type === 'campus_post' ? 'chatbubbles-outline' : 'notifications-outline'}
+            size={20} color={item.read ? colors.slate : colors.onPrimary} />
+        </View>
         <View style={styles.flex}>
           <Text style={type.label}>{item.title}</Text>
           <Text style={type.bodyMuted}>{item.body}</Text>
-          <Text style={type.small}>{new Date(item.created_at).toLocaleString('tr-TR')}</Text>
+          <Text style={type.small}>{new Date(item.created_at).toLocaleString('tr-TR',
+            { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</Text>
         </View>
         {!item.read && <View style={styles.dot} accessibilityLabel="Okunmamış" />}
-        <Ionicons name="chevron-forward" color={colors.subtle} size={18} />
-      </View>
-    </Card>)}
+      </Pressable>)}
+    </Card>}
   </>;
 }
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
+  action: { ...type.label, color: colors.primary },
+  reload: { alignItems: 'center', justifyContent: 'center', width: 44, height: 44 },
   flex: { flex: 1, gap: spacing.xs },
-  icon: { width: 44, height: 44, borderRadius: radius.md, backgroundColor: colors.tint, alignItems: 'center', justifyContent: 'center' },
-  unread: { borderColor: colors.blue, backgroundColor: colors.surface },
-  dot: { width: 9, height: 9, borderRadius: 5, backgroundColor: colors.primary },
+  inbox: { padding: 0, gap: 0, overflow: 'hidden' },
+  item: { padding: spacing.lg, alignItems: 'flex-start', gap: spacing.md },
+  divider: { borderTopColor: colors.hairline, borderTopWidth: 1 },
+  icon: { width: 40, height: 40, borderRadius: radius.full, backgroundColor: colors.tint, alignItems: 'center', justifyContent: 'center' },
+  unread: { backgroundColor: colors.tint },
+  fresh: { backgroundColor: colors.primary },
+  dot: { width: 8, height: 8, marginTop: 6, borderRadius: 4, backgroundColor: colors.primary },
 });

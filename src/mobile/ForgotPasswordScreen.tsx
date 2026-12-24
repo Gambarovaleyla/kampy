@@ -52,7 +52,7 @@ export function ForgotPasswordScreen({ initialEmail, onAuthenticated, onBack }: 
     return (
       <Screen onBack={onBack}>
         <Hero icon="key-outline" title="Şifreni mi unuttun?"
-          description="Hesabına bağlı e-posta adresini yaz. Doğrulanmış yedek e-postan varsa kodu oraya, yoksa öğrenci e-postana göndeririz." />
+          description="Kodu doğrulanmış yedek e-postana, yoksa öğrenci adresine göndereceğiz." />
         <View style={styles.form}>
           <TextField label="E-posta" icon="mail-outline" value={email} onChangeText={value => { setEmail(value); setError(null); }}
             placeholder="Öğrenci veya yedek e-postan" keyboardType="email-address" autoCapitalize="none" autoCorrect={false}
@@ -67,7 +67,7 @@ export function ForgotPasswordScreen({ initialEmail, onAuthenticated, onBack }: 
 
   return (
     <Screen onBack={() => { setStep('email'); setError(null); }}>
-      <Hero icon="mail-open-outline" title="Kodu gir ve yeni şifreni belirle"
+      <Hero icon="mail-open-outline" title="Yeni şifreni belirle"
         description={<>Bu adrese bağlı bir hesap varsa <Text style={styles.strong}>{address}</Text> ya da hesabın yedek e-postasına 6 haneli bir kod gönderdik.</>} />
       <View style={styles.form}>
         <CodeInput value={code} onChange={value => { setCode(value); setError(null); }} disabled={busy !== null} error={Boolean(error)} />

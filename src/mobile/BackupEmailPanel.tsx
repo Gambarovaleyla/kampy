@@ -82,7 +82,7 @@ export function BackupEmailPanel({ user, onUpdated, autoSend, onDone }: Props) {
   return (
     <View style={styles.page}>
       <Hero icon="shield-half-outline" title="Yedek e-posta"
-        description="Her ihtimale karşı: öğrenci e-postana erişemediğinde hesabına bu adresle girer, şifre sıfırlama kodunu buraya alırsın. Kampy'yi kullanmak için öğrenciliğin her yıl öğrenci e-postanla yenilenir." />
+        description="Giriş yapmak ve şifreni sıfırlamak için ikinci bir adres ekleyebilirsin. Yıllık öğrenci doğrulaması için okul adresin gerekir." />
 
       {done && <Notice tone="success">Yedek e-postan doğrulandı.</Notice>}
 

@@ -68,7 +68,7 @@ export function EmailVerificationScreen({ user, delivery, onVerified, onLogout }
 
       {status === 'sending' && <Notice icon="paper-plane-outline">Kod gönderiliyor…</Notice>}
       {status === 'sent' && !error && <Notice tone="success" icon="mail-outline">
-        Kod gönderildi, 10 dakika geçerli. Gelmediyse gereksiz/spam klasörüne bak.
+        Kod 10 dakika geçerli. Gelmediyse spam klasörüne de bak.
       </Notice>}
 
       <View style={styles.codeArea}>

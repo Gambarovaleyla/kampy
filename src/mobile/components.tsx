@@ -1,9 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { ReactNode, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleProp, StyleSheet, Text, TextInput,
+  ActivityIndicator, BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleProp, StyleSheet, Text, TextInput,
   TextInputProps, View, ViewStyle,
 } from 'react-native';
+import Svg, { Path } from 'react-native-svg';
 import { colors, radius, shadow, spacing, type } from './theme';
 
 export type IconName = React.ComponentProps<typeof Ionicons>['name'];
@@ -11,8 +12,13 @@ export type IconName = React.ComponentProps<typeof Ionicons>['name'];
 export function Brand({ size = 'large' }: { size?: 'large' | 'small' }) {
   const small = size === 'small';
   return (
-    <View style={[styles.brand, small && styles.brandSmall]} accessible accessibilityRole="header" accessibilityLabel="Kampy">
-      <Image source={require('./assets/icon.png')} style={styles.wordmark} resizeMode="cover" />
+    <View style={styles.brand} accessible accessibilityRole="header" accessibilityLabel="Kampy">
+      <Svg width={small ? 31 : 41} height={small ? 31 : 41} viewBox="0 0 40 40">
+        <Path fill={colors.primary} d="M2 17Q0 15 4 14L36 3Q40 2 38 7L27 37Q26 40 23 37L15 25 33 8 11 21Z" />
+        <Path fill={colors.sky} d="M11 21L33 8 15 25 13 34Z" />
+        <Path fill={colors.navy} d="M13 34L15 25 18 30Z" />
+      </Svg>
+      <Text style={[styles.wordmark, small && styles.brandSmall]} allowFontScaling={false}>kampy</Text>
     </View>
   );
 }
@@ -21,6 +27,11 @@ export function Brand({ size = 'large' }: { size?: 'large' | 'small' }) {
 export function Screen({ children, onBack, backLabel = 'Geri', footer, centered }: {
   children: ReactNode; onBack?: () => void; backLabel?: string; footer?: ReactNode; centered?: boolean;
 }) {
+  useEffect(() => {
+    if (!onBack) return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => { onBack(); return true; });
+    return () => subscription.remove();
+  }, [onBack]);
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       {onBack && <View style={styles.topBar}><BackButton onPress={onBack} label={backLabel} /></View>}
@@ -56,27 +67,27 @@ export function Button({ label, onPress, loading, disabled, variant = 'primary',
       style={({ pressed }) => [styles.button, tone.box, pressed && tone.pressed, disabled && !loading && styles.disabled, style]}>
       {loading ? <ActivityIndicator color={tone.text.color} /> : <>
         {icon && <Ionicons name={icon} size={19} color={tone.text.color} />}
-        <Text style={[type.button, tone.text]}>{label}</Text>
+        <Text style={[type.button, styles.buttonText, tone.text]}>{label}</Text>
       </>}
     </Pressable>
   );
 }
 
 const buttonTones: Record<ButtonVariant, { box: ViewStyle; pressed: ViewStyle; text: { color: string } }> = {
-  primary: { box: { backgroundColor: colors.primary }, pressed: { backgroundColor: colors.primaryPressed }, text: { color: colors.onPrimary } },
+  primary: { box: { backgroundColor: colors.primary, boxShadow: '0px 5px 13px rgba(23,97,220,0.16)' }, pressed: { backgroundColor: colors.primaryPressed }, text: { color: colors.onPrimary } },
   secondary: { box: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }, pressed: { backgroundColor: colors.tint }, text: { color: colors.primary } },
   ghost: { box: { backgroundColor: 'transparent', minHeight: 44 }, pressed: { backgroundColor: colors.tint }, text: { color: colors.primary } },
   danger: { box: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.dangerTint }, pressed: { backgroundColor: colors.dangerTint }, text: { color: colors.danger } },
 };
 
-export function TextField({ label, icon, error, hint, password, right, style, ...props }: TextInputProps & {
-  label: string; icon?: IconName; error?: string | null; hint?: string; password?: boolean; right?: ReactNode;
+export function TextField({ label, labelAction, icon, error, hint, password, right, style, ...props }: TextInputProps & {
+  label: string; labelAction?: ReactNode; icon?: IconName; error?: string | null; hint?: string; password?: boolean; right?: ReactNode;
 }) {
   const [focused, setFocused] = useState(false);
   const [visible, setVisible] = useState(false);
   return (
     <View style={styles.field}>
-      <Text style={type.label}>{label}</Text>
+      <View style={styles.labelRow}><Text style={type.label}>{label}</Text>{labelAction}</View>
       <View style={[styles.inputBox, focused && styles.inputFocused, Boolean(error) && styles.inputError, props.editable === false && styles.inputDisabled]}>
         {icon && <Ionicons name={icon} size={19} color={focused ? colors.primary : colors.subtle} />}
         <TextInput {...props} accessibilityLabel={label} placeholderTextColor={colors.subtle} selectionColor={colors.primary}
@@ -213,7 +224,7 @@ export function Card({ children, style, onPress }: { children: ReactNode; style?
 
 export function Avatar({ name, size = 42 }: { name: string; size?: number }) {
   const initials = name.trim().split(/\s+/).slice(0, 2).map(part => part[0]?.toLocaleUpperCase('tr-TR') ?? '').join('');
-  const hue = [colors.primary, colors.blue, colors.sky, colors.navy][name.length % 4];
+  const hue = [colors.primary, colors.slate, colors.blue, colors.navy][name.length % 4];
   return (
     <View style={[styles.avatar, { width: size, height: size, borderRadius: size / 2, backgroundColor: hue }]}>
       <Text style={[styles.avatarText, { fontSize: size * 0.38 }]}>{initials || '?'}</Text>
@@ -263,27 +274,29 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   center: { textAlign: 'center' },
   pressed: { opacity: 0.7 },
-  brand: { width: 144, height: 48, borderRadius: 12, overflow: 'hidden' },
-  brandSmall: { width: 108, height: 36, borderRadius: 9 },
-  wordmark: { width: '100%', height: '100%' },
+  brand: { flexDirection: 'row', gap: 5, alignItems: 'center' },
+  wordmark: { fontSize: 41, letterSpacing: -2.1, fontWeight: '900', color: colors.ink, lineHeight: 50, paddingRight: 3 },
+  brandSmall: { fontSize: 30, letterSpacing: -1.5, lineHeight: 38 },
   topBar: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, width: '100%', maxWidth: 520, alignSelf: 'center' },
   screen: { flexGrow: 1, paddingHorizontal: spacing.xl, paddingTop: spacing.lg, paddingBottom: spacing.xxxl, gap: spacing.xl, width: '100%', maxWidth: 520, alignSelf: 'center' },
   screenNoBar: { paddingTop: spacing.xxxl },
   screenCentered: { justifyContent: 'center' },
   footer: { paddingHorizontal: spacing.xl, paddingVertical: spacing.lg, width: '100%', maxWidth: 520, alignSelf: 'center' },
-  back: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.hairline, alignItems: 'center', justifyContent: 'center' },
-  button: { minHeight: 54, borderRadius: radius.full, flexDirection: 'row', gap: spacing.sm, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xl },
+  back: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.tint, alignItems: 'center', justifyContent: 'center' },
+  button: { minHeight: 54, borderRadius: 17, flexDirection: 'row', gap: spacing.sm, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xl },
+  buttonText: { flexShrink: 1, textAlign: 'center' },
   disabled: { opacity: 0.45 },
+  labelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 },
   field: { gap: spacing.sm },
-  inputBox: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, borderRadius: radius.md, borderWidth: 1.5, borderColor: colors.border, backgroundColor: colors.surface },
-  inputFocused: { borderColor: colors.primary },
+  inputBox: { minHeight: 55, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background },
+  inputFocused: { borderColor: colors.primary, backgroundColor: colors.surface },
   inputError: { borderColor: colors.danger },
   inputDisabled: { backgroundColor: colors.background },
   input: { flex: 1, minHeight: 50, fontSize: 16, color: colors.text, paddingVertical: spacing.md },
   inputMultiline: { minHeight: 150, textAlignVertical: 'top' },
   fieldError: { color: colors.danger, fontSize: 13, lineHeight: 18 },
   codeRow: { flexDirection: 'row', gap: spacing.sm, justifyContent: 'center' },
-  codeBox: { flex: 1, maxWidth: 56, height: 62, borderRadius: radius.md, borderWidth: 1.5, borderColor: colors.border, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+  codeBox: { flex: 1, maxWidth: 56, height: 62, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center' },
   codeBoxFilled: { borderColor: colors.lightBlue, backgroundColor: colors.tint },
   codeBoxActive: { borderColor: colors.primary, borderWidth: 2 },
   codeBoxError: { borderColor: colors.danger, backgroundColor: colors.dangerTint },
@@ -295,7 +308,7 @@ const styles = StyleSheet.create({
   notice: { flexDirection: 'row', gap: spacing.md, padding: spacing.lg, borderRadius: radius.md, alignItems: 'flex-start' },
   noticeText: { flex: 1, fontSize: 14, lineHeight: 20, fontWeight: '500' },
   hero: { alignItems: 'center', gap: spacing.md },
-  heroIcon: { width: 72, height: 72, borderRadius: 36, backgroundColor: colors.tint, alignItems: 'center', justifyContent: 'center', marginBottom: spacing.xs },
+  heroIcon: { width: 64, height: 64, borderRadius: 21, backgroundColor: colors.tint, alignItems: 'center', justifyContent: 'center', marginBottom: spacing.xs },
   sectionLabel: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.sm },
   card: { backgroundColor: colors.surface, borderRadius: radius.lg, padding: spacing.lg + 2, gap: spacing.md, borderWidth: 1, borderColor: colors.hairline, ...shadow },
   cardPressed: { backgroundColor: colors.tint },
@@ -306,6 +319,6 @@ const styles = StyleSheet.create({
   empty: { alignItems: 'center', paddingVertical: spacing.xxl, paddingHorizontal: spacing.xl, gap: spacing.md },
   emptyIcon: { width: 64, height: 64, borderRadius: 32, backgroundColor: colors.tint, justifyContent: 'center', alignItems: 'center' },
   listRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingVertical: spacing.md, paddingHorizontal: spacing.lg, minHeight: 60 },
-  listIcon: { width: 36, height: 36, borderRadius: 12, backgroundColor: colors.tint, alignItems: 'center', justifyContent: 'center' },
-  listTitle: { fontSize: 16, fontWeight: '600' },
+  listIcon: { width: 36, height: 36, borderRadius: 12, backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center' },
+  listTitle: { fontSize: 15, fontWeight: '600' },
 });
