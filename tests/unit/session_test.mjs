@@ -33,7 +33,7 @@ const unauthorized = code => ({ ok: false, status: 401, json: async () => ({ err
 function boot(fetch) {
   const exports = {};
   runInNewContext(outputText, {
-    exports, require: name => modules[name], fetch, process: { env: {} }, AbortController, setTimeout, clearTimeout,
+    exports, require: name => modules[name], fetch, process: { env: {} }, URLSearchParams, AbortController, setTimeout, clearTimeout,
   });
   return exports.api;
 }
@@ -95,3 +95,100 @@ await Promise.all([active.me(), active.me(), active.me()]);
 assert.equal(rotations, 1);
 assert.deepEqual(JSON.parse(stored), renewed);
 console.log('Session persistence, recovery, expiry and logout checks passed.');
+
+const calls = [];
+const posts = boot((url, init) => {
+  if (url.endsWith('/me')) return ok({ user });
+  calls.push([url.split('/api/v1').pop(), init.method, init.body && JSON.parse(init.body), init.headers.Authorization]);
+  return ok({ post: { id: '42' }, view: 'archive', posts: [], has_more: false });
+});
+await posts.restore();
+assert.equal((await posts.post('42')).id, '42');
+assert.equal((await posts.editPost('42', 'Yeni')).id, '42');
+await posts.archivePost('42', true);
+await posts.feed(undefined, false, undefined, 'archive');
+await posts.archivePost('42', false);
+await posts.reportPost('42', 'Spam');
+await posts.deletePost('42');
+assert.deepEqual(calls, [
+  ['/post?post_id=42', 'GET', undefined],
+  ['/posts/edit', 'POST', { post_id: '42', body: 'Yeni' }],
+  ['/posts/archive', 'POST', { post_id: '42', archived: true }],
+  ['/feed?view=archive', 'GET', undefined],
+  ['/posts/archive', 'POST', { post_id: '42', archived: false }],
+  ['/posts/report', 'POST', { post_id: '42', reason: 'Spam' }],
+  ['/posts/delete', 'POST', { post_id: '42' }],
+].map(call => [...call, 'Bearer new']));
+console.log('Authenticated post requests passed.');
+
+calls.length = 0;
+await posts.reply('42', 'Yanıt', '7');
+await posts.replies({ post_id: '42' }, '1:7', 'popular');
+await posts.likeComment('7', true);
+await posts.editComment('7', 'Yeni');
+await posts.pinComment('7', false);
+await posts.reportComment('7', 'Spam');
+await posts.setCommentsClosed('42', true);
+await posts.deleteComment('7');
+assert.deepEqual(calls, [
+  ['/replies', 'POST', { post_id: '42', body: 'Yanıt', parent_id: '7' }],
+  ['/replies?post_id=42&sort=popular&before=1%3A7', 'GET', undefined],
+  ['/replies/like', 'POST', { comment_id: '7', liked: true }],
+  ['/replies/edit', 'POST', { comment_id: '7', body: 'Yeni' }],
+  ['/replies/pin', 'POST', { comment_id: '7', pinned: false }],
+  ['/replies/report', 'POST', { comment_id: '7', reason: 'Spam' }],
+  ['/posts/comments', 'POST', { post_id: '42', closed: true }],
+  ['/replies/delete', 'POST', { comment_id: '7' }],
+].map(call => [...call, 'Bearer new']));
+console.log('Authenticated comment requests passed.');
+
+calls.length = 0;
+await posts.createPost('', ['jpeg1', 'jpeg2']);
+await posts.likers({ post_id: '42' }, '9');
+await posts.likers({ comment_id: '7' });
+assert.deepEqual(calls, [
+  ['/posts', 'POST', { body: '', images: ['jpeg1', 'jpeg2'] }],
+  ['/likers?post_id=42&before=9', 'GET', undefined],
+  ['/likers?comment_id=7', 'GET', undefined],
+].map(call => [...call, 'Bearer new']));
+console.log('Photo posts and liker requests passed.');
+
+calls.length = 0;
+await posts.suggestions('@ay');
+await posts.suggestions('#ka');
+await posts.search();
+await posts.search('#ışık');
+await posts.searchPosts('vize not');
+await posts.searchPosts('vize', '42');
+await posts.feed(undefined, false, undefined, 'posts', 'kampüs');
+await posts.createPost('', [], { source_id: '42', repost: true });
+await posts.createPost('Alıntı', [], { source_id: '42', audience: 'mentioned' });
+await posts.undoRepost('42');
+await posts.watch('42', false);
+await posts.audience('42', 'followers');
+await posts.image('ab').catch(() => {});
+assert.deepEqual(calls, [
+  ['/suggestions?q=%40ay', 'GET', undefined],
+  ['/suggestions?q=%23ka', 'GET', undefined],
+  ['/search', 'GET', undefined],
+  ['/search?q=%23%C4%B1%C5%9F%C4%B1k', 'GET', undefined],
+  ['/search/posts?q=vize+not', 'GET', undefined],
+  ['/search/posts?q=vize&before=42', 'GET', undefined],
+  ['/feed?tag=kamp%C3%BCs', 'GET', undefined],
+  ['/posts', 'POST', { body: '', images: [], source_id: '42', repost: true }],
+  ['/posts', 'POST', { body: 'Alıntı', images: [], source_id: '42', audience: 'mentioned' }],
+  ['/posts/undo', 'POST', { post_id: '42' }],
+  ['/posts/watch', 'POST', { post_id: '42', watching: false }],
+  ['/posts/comments', 'POST', { post_id: '42', audience: 'followers' }],
+  ['/image?key=ab', 'GET', undefined],
+].map(call => [...call, 'Bearer new']));
+console.log('Social post requests passed.');
+
+calls.length = 0;
+await posts.updatePreferences({ comment_audience: 'following', watch_own_posts: true });
+await posts.setCommentsClosed('42', false);
+assert.deepEqual(calls, [
+  ['/preferences', 'POST', { comment_audience: 'following', watch_own_posts: true }, 'Bearer new'],
+  ['/posts/comments', 'POST', { post_id: '42', closed: false }, 'Bearer new'],
+]);
+console.log('Interaction preferences and reopening requests passed.');

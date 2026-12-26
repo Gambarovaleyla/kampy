@@ -2,8 +2,10 @@ import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { api, currentSessionVersion } from './api';
+import { messageSender, openChat, wantsPush } from './push';
 
 const tokenKey = 'kampy.push-token.v1';
+const askedKey = 'kampy.push-asked.v1';
 export type PushStatus = 'active' | 'disabled' | 'permission' | 'unavailable' | 'not-configured' | 'error';
 
 function projectId(): string | undefined {
@@ -23,6 +25,8 @@ export async function syncPushRegistration(requestPermission = false): Promise<P
     const Notifications = await import('expo-notifications');
     if (Platform.OS === 'android') {
       await Notifications.setNotificationChannelAsync('campus', { name: 'Kampüs', importance: Notifications.AndroidImportance.DEFAULT });
+      // Android drops a notification whose channel does not exist, so the names must match PushWorker.php.
+      await Notifications.setNotificationChannelAsync('messages', { name: 'Mesajlar', importance: Notifications.AndroidImportance.HIGH });
     }
     let permission = await Notifications.getPermissionsAsync();
     if (!permission.granted && requestPermission && permission.canAskAgain) permission = await Notifications.requestPermissionsAsync();
@@ -39,6 +43,27 @@ export async function syncPushRegistration(requestPermission = false): Promise<P
     await SecureStore.setItemAsync(tokenKey, token);
     return 'active';
   } catch { return 'error'; }
+}
+
+/** Asks for the permission once, when messages are opened for the first time. Later it can be given in the menu. */
+export async function askForPushOnce(): Promise<void> {
+  if (!isNativeBuild()) return;
+  try {
+    if (await SecureStore.getItemAsync(askedKey) || !wantsPush(await api.preferences())) return;
+    await SecureStore.setItemAsync(askedKey, '1');
+    await syncPushRegistration(true);
+  } catch { /* Messages work without notifications. */ }
+}
+
+/** What was read in the app does not stay in the notification list of the phone. */
+export async function dismissChatNotifications(userId: string): Promise<void> {
+  if (!isNativeBuild()) return;
+  try {
+    const Notifications = await import('expo-notifications');
+    for (const { request } of await Notifications.getPresentedNotificationsAsync()) {
+      if (messageSender(request.content.data) === userId) await Notifications.dismissNotificationAsync(request.identifier);
+    }
+  } catch { /* The user can still swipe it away. */ }
 }
 
 export async function unregisterPushDevice(): Promise<void> {
@@ -59,18 +84,20 @@ export async function clearDeviceNotifications(): Promise<void> {
   await Notifications.clearLastNotificationResponseAsync();
 }
 
-export async function subscribeToPush(onReceived: () => void, onOpened: () => void): Promise<() => void> {
+/** `onOpened` gets the sender when a message notification was tapped. */
+export async function subscribeToPush(onReceived: () => void, onOpened: (sender?: string) => void): Promise<() => void> {
   if (!isNativeBuild()) return () => {};
   const Notifications = await import('expo-notifications');
-  Notifications.setNotificationHandler({ handleNotification: async () => ({
-    shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: false,
-  }) });
+  Notifications.setNotificationHandler({ handleNotification: async ({ request }) => {
+    const show = !openChat.id || messageSender(request.content.data) !== openChat.id;
+    return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
+  } });
   const received = Notifications.addNotificationReceivedListener(onReceived);
-  const opened = Notifications.addNotificationResponseReceivedListener(() => { onOpened(); void Notifications.clearLastNotificationResponseAsync(); });
+  const opened = Notifications.addNotificationResponseReceivedListener(({ notification }) => { onOpened(messageSender(notification.request.content.data)); void Notifications.clearLastNotificationResponseAsync(); });
   const tokenChanged = Notifications.addPushTokenListener(() => { void api.preferences().then(preferences => {
-    if (preferences.campus_notifications) void syncPushRegistration();
+    if (wantsPush(preferences)) void syncPushRegistration();
   }).catch(() => {}); });
   const last = await Notifications.getLastNotificationResponseAsync();
-  if (last) { onOpened(); await Notifications.clearLastNotificationResponseAsync(); }
+  if (last) { onOpened(messageSender(last.notification.request.content.data)); await Notifications.clearLastNotificationResponseAsync(); }
   return () => { received.remove(); opened.remove(); tokenChanged.remove(); };
 }

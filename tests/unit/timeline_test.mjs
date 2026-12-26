@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import { applyPosts, applyProfile, applyReplies, applyTimeline, createToggle, publish, subscribe, tracked, unwrap, withLike, withRepost } from '../../src/mobile/timeline.ts';
+
+const post = (id, extra = {}) => ({ id, author_id: '1', body: 'Metin ' + id, liked: false, like_count: 2, saved: false, pinned: false,
+  reposted: false, repost_count: 0, is_repost: false, source: null, ...extra });
+const ids = posts => posts.map(item => item.id);
+const deferred = () => {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+};
+const tick = () => new Promise(resolve => setTimeout(resolve));
+
+// Counts move once, never below zero, and the server's number wins.
+const liked = withLike(post('1'), true);
+assert.deepEqual([liked.liked, liked.like_count], [true, 3]);
+assert.equal(withLike(liked, true), liked);
+assert.equal(withLike({ liked: true, like_count: 0 }, false).like_count, 0);
+assert.equal(withLike(liked, true, 9).like_count, 9);
+
+// A change keeps the order and leaves other rows untouched.
+const list = [post('3'), post('2', { source: { id: '1', body: 'Eski' } }), post('1')];
+const patched = applyPosts(list, { type: 'patch', id: '1', change: old => ({ ...old, body: 'Yeni' }), source: { body: 'Yeni' } });
+assert.deepEqual(ids(patched), ['3', '2', '1']);
+assert.equal(patched[0], list[0]);
+assert.equal(patched[1].source.body, 'Yeni');
+assert.equal(patched[2].body, 'Yeni');
+
+// Only the matching collection drops a post when its like is removed.
+const unlike = { type: 'patch', id: '2', change: old => old, leaves: 'liked' };
+assert.deepEqual(ids(applyPosts(list, unlike, 'liked')), ['3', '1']);
+assert.deepEqual(ids(applyPosts(list, unlike, 'saved')), ['3', '2', '1']);
+
+// Deleting and undoing a repost update the original and the profile total.
+const reposts = [post('5', { is_repost: true, source: { id: '4' } }), post('4', { reposted: true, repost_count: 2 })];
+const undone = applyPosts(reposts, { type: 'undo', id: '4', author: '1' });
+assert.deepEqual(ids(undone), ['4']);
+assert.deepEqual([undone[0].reposted, undone[0].repost_count], [false, 1]);
+assert.deepEqual(ids(applyPosts(reposts, { type: 'undo', id: '4', author: '2' })), ['5', '4']);
+assert.equal(applyPosts(list, { type: 'remove', id: '1' })[1].source, null);
+assert.equal(applyPosts(reposts, { type: 'remove', id: '9', source: '4' })[1].repost_count, 1);
+const timeline = { view: 'posts', posts: list, has_more: false, profile: { id: '1', post_count: 3 } };
+assert.equal(applyTimeline(timeline, { type: 'remove', id: '1', author: '1' }).profile.post_count, 2);
+assert.equal(applyTimeline(timeline, { type: 'remove', id: '1' }).profile.post_count, 3);
+
+// A repost is shown as its original, and every change reaches the copy it carries.
+const original = post('8', { author_id: '2', repost_count: 1 });
+const shared = post('9', { is_repost: true, source: { id: '8', body: 'Metin 8' }, original });
+assert.equal(unwrap(shared).post, original);
+assert.equal(unwrap(shared).sharer, shared);
+assert.deepEqual(unwrap(original), { post: original });
+assert.equal(unwrap({ ...shared, original: undefined }).post.id, '9');
+const [both, plain] = applyPosts([shared, original], { type: 'patch', id: '8', change: old => withLike(old, true) });
+assert.deepEqual([both.liked, both.original.liked, both.original.like_count, plain.liked], [false, true, 3, true]);
+assert.equal(applyPosts([shared], { type: 'patch', id: '7', change: old => ({ ...old }) })[0], shared);
+const [orphan] = applyPosts([shared, original], { type: 'remove', id: '8' });
+assert.deepEqual([orphan.source, orphan.original], [null, null]);
+const mine = post('10', { is_repost: true, author_id: '5', source: { id: '8' }, original: { ...original, reposted: true, repost_count: 2 } });
+const theirs = { ...shared, original: mine.original };
+const kept = applyPosts([mine, theirs], { type: 'undo', id: '8', author: '5' });
+assert.deepEqual(ids(kept), ['9']);
+assert.deepEqual([kept[0].original.reposted, kept[0].original.repost_count], [false, 1]);
+const again = withRepost(original, true);
+assert.deepEqual([again.reposted, again.repost_count, withRepost(again, true) === again], [true, 2, true]);
+
+// Comments change in place too, in a thread and in the list of a profile.
+const reply = (id, extra = {}) => ({ id, author_id: '1', post_id: '8', body: 'Yorum', original: 'Eski', liked: false, like_count: 0, ...extra });
+const replies = [reply('3'), reply('2', { post_id: '7' })];
+const loved = applyReplies(replies, { type: 'comment', id: '2', change: old => withLike(old, true) });
+assert.deepEqual([loved[0] === replies[0], loved[1].like_count], [true, 1]);
+assert.deepEqual(ids(applyReplies(replies, { type: 'comment', id: '3', change: () => undefined })), ['2']);
+assert.deepEqual(ids(applyReplies(replies, { type: 'remove', id: '8' })), ['2']);
+assert.equal(applyReplies(replies, { type: 'patch', id: '8', change: old => old, source: { body: 'Yeni' } })[0].original, 'Yeni');
+const written = { type: 'commented', reply: reply('4') };
+assert.deepEqual(ids(applyReplies(replies, written, '1')), ['4', '3', '2']);
+assert.deepEqual(ids(applyReplies([written.reply], written, '1')), ['4']);
+assert.equal(applyReplies(replies, written, '9'), replies);
+assert.equal(applyReplies(replies, written), replies);
+
+const person = { id: '1', post_count: 1, following_count: 1 };
+assert.equal(applyProfile(person, { type: 'follow', following: true }, '1').following_count, 2);
+assert.equal(applyProfile(person, { type: 'follow', following: false }, '2'), person);
+assert.equal(applyProfile(person, { type: 'undo', id: '8', author: '1' }, '1').post_count, 0);
+assert.equal(applyProfile(person, { type: 'remove', id: '8', author: '2' }, '1'), person);
+
+// Only one post per author stays pinned.
+const pins = applyPosts([post('1', { pinned: true }), post('2'), post('3', { author_id: '7', pinned: true })],
+  { type: 'pin', id: '2', author: '1', pinned: true });
+assert.deepEqual(pins.map(item => item.pinned), [false, true, true]);
+
+// A response that was already on its way cannot undo a newer change.
+const response = deferred();
+const loading = tracked(() => response.promise, (posts, event) => applyPosts(posts, event));
+publish({ type: 'patch', id: '1', change: old => withLike(old, true) });
+response.resolve([post('1')]);
+assert.equal((await loading)[0].liked, true);
+
+let received = 0;
+const stop = subscribe(() => { received++; });
+publish({ type: 'new' });
+stop();
+publish({ type: 'new' });
+assert.equal(received, 1);
+
+// Shown before the server answers, and one slow post does not block another.
+let sent = [];
+let shown = [];
+const toggle = createToggle((id, value) => {
+  const job = deferred();
+  sent.push({ id, value, ...job });
+  return job.promise;
+}, (id, value, saved) => shown.push([id, value, saved?.result]));
+const first = toggle.set('a', true);
+assert.deepEqual(shown, [['a', true, undefined]]);
+assert.equal(toggle.pending('a'), true);
+const second = toggle.set('b', true);
+sent[1].resolve('b');
+await second;
+assert.equal(toggle.pending('b'), undefined);
+assert.equal(toggle.pending('a'), true);
+sent[0].resolve('a');
+assert.equal(await first, true);
+assert.deepEqual(shown.at(-1), ['a', true, 'a']);
+
+// Fast taps never overlap for one post and end on the last choice.
+sent = [];
+const tapped = toggle.set('c', true);
+void toggle.set('c', false);
+assert.equal(sent.length, 1);
+sent[0].resolve(1);
+await tick();
+assert.deepEqual(sent.map(item => item.value), [true, false]);
+sent[1].resolve(2);
+assert.equal(await tapped, false);
+assert.deepEqual(shown.at(-1), ['c', false, 2]);
+
+// A failure returns to the last saved state and reports it.
+sent = [];
+const failed = toggle.set('d', true);
+sent[0].reject(new Error('offline'));
+await assert.rejects(failed, /offline/);
+assert.deepEqual(shown.at(-1), ['d', false, undefined]);
+assert.equal(toggle.pending('d'), undefined);
+
+// If the user already went back to that state, there is nothing to report.
+sent = [];
+const reverted = toggle.set('e', true);
+void toggle.set('e', false);
+sent[0].reject(new Error('offline'));
+assert.equal(await reverted, undefined);
+assert.deepEqual(shown.at(-1), ['e', false, undefined]);
+console.log('Timeline checks passed.');

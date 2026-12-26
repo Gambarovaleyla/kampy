@@ -40,7 +40,7 @@ export const type = {
   bodyMuted: { fontFamily: family, fontSize: 15, lineHeight: 22, color: colors.muted },
   small: { fontFamily: family, fontSize: 13, lineHeight: 18, color: colors.muted },
   label: { fontFamily: family, fontSize: 14, lineHeight: 19, fontWeight: '600', color: colors.ink },
-  overline: { fontFamily: family, fontSize: 11, lineHeight: 14, fontWeight: '700', letterSpacing: 1.1, color: colors.slate, textTransform: 'uppercase' },
+  overline: { fontFamily: family, fontSize: 13, lineHeight: 18, fontWeight: '700', color: colors.slate },
   button: { fontFamily: family, fontSize: 16, lineHeight: 20, fontWeight: '700' },
 } satisfies Record<string, TextStyle>;
 

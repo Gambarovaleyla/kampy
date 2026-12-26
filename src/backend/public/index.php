@@ -57,7 +57,21 @@ try {
         respond(['service' => 'kampy', 'status' => 'ok']);
     }
     $route = $method . ' ' . $path;
-    $campusRoutes = ['GET /api/v1/feed', 'POST /api/v1/follow', 'POST /api/v1/like', 'POST /api/v1/posts', 'GET /api/v1/activities',
+    $campusRoutes = [
+        'POST /api/v1/replies/like',
+        'POST /api/v1/replies/edit',
+        'POST /api/v1/replies/delete',
+        'POST /api/v1/replies/pin',
+        'POST /api/v1/replies/report',
+        'GET /api/v1/suggestions', 'GET /api/v1/search', 'GET /api/v1/search/posts',
+        'GET /api/v1/conversations', 'GET /api/v1/messages', 'POST /api/v1/messages', 'POST /api/v1/messages/read',
+        'POST /api/v1/messages/clear', 'POST /api/v1/messages/delete', 'POST /api/v1/messages/report',
+        'POST /api/v1/posts/watch',
+        'POST /api/v1/posts/undo',
+        'POST /api/v1/posts/comments',
+        'GET /api/v1/likers', 'GET /api/v1/post', 'POST /api/v1/posts/edit', 'POST /api/v1/posts/delete',
+        'POST /api/v1/posts/archive', 'POST /api/v1/posts/report',
+        'GET /api/v1/feed', 'POST /api/v1/follow', 'POST /api/v1/like', 'POST /api/v1/posts', 'GET /api/v1/activities',
         'GET /api/v1/image', 'GET /api/v1/people', 'POST /api/v1/save', 'POST /api/v1/pin',
         'POST /api/v1/report', 'POST /api/v1/block', 'GET /api/v1/replies', 'POST /api/v1/replies'];
     if (!in_array($route, [
@@ -101,13 +115,15 @@ try {
 
     if (in_array($route, $notificationRoutes, true)) {
         $userId = (string) $session['user_id'];
-        $auth->requireVerified($auth->profile($userId));
+        $viewer = $auth->profile($userId);
+        $auth->requireVerified($viewer);
         $notifications = new \Kampy\NotificationService($db);
         switch ($route) {
             case 'GET /api/v1/notifications':
                 respond($notifications->inbox($userId));
             case 'GET /api/v1/notifications/count':
-                respond(['unread_count' => $notifications->unreadCount($userId)]);
+                // One request keeps both badges up to date.
+                respond(['unread_count' => $notifications->unreadCount($userId), 'unread_messages' => (new CampusService($db))->unreadChats($viewer)]);
             case 'POST /api/v1/notifications/read':
                 $notifications->markRead($userId, Request::json()['id'] ?? null);
                 respond(['unread_count' => $notifications->unreadCount($userId)]);
@@ -185,6 +201,18 @@ try {
         $auth->requireVerified($viewer);
         $campus = new CampusService($db);
         switch ($route) {
+            case 'GET /api/v1/likers':
+                respond($campus->likers($viewer, $_GET));
+            case 'GET /api/v1/post':
+                respond($campus->post($viewer, $_GET));
+            case 'POST /api/v1/posts/edit':
+                respond($campus->editPost($viewer, Request::json()));
+            case 'POST /api/v1/posts/delete':
+                respond($campus->deletePost($viewer, Request::json()));
+            case 'POST /api/v1/posts/archive':
+                respond($campus->archivePost($viewer, Request::json()));
+            case 'POST /api/v1/posts/report':
+                respond($campus->reportPost($viewer, Request::json()));
             case 'GET /api/v1/image':
                 respond($campus->image($viewer, $_GET));
             case 'GET /api/v1/people':
@@ -199,6 +227,42 @@ try {
                 respond($campus->report($viewer, Request::json()));
             case 'GET /api/v1/replies':
                 respond($campus->replies($viewer, $_GET));
+            case 'POST /api/v1/replies/like':
+                respond($campus->likeComment($viewer, Request::json()));
+            case 'POST /api/v1/replies/edit':
+                respond($campus->editComment($viewer, Request::json()));
+            case 'POST /api/v1/replies/delete':
+                respond($campus->deleteComment($viewer, Request::json()));
+            case 'POST /api/v1/replies/pin':
+                respond($campus->pinComment($viewer, Request::json()));
+            case 'POST /api/v1/replies/report':
+                respond($campus->reportComment($viewer, Request::json()));
+            case 'GET /api/v1/suggestions':
+                respond($campus->suggestions($viewer, $_GET));
+            case 'GET /api/v1/search':
+                respond($campus->search($viewer, $_GET));
+            case 'GET /api/v1/search/posts':
+                respond($campus->searchPosts($viewer, $_GET));
+            case 'GET /api/v1/conversations':
+                respond($campus->conversations($viewer, $_GET));
+            case 'GET /api/v1/messages':
+                respond($campus->messages($viewer, $_GET));
+            case 'POST /api/v1/messages':
+                respond($campus->sendMessage($viewer, Request::json()), 201);
+            case 'POST /api/v1/messages/read':
+                respond($campus->readMessages($viewer, Request::json()));
+            case 'POST /api/v1/messages/clear':
+                respond($campus->clearChat($viewer, Request::json()));
+            case 'POST /api/v1/messages/delete':
+                respond($campus->deleteMessage($viewer, Request::json()));
+            case 'POST /api/v1/messages/report':
+                respond($campus->reportMessage($viewer, Request::json()));
+            case 'POST /api/v1/posts/watch':
+                respond($campus->watch($viewer, Request::json()));
+            case 'POST /api/v1/posts/undo':
+                respond($campus->undoRepost($viewer, Request::json()));
+            case 'POST /api/v1/posts/comments':
+                respond($campus->setCommentsClosed($viewer, Request::json()));
             case 'POST /api/v1/replies':
                 respond($campus->reply($viewer, Request::json()), 201);
             case 'GET /api/v1/feed':
@@ -208,7 +272,7 @@ try {
             case 'POST /api/v1/like':
                 respond($campus->like($viewer, Request::json()));
             case 'POST /api/v1/posts':
-                respond($campus->createPost($viewer, Request::json(1450000)), 201);
+                respond($campus->createPost($viewer, Request::json(5650000)), 201);
             case 'GET /api/v1/activities':
                 respond(['activities' => $campus->activities($viewer)]);
         }

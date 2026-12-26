@@ -1,0 +1,119 @@
+<?php
+declare(strict_types=1);
+
+// Reuses the students of social_timeline_test.php: 3 is on another campus, 4 and 5 are blocked, 6 and 7 are inactive.
+$db->exec("CREATE TABLE conversations(id INTEGER PRIMARY KEY, type TEXT, activity_id INTEGER, title TEXT, direct_key TEXT UNIQUE);
+    CREATE TABLE conversation_members(conversation_id INTEGER, user_id INTEGER, last_read_id INTEGER DEFAULT 0, cleared_id INTEGER DEFAULT 0,
+        PRIMARY KEY(conversation_id, user_id));
+    CREATE TABLE messages(id INTEGER PRIMARY KEY, conversation_id INTEGER, sender_id INTEGER, body TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, removed_at TEXT);
+    CREATE TABLE message_push_jobs(conversation_id INTEGER, device_token_id INTEGER, message_id INTEGER, status TEXT DEFAULT 'queued', attempts INTEGER DEFAULT 0,
+        ticket_id TEXT, next_attempt_at TEXT, PRIMARY KEY(conversation_id, device_token_id));
+    INSERT INTO device_tokens VALUES (900,1,90), (901,2,91);
+    INSERT INTO user_sessions VALUES (90,1,NULL,'2999-01-01'), (91,2,NULL,'2999-01-01');
+    DELETE FROM follows; DELETE FROM blocked_users WHERE blocker_id IN (1,2) AND blocked_id IN (1,2);
+    INSERT INTO users(id, account_status, email_verified_at) VALUES (50,'active','2026-01-01');
+    INSERT INTO profiles(user_id, display_name, username) VALUES (50,'Ece','ece');
+    INSERT INTO student_memberships VALUES (50,1,'verified','2027-01-01')");
+$db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$stranger = ['id'=>'50', 'university_id'=>1];
+$to2 = ['user_id'=>'2'];
+$to1 = ['user_id'=>'1'];
+$say = fn(array $from, array $to, string $text) => $service->sendMessage($from, $to + ['body'=>$text])['message'];
+$read = fn(array $who, array $with, array $params = []) => $service->messages($who, $with + $params);
+
+expectSocial($read($viewer, $to2) === ['messages'=>[], 'has_more'=>false, 'can_message'=>true], 'empty chat');
+expectSocial((int) $db->query('SELECT COUNT(*) FROM conversations')->fetchColumn() === 0, 'opening a chat stores nothing');
+foreach (['', '   ', str_repeat('a', 2001), null, 5] as $body) {
+    denied(fn() => $service->sendMessage($viewer, $to2 + ['body'=>$body]), 422);
+}
+denied(fn() => $say($viewer, $to1, 'me'), 422);
+foreach (['3','4','5','6','7','99'] as $id) {
+    denied(fn() => $say($viewer, ['user_id'=>$id], 'x'));
+    denied(fn() => $read($viewer, ['user_id'=>$id]));
+}
+
+$hello = $say($viewer, $to2, "  Merhaba\nnasılsın? ");
+expectSocial($hello['mine'] && $hello['body'] === "Merhaba\nnasılsın?" && !$hello['removed'] && str_ends_with($hello['created_at'], 'Z'), 'sent message');
+$jobs = fn() => $db->query('SELECT device_token_id, message_id FROM message_push_jobs ORDER BY device_token_id')->fetchAll(PDO::FETCH_NUM);
+expectSocial($jobs() == [[901, $hello['id']]], 'the phone of the receiver is notified');
+$answer = $say($other, $to1, 'İyiyim');
+expectSocial($jobs() == [[900, $answer['id']], [901, $hello['id']]], 'and of the other one for the answer');
+denied(fn() => $prefs->updatePreferences('2', ['message_notifications'=>'no']), 422);
+expectSocial($prefs->updatePreferences('2', ['message_notifications'=>false])['message_notifications'] === false, 'messages muted');
+expectSocial($jobs() == [[900, $answer['id']]], 'muting drops what is still waiting for this student only');
+$prefs->updatePreferences('2', ['message_notifications'=>true]);
+expectSocial((int) $db->query('SELECT COUNT(*) FROM conversations')->fetchColumn() === 1, 'both directions share one chat');
+expectSocial(array_column($read($viewer, $to2)['messages'], 'mine') === [false, true], 'newest first');
+$list = $service->conversations($viewer, [])['conversations'];
+expectSocial(count($list) === 1 && $list[0]['person']['id'] === '2' && $list[0]['last']['body'] === 'İyiyim' && $list[0]['unread_count'] === 1, 'chat list');
+expectSocial(!array_key_exists('email', $list[0]['person']), 'private fields');
+expectSocial($service->unreadChats($viewer) === 1 && $service->unreadChats($other) === 1, 'unread for both');
+expectSocial($service->readMessages($viewer, $to2 + ['message_id'=>$answer['id']]) === ['unread_messages'=>0], 'read');
+$service->readMessages($viewer, $to2 + ['message_id'=>$hello['id']]);
+expectSocial($service->unreadChats($viewer) === 0, 'reading never goes back');
+$service->readMessages($other, $to1 + ['message_id'=>'999999']);
+$late = $say($viewer, $to2, 'Sonra');
+expectSocial($service->unreadChats($other) === 1, 'an invented id cannot hide later messages');
+
+// Nobody else can see or change this chat.
+expectSocial(!$service->conversations($stranger, [])['conversations'] && !$read($stranger, $to2)['messages'], 'strangers see nothing');
+denied(fn() => $service->deleteMessage($stranger, ['message_id'=>$late['id']]));
+denied(fn() => $service->deleteMessage($other, ['message_id'=>$late['id']]));
+denied(fn() => $service->reportMessage($stranger, ['message_id'=>$late['id'], 'reason'=>'spam']));
+denied(fn() => $service->reportMessage($viewer, ['message_id'=>$late['id'], 'reason'=>'spam']));
+denied(fn() => $service->reportMessage($other, ['message_id'=>$late['id'], 'reason'=>' ']), 422);
+$service->reportMessage($other, ['message_id'=>$late['id'], 'reason'=>'spam']);
+expectSocial((int) $db->query("SELECT COUNT(*) FROM reports WHERE target_type='message' AND reporter_id=2 AND target_id={$late['id']}")->fetchColumn() === 1, 'message report');
+
+$service->deleteMessage($viewer, ['message_id'=>$late['id']]);
+$row = $read($other, $to1)['messages'][0];
+expectSocial($row['removed'] && $row['body'] === null && $service->unreadChats($other) === 0, 'deleted for both');
+expectSocial($service->conversations($other, [])['conversations'][0]['last']['body'] === null, 'deleted in the list');
+denied(fn() => $service->deleteMessage($viewer, ['message_id'=>$late['id']]));
+
+// Clearing hides the past for one side only.
+$service->clearChat($viewer, $to2);
+expectSocial(!$service->conversations($viewer, [])['conversations'] && !$read($viewer, $to2)['messages'], 'cleared');
+expectSocial(count($read($other, $to1)['messages']) === 3, 'still there for the other');
+$say($other, $to1, 'Yine ben');
+expectSocial(array_column($read($viewer, $to2)['messages'], 'body') === ['Yine ben'], 'returns with new messages only');
+
+// Paging has no gaps or repeats.
+foreach (range(1, 64) as $n) $say($other, $to1, "Satır $n");
+$ids = [];
+$before = [];
+do {
+    $page = $read($viewer, $to2, $before);
+    array_push($ids, ...array_column($page['messages'], 'id'));
+    $before = ['before'=>end($ids)];
+} while ($page['has_more']);
+expectSocial(count($ids) === 65 && count(array_unique($ids)) === 65, 'pages');
+denied(fn() => $read($viewer, $to2, ['before'=>'x']), 422);
+
+// Who may write first.
+$prefs->updatePreferences('2', ['message_audience'=>'closed']);
+denied(fn() => $prefs->updatePreferences('2', ['message_audience'=>'followers']), 422);
+expectSocial(!$read($stranger, $to2)['can_message'], 'closed');
+denied(fn() => $say($stranger, $to2, 'x'), 403);
+expectSocial($read($viewer, $to2)['can_message'], 'an earlier writer can be answered');
+$prefs->updatePreferences('2', ['message_audience'=>'following']);
+denied(fn() => $say($stranger, $to2, 'x'), 403);
+$db->exec('INSERT INTO follows VALUES (50,2)');
+denied(fn() => $say($stranger, $to2, 'x'), 403);
+$db->exec('INSERT INTO follows VALUES (2,50)');
+$say($stranger, $to2, 'Takip ettiğin biri');
+expectSocial(array_column(array_column($service->conversations($other, [])['conversations'], 'person'), 'id') === ['50','1'], 'latest chat first');
+
+// A block closes the chat both ways and takes it off the lists and the badge.
+$unread = $service->unreadChats($other);
+$service->block($other, ['user_id'=>'50', 'blocked'=>true]);
+expectSocial($service->unreadChats($other) === $unread - 1, 'blocked chat leaves the badge');
+expectSocial(count($service->conversations($other, [])['conversations']) === 1 && !$service->conversations($stranger, [])['conversations'], 'blocked chat leaves both lists');
+denied(fn() => $say($stranger, $to2, 'x'));
+denied(fn() => $say($other, ['user_id'=>'50'], 'x'));
+
+// The message matters more than its notification.
+$db->exec('DROP TABLE message_push_jobs');
+$log = ini_set('error_log', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null');
+expectSocial($say($viewer, $to2, 'Yine de gider')['body'] === 'Yine de gider', 'sent without a notification');
+ini_set('error_log', (string) $log);

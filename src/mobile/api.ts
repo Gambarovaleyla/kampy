@@ -25,21 +25,53 @@ export type User = {
   verification_status: StudentStatus;
 };
 export type Session = { access_token: string; refresh_token: string; expires_at: number };
-export type Preferences = { campus_notifications: boolean };
+export type Preferences = {
+  campus_notifications: boolean;
+  /** Missing on servers that do not send it yet. */
+  message_notifications?: boolean;
+  watch_own_posts: boolean;
+  comment_audience: Audience;
+  mention_audience: 'everyone' | 'following' | 'closed';
+  repost_audience: 'everyone' | 'followers' | 'closed';
+  quote_audience: 'everyone' | 'followers' | 'closed';
+  /** Missing on servers that do not send it yet. */
+  message_audience?: 'everyone' | 'following' | 'closed';
+};
+export type Message = { id: string; mine: boolean; body: string | null; removed: boolean; created_at: string };
+export type Conversation = { person: Person; last: Message; unread_count: number };
 export type FeedbackType = 'suggestion' | 'complaint' | 'bug' | 'support';
 export type Feedback = { id: string; type: FeedbackType; message: string; created_at: string };
 export type FAQ = { question: string; answer: string };
-export type CampusNotification = { id: string; type: string; title: string; body: string; read: boolean; created_at: string };
+export type CampusNotification = { post_id?: string | null; id: string; type: string; title: string; body: string; read: boolean; created_at: string };
 export type NotificationInbox = { notifications: CampusNotification[]; unread_count: number };
 export type Person = Pick<User, 'id' | 'display_name' | 'username' | 'avatar_key'>;
 export type PeopleList = 'followers' | 'following' | 'blocked';
-export type PostView = 'posts' | 'media' | 'saved' | 'liked';
-export type Reply = Omit<Person, 'id'> & { id: string; author_id: string; post_id: string; original: string; body: string; created_at: string };
+export type PostView = 'posts' | 'saved' | 'liked' | 'archive';
+export type CommentSort = 'newest' | 'oldest' | 'popular';
+export type Reply = Omit<Person, 'id'> & {
+  mentions?: Record<string, string>;
+  /** Missing on servers that do not send it yet. */
+  post_author?: Pick<Person, 'id' | 'display_name' | 'username'>;
+  parent: { id: string; display_name: string; body: string } | null;
+  edited_at: string | null; is_post_author: boolean; pinned: boolean; liked: boolean; like_count: number;
+  id: string; author_id: string; post_id: string; original: string; body: string; created_at: string };
 export type SocialProfile = Person & Pick<User, 'bio' | 'cover_key' | 'department_name' | 'study_year'> & {
   post_count: number; follower_count: number; following_count: number; following: boolean;
 };
 export type Timeline = { view: PostView; posts: Post[]; profile: SocialProfile | null; has_more: boolean };
-export type Post = { avatar_key: string | null; image_key: string | null; saved: boolean; pinned: boolean;
+export type LikeTarget = { post_id: string } | { comment_id: string };
+export type Audience = 'everyone' | 'following' | 'followers' | 'mentioned' | 'closed';
+export type FoundPerson = Person & Pick<User, 'department_name'> & { following: boolean };
+export type FoundTag = { tag: string; post_count: number };
+export type Found = { people: FoundPerson[]; tags: FoundTag[] };
+export type Suggestion = { value: string; label: string | number };
+export type Post = {
+  location: string | null; mentions: Record<string, string>; watching: boolean; audience: Audience; can_reply: boolean;
+  can_repost: boolean; can_quote: boolean; repost_count: number; reposted: boolean; is_repost: boolean; has_source: boolean;
+  source: Pick<Post, 'id' | 'body' | 'display_name' | 'username' | 'image_key'> | null;
+  /** Only on reposts, and missing on servers that do not send it yet. */
+  original?: Post | null;
+  image_keys: string[]; comment_count: number; comments_closed: boolean; archived: boolean; edited_at: string | null; avatar_key: string | null; image_key: string | null; saved: boolean; pinned: boolean;
   id: string; author_id: string; username: string | null; liked: boolean; like_count: number; body: string | null; created_at: string; display_name: string };
 export type Activity = {
   id: string; title: string; description: string; starts_at: string; location: string | null;
@@ -85,7 +117,7 @@ async function persistSession(value: LocalSession | null): Promise<void> {
 
 async function request<T>(path: string, body?: object, token?: string): Promise<T> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const timeout = setTimeout(() => controller.abort(), path === '/posts' ? 60000 : 15000);
   let response: Response;
   try {
     response = await fetch(`${baseUrl}${path}`, {
@@ -215,7 +247,7 @@ export const api = {
   async preferences(): Promise<Preferences> {
     return (await authenticatedRequest<{ preferences: Preferences }>('/preferences')).preferences;
   },
-  async updatePreferences(preferences: Preferences): Promise<Preferences> {
+  async updatePreferences(preferences: Partial<Preferences>): Promise<Preferences> {
     return (await authenticatedRequest<{ preferences: Preferences }>('/preferences', preferences)).preferences;
   },
   async changePassword(current_password: string, password: string): Promise<User> {
@@ -238,8 +270,33 @@ export const api = {
   async notifications(): Promise<NotificationInbox> {
     return authenticatedRequest('/notifications');
   },
-  async notificationCount(): Promise<number> {
-    return (await authenticatedRequest<{ unread_count: number }>('/notifications/count')).unread_count;
+  /** `messages` is the number of chats with something new; older servers do not send it. */
+  async unreadCounts(): Promise<{ notifications: number; messages: number }> {
+    const result = await authenticatedRequest<{ unread_count: number; unread_messages?: number }>('/notifications/count');
+    return { notifications: result.unread_count, messages: result.unread_messages ?? 0 };
+  },
+  async conversations(before?: string) {
+    return authenticatedRequest<{ conversations: Conversation[]; has_more: boolean }>('/conversations' + (before ? '?before=' + encodeURIComponent(before) : ''));
+  },
+  async messages(user_id: string, before?: string) {
+    const query = new URLSearchParams({ user_id });
+    if (before) query.set('before', before);
+    return authenticatedRequest<{ messages: Message[]; has_more: boolean; can_message: boolean }>('/messages?' + query.toString());
+  },
+  async sendMessage(user_id: string, body: string) {
+    return (await authenticatedRequest<{ message: Message }>('/messages', { user_id, body })).message;
+  },
+  async readMessages(user_id: string, message_id: string) {
+    return (await authenticatedRequest<{ unread_messages: number }>('/messages/read', { user_id, message_id })).unread_messages;
+  },
+  async clearChat(user_id: string) {
+    return (await authenticatedRequest<{ unread_messages: number }>('/messages/clear', { user_id })).unread_messages;
+  },
+  async deleteMessage(message_id: string) {
+    await authenticatedRequest('/messages/delete', { message_id });
+  },
+  async reportMessage(message_id: string, reason: string) {
+    await authenticatedRequest('/messages/report', { message_id, reason });
   },
   async markNotificationRead(id: string): Promise<number> {
     return (await authenticatedRequest<{ unread_count: number }>('/notifications/read', { id })).unread_count;
@@ -294,8 +351,9 @@ export const api = {
     return result.user;
   },
   /** Posts from the student's own campus only. */
-  async feed(author?: string, following = false, before?: string, view: PostView = 'posts'): Promise<Timeline> {
+  async feed(author?: string, following = false, before?: string, view: PostView = 'posts', tag?: string): Promise<Timeline> {
     const query = new URLSearchParams();
+    if (tag) query.set('tag', tag);
     if (view !== 'posts') query.set('view', view);
     if (author) query.set('author', author);
     if (following) query.set('following', '1');
@@ -316,18 +374,42 @@ export const api = {
   async image(key: string) {
     return (await authenticatedRequest<{ jpeg: string }>('/image?key=' + encodeURIComponent(key))).jpeg;
   },
+  async likers(target: LikeTarget, before?: string) {
+    const query = new URLSearchParams(target);
+    if (before) query.set('before', before);
+    return authenticatedRequest<{ people: Person[]; has_more: boolean }>('/likers?' + query.toString());
+  },
   async people(author: string, list: PeopleList, before?: string) {
     const query = new URLSearchParams({ author, list });
     if (before) query.set('before', before);
     return authenticatedRequest<{ people: Person[]; has_more: boolean }>('/people?' + query.toString());
   },
-  async replies(target: { author: string } | { post_id: string }, before?: string) {
+  async replies(target: { author: string } | { post_id: string }, before?: string, sort: CommentSort = 'newest') {
     const query = new URLSearchParams(target);
+    if (sort !== 'newest') query.set('sort', sort);
     if (before) query.set('before', before);
-    return authenticatedRequest<{ replies: Reply[]; has_more: boolean }>('/replies?' + query.toString());
+    return authenticatedRequest<{ replies: Reply[]; has_more: boolean; next_cursor: string | null }>('/replies?' + query.toString());
   },
-  async reply(post_id: string, body: string) {
-    return authenticatedRequest<{ id: string }>('/replies', { post_id, body });
+  async reply(post_id: string, body: string, parent_id?: string) {
+    return authenticatedRequest<{ id: string }>('/replies', { post_id, body, parent_id });
+  },
+  async likeComment(comment_id: string, liked: boolean) {
+    await authenticatedRequest('/replies/like', { comment_id, liked });
+  },
+  async editComment(comment_id: string, body: string) {
+    await authenticatedRequest('/replies/edit', { comment_id, body });
+  },
+  async deleteComment(comment_id: string) {
+    await authenticatedRequest('/replies/delete', { comment_id });
+  },
+  async pinComment(comment_id: string, pinned: boolean) {
+    await authenticatedRequest('/replies/pin', { comment_id, pinned });
+  },
+  async reportComment(comment_id: string, reason: string) {
+    await authenticatedRequest('/replies/report', { comment_id, reason });
+  },
+  async setCommentsClosed(post_id: string, closed: boolean) {
+    return authenticatedRequest<Pick<Post, 'comments_closed' | 'audience' | 'can_reply'>>('/posts/comments', { post_id, closed });
   },
   async save(post_id: string, saved: boolean) {
     return authenticatedRequest<{ saved: boolean }>('/save', { post_id, saved });
@@ -341,8 +423,44 @@ export const api = {
   async report(user_id: string, reason: string) {
     await authenticatedRequest('/report', { user_id, reason });
   },
-  async createPost(body: string, image?: string): Promise<void> {
-    await authenticatedRequest('/posts', { body, image });
+  async post(id: string) {
+    return (await authenticatedRequest<{ post: Post }>('/post?post_id=' + encodeURIComponent(id))).post;
+  },
+  async editPost(post_id: string, body: string) {
+    return (await authenticatedRequest<{ post: Post }>('/posts/edit', { post_id, body })).post;
+  },
+  async archivePost(post_id: string, archived: boolean) {
+    await authenticatedRequest('/posts/archive', { post_id, archived });
+  },
+  async deletePost(post_id: string) {
+    await authenticatedRequest('/posts/delete', { post_id });
+  },
+  async reportPost(post_id: string, reason: string) {
+    await authenticatedRequest('/posts/report', { post_id, reason });
+  },
+  async suggestions(q: string) {
+    return (await authenticatedRequest<{ items: Suggestion[] }>('/suggestions?q=' + encodeURIComponent(q))).items;
+  },
+  /** Without a term: popular hashtags and people to follow. */
+  async search(term = '') {
+    return authenticatedRequest<Found>('/search' + (term && '?q=' + encodeURIComponent(term)));
+  },
+  async searchPosts(term: string, before?: string) {
+    const query = new URLSearchParams({ q: term });
+    if (before) query.set('before', before);
+    return authenticatedRequest<Timeline>('/search/posts?' + query.toString());
+  },
+  async audience(post_id: string, audience: Audience) {
+    return authenticatedRequest<Pick<Post, 'comments_closed' | 'can_reply' | 'audience'>>('/posts/comments', { post_id, audience });
+  },
+  async watch(post_id: string, watching: boolean) {
+    return authenticatedRequest<Pick<Post, 'watching'>>('/posts/watch', { post_id, watching });
+  },
+  async undoRepost(post_id: string) {
+    await authenticatedRequest('/posts/undo', { post_id });
+  },
+  async createPost(body: string, images: string[] = [], options?: { location?: string; audience?: Audience; source_id?: string; repost?: boolean }): Promise<void> {
+    await authenticatedRequest('/posts', { body, images, ...options });
   },
   async activities(): Promise<Activity[]> {
     const result = await authenticatedRequest<{ activities: Activity[] }>('/activities');

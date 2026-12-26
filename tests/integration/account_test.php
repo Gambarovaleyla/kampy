@@ -104,7 +104,7 @@ try {
     request('/pin', 200, $target + ['pinned'=>true], $changed);
     check(request($profilePath, 200, null, $changed)['data']['posts'][0]['pinned']);
     request('/pin', 200, $target + ['pinned'=>false], $changed);
-    request('/replies', 201, $target + ['body'=>'Test reply'], $second);
+    $commentId = request('/replies', 201, $target + ['body'=>'Test reply'], $second)['data']['id'];
     check(request('/replies?author=' . $ids[1], 200, null, $changed)['data']['replies'][0]['post_id'] === $post['id']);
     check(request('/replies?post_id=' . $post['id'], 200, null, $changed)['data']['replies'][0]['body'] === 'Test reply');
     foreach ([$other, $blocked] as $denied) {
@@ -126,7 +126,53 @@ try {
         check(array_column($people, 'id') === ($enabled ? [$ids[1]] : []));
         $reaction = request('/like', 200, ['post_id' => $post['id'], 'liked' => $enabled], $second)['data'];
         check($reaction['liked'] === $enabled && $reaction['like_count'] === (int) $enabled);
+        $likes = request('/likers?post_id=' . $post['id'], 200, null, $changed)['data']['people'];
+        check(array_column($likes, 'id') === ($enabled ? [$ids[1]] : []));
     }
+    $comment = ['comment_id'=>$commentId];
+    $thread = '/replies?post_id=' . $post['id'];
+    request('/replies/edit', 422, $comment + ['body'=>'Not mine'], $changed);
+    request('/replies/edit', 200, $comment + ['body'=>'Updated reply'], $second);
+    request('/replies/like', 200, $comment + ['liked'=>true], $changed);
+    check(request('/likers?comment_id=' . $commentId, 200, null, $second)['data']['people'][0]['id'] === $ids[0]);
+    request('/replies/pin', 422, $comment + ['pinned'=>true], $second);
+    request('/replies/pin', 200, $comment + ['pinned'=>true], $changed);
+    request('/replies/report', 200, $comment + ['reason'=>'Test comment report'], $changed);
+    $reply = $target + ['body'=>'Child', 'parent_id'=>$commentId];
+    request('/replies', 201, $reply, $changed);
+    $comments = request($thread . '&sort=popular', 200, null, $changed)['data']['replies'];
+    check($comments[0]['pinned'] && $comments[0]['liked'] && $comments[0]['like_count'] === 1 && $comments[0]['edited_at']);
+    check($comments[1]['is_post_author'] && $comments[1]['parent']['body'] === 'Updated reply');
+    request('/posts/comments', 422, $target + ['closed'=>true], $second);
+    request('/posts/comments', 200, $target + ['closed'=>true], $changed);
+    request('/replies', 409, $reply, $second);
+    request('/posts/comments', 200, $target + ['closed'=>false], $changed);
+    foreach ([$blocked, $other] as $denied) {
+        request('/likers?post_id=' . $post['id'], 404, null, $denied);
+        request('/likers?comment_id=' . $commentId, 404, null, $denied);
+        request('/replies/like', 404, $comment + ['liked'=>true], $denied);
+        request('/replies/delete', 404, $comment, $denied);
+    }
+    request('/replies/delete', 200, $comment, $second);
+    $remaining = request($thread, 200, null, $changed)['data']['replies'];
+    check(count($remaining) === 1 && $remaining[0]['parent'] === null);
+    $detailPath = '/post?post_id=' . $post['id'];
+    foreach ([$other, $blocked] as $denied) request($detailPath, 404, null, $denied);
+    request('/posts/edit', 404, $target + ['body'=>'Unauthorized'], $second);
+    request('/posts/delete', 404, $target, $second);
+    request('/posts/edit', 200, $target + ['body'=>'Updated'], $changed);
+    $detail = request($detailPath, 200, null, $second)['data']['post'];
+    check($detail['comment_count'] === 1 && $detail['image_keys'] === [$post['image_key']]);
+    check($detail['body'] === 'Updated' && $detail['edited_at'] && $detail['image_key'] === $post['image_key']);
+    request('/posts/report', 200, $target + ['reason'=>'Spam'], $second);
+    request('/posts/archive', 200, $target + ['archived'=>true], $changed);
+    check(request('/feed?view=archive', 200, null, $changed)['data']['posts'][0]['id'] === $post['id']);
+    check(!request('/feed?view=archive', 200, null, $second)['data']['posts']);
+    request($detailPath, 404, null, $second);
+    request('/image?key=' . $post['image_key'], 404, null, $second);
+    request('/replies?post_id=' . $post['id'], 404, null, $second);
+    request('/posts/archive', 200, $target + ['archived'=>false], $changed);
+    request($detailPath, 200, null, $second);
     $inbox = request('/notifications', 200, null, $second)['data'];
     check($inbox['unread_count'] === 1 && count($inbox['notifications']) === 1);
     foreach ([$changed, $muted, $other, $blocked] as $accessToken) {
@@ -140,7 +186,52 @@ try {
     check(request('/notifications/count', 200, null, $second)['data']['unread_count'] === 1);
     request('/notifications/read', 200, ['id' => $notificationId], $second);
     check(request('/notifications/count', 200, null, $second)['data']['unread_count'] === 0);
-    request('/posts', 201, ['body' => 'Another notification integration test'], $changed);
+    request('/posts', 422, ['body'=>' ', 'images'=>[]], $changed);
+    $galleryId = request('/posts', 201, ['images'=>[$jpeg, $jpeg]], $changed)['data']['id'];
+    $gallery = request('/post?post_id=' . $galleryId, 200, null, $second)['data']['post'];
+    check($gallery['body'] === '' && count(array_unique($gallery['image_keys'])) === 2);
+    foreach ($gallery['image_keys'] as $key) {
+        request('/image?key=' . $key, 200, null, $second);
+        request('/image?key=' . $key, 404, null, $other);
+    }
+    // Runs on the real collation: ı and i, and upper and lower case, must find each other.
+    $db->prepare('UPDATE profiles SET display_name = ? WHERE user_id = ?')->execute(['Işıl Arama', $ids[0]]);
+    foreach (['ışıl', 'IŞIL', 'isil', 'arama ışıl'] as $spelling) {
+        check(in_array($ids[0], array_column(request('/search?q=' . rawurlencode($spelling), 200, null, $second)['data']['people'], 'id'), true));
+    }
+    check(!in_array($ids[0], array_column(request('/search?q=' . rawurlencode('ışıl'), 200, null, $other)['data']['people'], 'id'), true));
+    check(array_keys(request('/search', 200, null, $second)['data']) === ['people', 'tags']);
+    request('/search?q=a', 422, null, $second);
+    check(is_array(request('/search/posts?q=' . rawurlencode('IŞIK'), 200, null, $second)['data']['posts']));
+    $toFirst = ['user_id'=>$ids[0]];
+    $toSecond = ['user_id'=>$ids[1]];
+    check(!request('/messages?user_id=' . $ids[0], 200, null, $second)['data']['messages']);
+    $message = request('/messages', 201, $toFirst + ['body'=>'Merhaba 👋'], $second)['data']['message'];
+    check($message['mine'] && $message['body'] === 'Merhaba 👋');
+    check(request('/notifications/count', 200, null, $changed)['data']['unread_messages'] === 1);
+    // Twice, so that the second message replaces the waiting job on the real database.
+    foreach ([1, 2] as $count) request('/messages', 201, $toSecond + ['body'=>'Bildirim ' . $count], $changed);
+    $waiting = $db->prepare('SELECT COUNT(*) FROM message_push_jobs j JOIN device_tokens d ON d.id = j.device_token_id WHERE d.user_id = ? AND j.message_id = (SELECT MAX(id) FROM messages WHERE conversation_id = j.conversation_id)');
+    $waiting->execute([$ids[1]]);
+    check((int) $waiting->fetchColumn() === 1);
+    request('/preferences', 200, ['message_notifications'=>false], $second);
+    $waiting->execute([$ids[1]]);
+    check((int) $waiting->fetchColumn() === 0);
+    $db->prepare('DELETE FROM messages WHERE sender_id = ?')->execute([$ids[0]]);
+    $chats = request('/conversations', 200, null, $changed)['data']['conversations'];
+    check(count($chats) === 1 && $chats[0]['person']['id'] === $ids[1] && $chats[0]['unread_count'] === 1);
+    check(request('/messages/read', 200, $toSecond + ['message_id'=>$message['id']], $changed)['data']['unread_messages'] === 0);
+    request('/preferences', 200, ['message_audience'=>'closed'], $second);
+    $answer = request('/messages', 201, $toSecond + ['body'=>'Selam'], $changed)['data']['message'];
+    request('/messages', 403, $toSecond + ['body'=>'no'], $muted);
+    foreach ([$other, $blocked] as $denied) request('/messages', 404, $toFirst + ['body'=>'no'], $denied);
+    request('/messages/delete', 404, ['message_id'=>$answer['id']], $second);
+    request('/messages/report', 200, ['message_id'=>$answer['id'], 'reason'=>'Test report'], $second);
+    request('/messages/delete', 200, ['message_id'=>$answer['id']], $changed);
+    $rows = request('/messages?user_id=' . $ids[0], 200, null, $second)['data']['messages'];
+    check(count($rows) === 2 && $rows[0]['removed'] && $rows[0]['body'] === null);
+    request('/messages/clear', 200, $toFirst, $second);
+    check(!request('/conversations', 200, null, $second)['data']['conversations']);
     request('/notifications/read-all', 200, [], $second);
     check(request('/notifications/count', 200, null, $second)['data']['unread_count'] === 0);
     $original = ['refresh_token' => $secondSession['refresh_token']];
@@ -165,12 +256,16 @@ try {
     request($profilePath, 200, null, $secondReplacement);
     request('/profile', 200, $details + ['avatar'=>null, 'cover'=>null], $changed);
     request('/image?key=' . $me['avatar_key'], 404, null, $secondReplacement);
+    request('/posts/delete', 200, $target, $changed);
+    request($detailPath, 404, null, $changed);
     request('/auth/logout', 200, [], $secondReplacement);
     request('/auth/refresh', 401, $retry);
     $device->execute([$fakeToken]);
     check((int) $device->fetchColumn() === 0);
 } finally {
     foreach ($ids as $id) {
+        $db->prepare('DELETE FROM messages WHERE conversation_id IN (SELECT conversation_id FROM conversation_members WHERE user_id = ?)')->execute([$id]);
+        $db->prepare('DELETE FROM conversations WHERE id IN (SELECT conversation_id FROM conversation_members WHERE user_id = ?)')->execute([$id]);
         $db->prepare('DELETE FROM notifications WHERE source_post_id IN (SELECT id FROM posts WHERE author_id = ?)')->execute([$id]);
         $db->prepare('DELETE FROM posts WHERE author_id = ?')->execute([$id]);
         $db->prepare('DELETE FROM reports WHERE reporter_id = ?')->execute([$id]);

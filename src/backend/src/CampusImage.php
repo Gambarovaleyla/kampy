@@ -29,6 +29,24 @@ final class CampusImage
         }
     }
 
+    /** A small centred square for photo grids. */
+    public static function small(string $jpeg, int $edge = 360): string
+    {
+        $image = function_exists('imagecreatefromjpeg') ? @imagecreatefromstring($jpeg) : false;
+        if (!$image) return $jpeg;
+        [$width, $height] = [imagesx($image), imagesy($image)];
+        $side = min($width, $height);
+        $target = min($edge, $side);
+        $square = imagecreatetruecolor($target, $target);
+        imagecopyresampled($square, $image, 0, 0, intdiv($width - $side, 2), intdiv($height - $side, 2), $target, $target, $side, $side);
+        ob_start();
+        try {
+            return imagejpeg($square, null, 80) ? ob_get_contents() : $jpeg;
+        } finally {
+            ob_end_clean();
+        }
+    }
+
     public static function store(PDO $db, string $owner, string $jpeg, ?string $post = null): string
     {
         $key = bin2hex(random_bytes(16));

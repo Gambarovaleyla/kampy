@@ -5,6 +5,10 @@ use Kampy\ApiError;
 use Kampy\CampusService;
 
 require __DIR__ . '/../../src/backend/src/ApiError.php';
+require __DIR__ . '/../../src/backend/src/SocialPosts.php';
+require __DIR__ . '/../../src/backend/src/CommentActions.php';
+require __DIR__ . '/../../src/backend/src/DirectMessages.php';
+require __DIR__ . '/../../src/backend/src/Discover.php';
 require __DIR__ . '/../../src/backend/src/CampusService.php';
 require __DIR__ . '/../../src/backend/src/CampusImage.php';
 require __DIR__ . '/../../src/backend/src/ProfileService.php';
@@ -12,6 +16,12 @@ require __DIR__ . '/../../src/backend/src/ProfileService.php';
 function expectSocial(bool $condition, string $label): void
 {
     if (!$condition) throw new RuntimeException($label);
+}
+
+// PHP 8.1 on the hosting server cannot compile traits with constants.
+foreach (['SocialPosts', 'CommentActions', 'DirectMessages', 'Discover'] as $trait) {
+    $reflection = new ReflectionClass('Kampy\\' . $trait);
+    expectSocial(!$reflection->getConstants(), "$trait must load on PHP 8.1");
 }
 
 $db = new PDO('sqlite::memory:', null, null, [PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
@@ -24,7 +34,7 @@ $db->exec("CREATE TABLE profiles(user_id INTEGER, display_name, username, bio, e
     CREATE TABLE comments(id INTEGER PRIMARY KEY, post_id INTEGER, author_id INTEGER, body, created_at DEFAULT CURRENT_TIMESTAMP, removed_at);
     CREATE TABLE users(id INTEGER, account_status);
     CREATE TABLE student_memberships(user_id INTEGER, university_id INTEGER, status, expires_at);
-    CREATE TABLE posts(id INTEGER PRIMARY KEY, author_id INTEGER, university_id INTEGER, body, created_at, removed_at);
+    CREATE TABLE posts(id INTEGER PRIMARY KEY, author_id INTEGER, university_id INTEGER, body, created_at DEFAULT CURRENT_TIMESTAMP, removed_at);
     CREATE TABLE follows(follower_id INTEGER, following_id INTEGER);
     CREATE TABLE post_likes(post_id INTEGER, user_id INTEGER);
     CREATE TABLE blocked_users(blocker_id INTEGER, blocked_id INTEGER);
@@ -44,6 +54,31 @@ $db->exec("UPDATE student_memberships SET university_id=2 WHERE user_id=3;
 foreach (range(1,31) as $id) {
     $db->exec("INSERT INTO posts VALUES ($id,2,1,'post','2026-01-01 00:00:00',NULL)");
 }
+$db->exec('ALTER TABLE posts ADD COLUMN archived_at DATETIME; ALTER TABLE posts ADD COLUMN edited_at DATETIME');
+$db->exec('ALTER TABLE posts ADD COLUMN comments_closed INTEGER DEFAULT 0;
+    ALTER TABLE posts ADD COLUMN pinned_comment_id INTEGER;
+    ALTER TABLE comments ADD COLUMN parent_id INTEGER;
+    ALTER TABLE comments ADD COLUMN edited_at DATETIME;
+    CREATE TABLE comment_likes(comment_id INTEGER, user_id INTEGER, PRIMARY KEY(comment_id,user_id))');
+require __DIR__ . '/../../src/backend/src/NotificationService.php';
+$db->exec("ALTER TABLE users ADD COLUMN email_verified_at TEXT;
+    CREATE TABLE account_preferences(user_id INTEGER PRIMARY KEY, campus_notifications INTEGER DEFAULT 1, message_notifications INTEGER DEFAULT 1,
+        watch_own_posts INTEGER DEFAULT 0, comment_audience TEXT DEFAULT 'everyone', mention_audience TEXT DEFAULT 'everyone',
+        repost_audience TEXT DEFAULT 'everyone', quote_audience TEXT DEFAULT 'everyone', message_audience TEXT DEFAULT 'everyone');
+    CREATE TABLE notifications(id INTEGER PRIMARY KEY, user_id INTEGER, type, data, source_post_id INTEGER, source_comment_id INTEGER DEFAULT 0);
+    CREATE TABLE notification_push_jobs(notification_id, device_token_id, status DEFAULT 'queued');
+    CREATE TABLE device_tokens(id INTEGER, user_id INTEGER, session_id INTEGER);
+    CREATE TABLE user_sessions(id, user_id, revoked_at, refresh_expires_at);
+    UPDATE users SET email_verified_at='2026-01-01'");
+$db->exec("ALTER TABLE posts ADD COLUMN location TEXT;
+    ALTER TABLE posts ADD COLUMN repost_audience TEXT DEFAULT 'everyone';
+    ALTER TABLE posts ADD COLUMN quote_audience TEXT DEFAULT 'everyone';
+    ALTER TABLE posts ADD COLUMN audience TEXT DEFAULT 'everyone';
+    ALTER TABLE posts ADD COLUMN is_repost INTEGER DEFAULT 0;
+    ALTER TABLE posts ADD COLUMN source_id INTEGER;
+    CREATE TABLE post_mentions(post_id INTEGER, user_id INTEGER, handle TEXT, PRIMARY KEY(post_id,user_id));
+    CREATE TABLE post_tags(post_id INTEGER, tag TEXT, PRIMARY KEY(post_id,tag));
+    CREATE TABLE post_watches(post_id INTEGER, user_id INTEGER, PRIMARY KEY(post_id,user_id))");
 $service = new CampusService($db);
 $viewer = ['id' => '1', 'university_id' => 1];
 $feed = fn(array $params) => $service->timeline($viewer, $params);
@@ -125,6 +160,9 @@ foreach (['avatar_key','cover_key'] as $slot) {
     $args = ['key'=>$profile[$slot]];
     expectSocial(getimagesizefromstring(base64_decode($service->image($viewer, $args)['jpeg']))[0] === 12, 'valid photo');
     denied(fn() => $service->image($outsider, $args));
+    $small = getimagesizefromstring(base64_decode($service->image($viewer, $args + ['size'=>'small'])['jpeg']));
+    expectSocial($small[0] === 10 && $small[1] === 10, 'square photo for the grid');
+    denied(fn() => $service->image($outsider, $args + ['size'=>'small']));
 }
 $editor->update('2', $form + ['avatar'=>$photo, 'cover'=>null]);
 $changed = $feed(['author'=>'2'])['profile'];
@@ -157,6 +195,70 @@ denied(fn() => $service->image($viewer, ['key'=>$changed['avatar_key']]));
 expectSocial(!$service->replies($viewer, ['author'=>'1'])['replies'], 'blocked parent');
 expectSocial(!$service->replies($other, ['post_id'=>'1'])['replies'], 'blocked respondent');
 expectSocial(in_array('2',array_column($service->people($viewer, ['author'=>'1','list'=>'blocked'])['people'],'id'),true), 'blocked list');
+denied(fn() => $service->post($viewer, ['post_id'=>'1']));
+denied(fn() => $service->post($other, ['post_id'=>'101']));
+denied(fn() => $service->image($viewer, ['key'=>$key]));
 $service->block($viewer, ['user_id'=>'2','blocked'=>false]);
 expectSocial(!$feed(['author'=>'2'])['profile']['following'] && !$feed(['author'=>'1'])['profile']['follower_count'], 'unblock does not restore follows');
+$target = ['post_id'=>'1'];
+$detail = fn(array $who) => $service->post($who, $target)['post'];
+expectSocial($detail($viewer)['image_key'] === $key && !$detail($viewer)['edited_at'], 'detail with image');
+denied(fn() => $service->post($outsider, $target + ['university_id'=>1]));
+denied(fn() => $service->post($viewer, ['post_id'=>'0']), 422);
+denied(fn() => $service->editPost($viewer, $target + ['body'=>'not mine','author_id'=>'2']));
+denied(fn() => $service->deletePost($viewer, $target));
+denied(fn() => $service->archivePost($viewer, $target + ['archived'=>true]));
+denied(fn() => $service->archivePost($other, $target + ['archived'=>'true']), 422);
+denied(fn() => $service->editPost($other, ['post_id'=>'3', 'body'=>'  ']), 422);
+expectSocial($service->editPost($other, $target + ['body'=>' '])['post']['body'] === '', 'remove photo caption');
+foreach ([[], str_repeat('a', 2001)] as $invalid) {
+    denied(fn() => $service->editPost($other, $target + ['body'=>$invalid]), 422);
+}
+$edited = $service->editPost($other, $target + ['body'=>' Yeni metin '])['post'];
+expectSocial($edited['edited_at'] && $edited['body'] === 'Yeni metin' && $edited['image_key'] === $key, 'edit and preserve photo');
+expectSocial($service->replies($viewer, $target)['replies'][0]['original'] === 'Yeni metin', 'edited quote');
+$report = $target + ['reason'=>'Spam'];
+denied(fn() => $service->reportPost($other, $report), 422);
+denied(fn() => $service->reportPost($viewer, $target + ['reason'=>' ']), 422);
+$service->reportPost($viewer, $report);
+expectSocial((int)$db->query("SELECT COUNT(*) FROM reports WHERE target_type='post' AND target_id=1 AND reporter_id=1")->fetchColumn() === 1, 'post report');
+$service->pin($other, $target + ['pinned'=>true]);
+$service->save($viewer, $target + ['saved'=>true]);
+$db->exec('INSERT INTO post_likes VALUES (1,1); INSERT INTO follows VALUES (1,2)');
+$service->archivePost($other, $target + ['archived'=>true]);
+$archive = ['view'=>'archive'];
+expectSocial($service->timeline($other, $archive)['posts'][0]['id'] === '1' && $detail($other)['archived'], 'owner archive');
+expectSocial(!$detail($other)['pinned'] && $feed(['author'=>'2'])['profile']['post_count'] === 30, 'archive unpins and excludes from totals');
+expectSocial($service->image($other, ['key'=>$key])['jpeg'] === $photo && count($service->replies($other, $target)['replies']) === 1, 'private archive reads');
+denied(fn() => $feed($archive + ['author'=>'2']), 422);
+denied(fn() => $service->archivePost($viewer, $target + ['archived'=>false]));
+$hidden = function () use ($service, $detail, $feed, $viewer, $target, $report, $key, $archive) {
+    denied(fn() => $detail($viewer));
+    denied(fn() => $service->image($viewer, ['key'=>$key]));
+    denied(fn() => $service->replies($viewer, $target));
+    denied(fn() => $service->reply($viewer, $target + ['body'=>'test']));
+    denied(fn() => $service->reportPost($viewer, $report));
+    denied(fn() => $service->save($viewer, $target + ['saved'=>true]));
+    denied(fn() => $service->like($viewer, $target + ['liked'=>true]));
+    expectSocial(!$service->replies($viewer, ['author'=>'1'])['replies'], 'no quoted parent');
+    foreach ([$archive, ['view'=>'media'], ['view'=>'liked'], ['view'=>'saved'], ['following'=>'1','before'=>'2'], ['before'=>'2']] as $params) {
+        expectSocial(!in_array('1', array_column($feed($params)['posts'], 'id'), true), 'hidden in lists');
+    }
+};
+$hidden();
+$service->archivePost($other, $target + ['archived'=>false]);
+expectSocial($detail($viewer)['saved'] && $detail($viewer)['liked'] && !$detail($viewer)['archived'], 'restore interactions');
+expectSocial($feed(['view'=>'media'])['posts'][0]['edited_at'] === $edited['edited_at'], 'edited marker in feed');
+$service->deletePost($other, $target);
+$hidden();
+denied(fn() => $detail($other));
+denied(fn() => $service->image($other, ['key'=>$key]));
+denied(fn() => $service->archivePost($other, $target + ['archived'=>false]));
+denied(fn() => $service->editPost($other, $target + ['body'=>'deleted']));
+require __DIR__ . '/comment_checks.php';
+require __DIR__ . '/interaction_checks.php';
+require __DIR__ . '/social_post_checks.php';
+require __DIR__ . '/interaction_preferences_checks.php';
+require __DIR__ . '/direct_message_checks.php';
+require __DIR__ . '/discover_checks.php';
 echo "Social timeline checks passed.\n";

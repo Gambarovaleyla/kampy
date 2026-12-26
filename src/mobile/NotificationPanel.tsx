@@ -5,8 +5,8 @@ import { api, CampusNotification, errorMessage } from './api';
 import { Card, EmptyState, ErrorMessage } from './components';
 import { colors, radius, spacing, type } from './theme';
 
-export function NotificationPanel({ revision, onCount, onError, onOpenFeed }: {
-  revision: number; onCount: (count: number) => void; onError: (error: unknown) => void; onOpenFeed: () => void;
+export function NotificationPanel({ revision, onCount, onError, onPost, onOpenFeed }: {
+  onPost: (id: string) => void; revision: number; onCount: (count: number) => void; onError: (error: unknown) => void; onOpenFeed: () => void;
 }) {
   const [items, setItems] = useState<CampusNotification[]>([]);
   const [unread, setUnread] = useState(0);
@@ -51,7 +51,8 @@ export function NotificationPanel({ revision, onCount, onError, onOpenFeed }: {
         setUnread(count);
         onCount(count);
       }
-      if (item.type === 'campus_post') onOpenFeed();
+      if (item.post_id && (item.type === 'post_reply' || item.type === 'mention')) onPost(item.post_id);
+      else if (item.type === 'campus_post') onOpenFeed();
     } catch (err) { onError(err); setError(errorMessage(err, 'Bildirim açılamadı.')); }
     finally { setBusy(false); }
   }

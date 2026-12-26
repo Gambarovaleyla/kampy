@@ -2,37 +2,40 @@ import { Ionicons } from '@expo/vector-icons';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { launchImageLibraryAsync } from 'expo-image-picker';
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Modal, Pressable, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import { ActivityIndicator, Alert, Image, ScrollView, Pressable, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
 import { api, currentSessionVersion } from './api';
 import { Avatar } from './components';
+import { createPhotoCache } from './photoCache';
 import { colors, type } from './theme';
 
 import { CampusArt } from './CampusArt';
-import { COVER_RATIO, photoLayout, PhotoSlot } from './profileTools';
+import { ZoomPhoto, useTap } from './ZoomPhoto';
+import { COVER_RATIO, MAX_PHOTOS, photoLayout, PhotoSlot } from './profileTools';
 
-// Share simultaneous reads without keeping private photos in a persistent cache.
-const pending = new Map<string, Promise<string>>();
+// About 24 MB. Private photos stay in memory and are never written to a persistent cache.
+const photos = createPhotoCache(24_000_000);
 function usePhoto(key?: string | null) {
   const [photo, setPhoto] = useState<{ key: string; uri: string }>();
   useEffect(() => {
     if (!key) return;
     let active = true;
-    const requestKey = currentSessionVersion() + ':' + key;
-    const task = pending.get(requestKey) ?? api.image(key).finally(() => pending.delete(requestKey));
-    pending.set(requestKey, task);
-    task.then(jpeg => {
-      if (active) setPhoto({ key, uri: 'data:image/jpeg;base64,' + jpeg });
-    }).catch(() => { if (active) setPhoto(undefined); });
+    photos.load(currentSessionVersion(), key, async () => 'data:image/jpeg;base64,' + await api.image(key))
+      .then(uri => { if (active) setPhoto({ key, uri }); })
+      .catch(() => { if (active) setPhoto(undefined); });
     return () => { active = false; };
   }, [key]);
-  return photo && photo.key === key ? photo.uri : undefined;
+  if (photo && photo.key === key) return photo.uri;
+  // A photo seen before appears in the first frame.
+  return key ? photos.peek(currentSessionVersion(), key) : undefined;
 }
 
-export function Photo({ imageKey, preview, name, size = 42, style, label }: {
+export function Photo({ imageKey, preview, name, size = 42, style, label, onDoubleTap }: {
+  onDoubleTap?: () => void;
   imageKey?: string | null; preview?: string | null; name?: string; size?: number;
   style?: StyleProp<ViewStyle>; label?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const tap = useTap(() => setExpanded(true), onDoubleTap);
   const loaded = usePhoto(preview === undefined ? imageKey : null);
   const uri = preview ? 'data:image/jpeg;base64,' + preview : loaded;
   if (name !== undefined && !uri) return <Avatar name={name} size={size} />;
@@ -41,25 +44,23 @@ export function Photo({ imageKey, preview, name, size = 42, style, label }: {
     {uri && name !== undefined && <Image accessibilityLabel={name} source={{ uri }} style={StyleSheet.absoluteFill} />}
     {uri && name === undefined && <>
       <Pressable style={StyleSheet.absoluteFill} accessibilityRole="button" accessibilityLabel={label + ' görüntüle'}
-        onPress={() => setExpanded(true)}>
+        onPress={tap}>
         <Image source={{ uri }} style={StyleSheet.absoluteFill} />
       </Pressable>
-      {expanded && <Modal visible onRequestClose={() => setExpanded(false)} animationType="fade">
-        <Pressable style={{ flex: 1, backgroundColor: colors.navy }} onPress={() => setExpanded(false)}
-          accessibilityLabel="Fotoğrafı kapat" accessibilityRole="button">
-          <Image source={{ uri }} resizeMode="contain" style={StyleSheet.absoluteFill} />
-          <Ionicons name="close-circle" size={34} color="white" style={{ position: 'absolute', top: 54, right: 18 }} />
-        </Pressable>
-      </Modal>}
+      {expanded && <ZoomPhoto uri={uri} close={() => setExpanded(false)} />}
     </>}
   </View>;
 }
 
-async function choose(slot: PhotoSlot) {
+async function choose(slot: Exclude<PhotoSlot, 'post'>) {
   const result = await launchImageLibraryAsync({ mediaTypes: ['images'], allowsEditing: slot === 'avatar',
     aspect: [1, 1], quality: 1 });
   if (result.canceled) return;
-  const ctx = ImageManipulator.manipulate(result.assets[0].uri);
+  return preparePhoto(slot, result.assets[0].uri);
+}
+
+async function preparePhoto(slot: PhotoSlot, uri: string) {
+  const ctx = ImageManipulator.manipulate(uri);
   try {
     const original = await ctx.renderAsync();
     const { crop, resize } = photoLayout(slot, original.width, original.height);
@@ -73,12 +74,12 @@ async function choose(slot: PhotoSlot) {
 }
 
 export function PhotoPicker({ slot, imageKey, value, onChange, name, disabled }: {
-  slot: PhotoSlot; imageKey?: string | null; value?: string | null;
+  slot: Exclude<PhotoSlot, 'post'>; imageKey?: string | null; value?: string | null;
   onChange: (value: string | null) => void; name?: string; disabled: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const hasPhoto = value === undefined ? !!imageKey : !!value;
-  const title = slot === 'avatar' ? 'Profil fotoğrafı' : slot === 'cover' ? 'Kapak fotoğrafı' : 'Fotoğraf';
+  const title = slot === 'avatar' ? 'Profil fotoğrafı' : 'Kapak fotoğrafı';
   async function pick() {
     setBusy(true);
     try {
@@ -97,31 +98,65 @@ export function PhotoPicker({ slot, imageKey, value, onChange, name, disabled }:
     ]);
   }
 
-  if (slot !== 'post') {
-    const avatar = slot === 'avatar';
-    return <View style={avatar ? styles.avatar : styles.cover}>
-      {avatar ? <Photo imageKey={imageKey} preview={value} name={name ?? ''} size={94} />
-        : hasPhoto ? <Photo imageKey={imageKey} preview={value} label={title} style={StyleSheet.absoluteFill} />
-        : <CampusArt />}
-      <Pressable style={[styles.camera, avatar ? styles.avatarCamera : styles.coverCamera]}
-        accessibilityRole="button" accessibilityLabel={title + (hasPhoto ? ' seçenekleri' : ' ekle')}
-        hitSlop={5} disabled={inactive} onPress={change}>
-        {busy ? <ActivityIndicator color={colors.surface} /> : <Ionicons name="camera" size={19} color={colors.surface} />}
-        {!avatar && <Text style={styles.cameraLabel}>{hasPhoto ? 'Kapağı düzenle' : 'Kapak ekle'}</Text>}
-      </Pressable>
-    </View>;
-  }
+  const avatar = slot === 'avatar';
+  return <View style={avatar ? styles.avatar : styles.cover}>
+    {avatar ? <Photo imageKey={imageKey} preview={value} name={name ?? ''} size={94} />
+      : hasPhoto ? <Photo imageKey={imageKey} preview={value} label={title} style={StyleSheet.absoluteFill} />
+      : <CampusArt />}
+    <Pressable style={[styles.camera, avatar ? styles.avatarCamera : styles.coverCamera]}
+      accessibilityRole="button" accessibilityLabel={title + (hasPhoto ? ' seçenekleri' : ' ekle')}
+      hitSlop={5} disabled={inactive} onPress={change}>
+      {busy ? <ActivityIndicator color={colors.surface} /> : <Ionicons name="camera" size={19} color={colors.surface} />}
+      {!avatar && <Text style={styles.cameraLabel}>{hasPhoto ? 'Kapağı düzenle' : 'Kapak ekle'}</Text>}
+    </Pressable>
+  </View>;
+}
 
-  return <View style={styles.picker}>
-    {hasPhoto && <Photo preview={value} label={title} style={styles.post} />}
-    <View style={styles.actions}>
-      <Pressable accessibilityRole="button" style={styles.choose} disabled={inactive} onPress={pick}>
-        {busy ? <ActivityIndicator /> : <Ionicons name="images-outline" size={21} color={colors.primary} />}
-        <Text style={[type.label, { color: colors.primary }]}>Fotoğraf {hasPhoto ? 'değiştir' : 'ekle'}</Text>
+/** Returns the old photos with the chosen ones behind them, or nothing when none was chosen. */
+export async function pickPhotos(value: string[]) {
+  const remaining = MAX_PHOTOS - value.length;
+  if (remaining <= 0) return;
+  try {
+    const result = await launchImageLibraryAsync({ mediaTypes: ['images'], allowsMultipleSelection: true,
+      orderedSelection: true, selectionLimit: remaining, quality: 1 });
+    if (result.canceled) return;
+    const images = [...value];
+    for (const asset of result.assets.slice(0, remaining)) images.push(await preparePhoto('post', asset.uri));
+    return images;
+  } catch { Alert.alert('Fotoğraflar eklenemedi', 'Galeri erişimini kontrol et veya daha küçük fotoğraflar seç.'); }
+}
+
+export function PhotoPreviews({ value, onChange, disabled }: { value: string[]; onChange: (images: string[]) => void; disabled: boolean }) {
+  if (!value.length) return null;
+  return <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 10 }}>
+    {value.map((photo, index) => <View key={index}>
+      <Photo preview={photo} label={index + 1 + '. fotoğraf'} style={styles.preview} />
+      <Pressable disabled={disabled} accessibilityRole="button" accessibilityLabel={index + 1 + '. fotoğrafı kaldır'}
+        style={styles.remove} hitSlop={5} onPress={() => onChange(value.filter((_, i) => i !== index))}>
+        <Ionicons name="close" color="white" size={20} />
       </Pressable>
-      {hasPhoto && <Pressable disabled={inactive} accessibilityRole="button" accessibilityLabel="Fotoğrafı kaldır"
-        onPress={() => onChange(null)} style={styles.choose}><Text style={[type.label, { color: colors.danger }]}>Kaldır</Text></Pressable>}
-    </View>
+    </View>)}
+  </ScrollView>;
+}
+
+export function Gallery({ images, onDoubleTap }: { images: string[]; onDoubleTap?: () => void }) {
+  const [width, setWidth] = useState(0);
+  const [page, setPage] = useState(0);
+  return <View style={styles.post} onLayout={e => setWidth(e.nativeEvent.layout.width)}>
+    {width > 0 && <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}
+      contentOffset={{ x: width * page, y: 0 }}
+      onMomentumScrollEnd={e => setPage(Math.max(0, Math.min(images.length - 1, Math.round(e.nativeEvent.contentOffset.x / width))))}>
+      {images.map((key, i) => <View key={key} style={{ width }}>
+        {Math.abs(page - i) <= 1 && <Photo imageKey={key} label={'Gönderi fotoğrafı ' + (i + 1)}
+          style={StyleSheet.absoluteFill} onDoubleTap={onDoubleTap} />}
+      </View>)}
+    </ScrollView>}
+    {images.length > 1 && <View pointerEvents="none" style={{ position: 'absolute', bottom: 10, alignSelf: 'center', flexDirection: 'row', gap: 5 }}>
+      {images.map((key, i) => <View key={key} style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: page === i ? '#fff' : '#ffffff66' }} />)}
+    </View>}
+    {images.length > 1 && <View style={styles.badge} pointerEvents="none">
+      <Text style={styles.cameraLabel}>{page + 1} / {images.length}</Text>
+    </View>}
   </View>;
 }
 
@@ -133,8 +168,8 @@ const styles = StyleSheet.create({
     borderWidth: 3, backgroundColor: colors.primary },
   coverCamera: { top: 14, right: 14, paddingHorizontal: 15, minHeight: 44, borderRadius: 22, backgroundColor: '#142D4DBB' },
   cameraLabel: { ...type.label, color: colors.surface },
-  post: { width: '100%', aspectRatio: 1.35, borderRadius: 18 },
-  picker: { width: '100%', gap: 8 },
-  actions: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderColor: colors.hairline, paddingTop: 8 },
-  choose: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44 },
+  post: { width: '100%', aspectRatio: 1.35, borderRadius: 18, overflow: 'hidden', backgroundColor: colors.tint },
+  preview: { width: 148, height: 165, borderRadius: 16 },
+  remove: { position: 'absolute', right: 6, top: 6, backgroundColor: '#142D4DBB', padding: 7, borderRadius: 20 },
+  badge: { position: 'absolute', right: 10, top: 10, backgroundColor: '#142D4DBB', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 16 },
 });

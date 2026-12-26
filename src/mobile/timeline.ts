@@ -1,0 +1,160 @@
+import type { Post, PostView, Reply, SocialProfile, Timeline } from './api';
+
+/** Something that happened to a post. Every mounted list applies it in place instead of reloading. */
+export type PostEvent =
+  | { type: 'patch'; id: string; change: (post: Post) => Post; source?: { body: string | null }; leaves?: PostView }
+  /** `author` and `source` are set only while the post still counts towards their totals. */
+  | { type: 'remove'; id: string; author?: string; source?: string }
+  | { type: 'undo'; id: string; author: string }
+  | { type: 'pin'; id: string; author: string; pinned: boolean }
+  /** The reader followed or left someone. */
+  | { type: 'follow'; id: string; following: boolean }
+  /** `change` returns nothing when the comment was deleted. */
+  | { type: 'comment'; id: string; change: (reply: Reply) => Reply | undefined }
+  | { type: 'commented'; reply: Reply }
+  | { type: 'stale' }
+  | { type: 'new'; only?: 'profile' };
+
+type Listener = (event: PostEvent) => void;
+const listeners = new Set<Listener>();
+
+export function subscribe(listener: Listener) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function publish(event: PostEvent) {
+  [...listeners].forEach(listener => listener(event));
+}
+
+/** Safe to repeat: the count moves only when the state does. */
+export function withLike<T extends { liked: boolean; like_count: number }>(row: T, liked: boolean, count?: number): T {
+  if (count === undefined && row.liked === liked) return row;
+  return { ...row, liked, like_count: count ?? Math.max(0, row.like_count + (liked ? 1 : -1)) };
+}
+
+/** Safe to repeat, like withLike. */
+export function withRepost(post: Post, reposted: boolean): Post {
+  if (post.reposted === reposted) return post;
+  return { ...post, reposted, repost_count: Math.max(0, post.repost_count + (reposted ? 1 : -1)) };
+}
+
+/** Changes a row and the original it carries when it is a repost. */
+export function eachPost(row: Post, change: (post: Post) => Post): Post {
+  const next = change(row);
+  if (!next.original) return next;
+  const original = eachPost(next.original, change);
+  return original === next.original ? next : { ...next, original };
+}
+
+/** A repost is shown as its original. Older servers send no original; those rows stay as they are. */
+export function unwrap(row: Post): { post: Post; sharer?: Post } {
+  return row.is_repost && row.original ? { post: row.original, sharer: row } : { post: row };
+}
+
+export function applyPosts(posts: Post[], event: PostEvent, view: PostView = 'posts'): Post[] {
+  switch (event.type) {
+    case 'patch':
+      return posts.filter(row => row.id !== event.id || event.leaves !== view).map(row => eachPost(row, post => {
+        if (post.id === event.id) return event.change(post);
+        return event.source && post.source?.id === event.id ? { ...post, source: { ...post.source, ...event.source } } : post;
+      }));
+    case 'remove':
+      return posts.filter(row => row.id !== event.id).map(row => eachPost(row, post =>
+        post.id === event.source ? { ...post, repost_count: Math.max(0, post.repost_count - 1) }
+          : post.source?.id === event.id ? { ...post, source: null, original: null } : post));
+    case 'undo':
+      return posts.filter(post => !(post.is_repost && post.author_id === event.author && post.source?.id === event.id))
+        .map(row => eachPost(row, post => post.id === event.id ? withRepost(post, false) : post));
+    case 'pin':
+      return posts.map(row => eachPost(row, post =>
+        post.author_id === event.author ? { ...post, pinned: event.pinned && post.id === event.id } : post));
+    default:
+      return posts;
+  }
+}
+
+/** `author` is set for the list of one person's comments, where a new comment belongs on top. */
+export function applyReplies(replies: Reply[], event: PostEvent, author?: string): Reply[] {
+  switch (event.type) {
+    case 'comment':
+      return replies.flatMap(reply => reply.id === event.id ? event.change(reply) ?? [] : [reply]);
+    case 'commented':
+      return event.reply.author_id !== author || replies.some(reply => reply.id === event.reply.id) ? replies : [event.reply, ...replies];
+    case 'remove':
+      return replies.filter(reply => reply.post_id !== event.id);
+    case 'patch': {
+      const text = event.source;
+      return text ? replies.map(reply => reply.post_id === event.id ? { ...reply, original: text.body ?? '' } : reply) : replies;
+    }
+    default:
+      return replies;
+  }
+}
+
+export function applyProfile(profile: SocialProfile, event: PostEvent, me: string): SocialProfile {
+  if ((event.type === 'remove' || event.type === 'undo') && event.author === profile.id) {
+    return { ...profile, post_count: Math.max(0, profile.post_count - 1) };
+  }
+  if (event.type === 'follow' && profile.id === me) {
+    return { ...profile, following_count: Math.max(0, profile.following_count + (event.following ? 1 : -1)) };
+  }
+  return profile;
+}
+
+export function applyTimeline(timeline: Timeline, event: PostEvent): Timeline {
+  const { profile } = timeline;
+  const fewer = (event.type === 'remove' || event.type === 'undo') && !!profile && event.author === profile.id;
+  return {
+    ...timeline,
+    posts: applyPosts(timeline.posts, event, timeline.view),
+    profile: fewer ? { ...profile, post_count: Math.max(0, profile.post_count - 1) } : profile,
+  };
+}
+
+/** Changes made while a request was on its way are applied to its response, so older data cannot undo them. */
+export async function tracked<T>(load: () => Promise<T>, apply: (value: T, event: PostEvent) => T): Promise<T> {
+  const missed: PostEvent[] = [];
+  const stop = subscribe(event => missed.push(event));
+  try {
+    const value = await load();
+    return missed.reduce(apply, value);
+  } finally { stop(); }
+}
+
+/**
+ * Shows a like or save at once and sends it in the background. Each post has its own queue, so one slow request
+ * never blocks another post, and quick repeated taps end on the last choice. `set` resolves to the saved value,
+ * or to nothing when an earlier tap is already doing the work or nothing changed.
+ */
+export function createToggle<R>(send: (id: string, value: boolean) => Promise<R>,
+  show: (id: string, value: boolean, saved?: { result: R }) => void) {
+  const jobs = new Map<string, { want: boolean }>();
+  return {
+    pending: (id: string) => jobs.get(id)?.want,
+    async set(id: string, value: boolean): Promise<boolean | undefined> {
+      const running = jobs.get(id);
+      show(id, value);
+      if (running) { running.want = value; return; }
+      const job = { want: value };
+      jobs.set(id, job);
+      let saved = !value;
+      let last: { result: R } | undefined;
+      try {
+        while (job.want !== saved) {
+          const next = job.want;
+          last = { result: await send(id, next) };
+          saved = next;
+        }
+      } catch (error) {
+        jobs.delete(id);
+        show(id, saved);
+        if (job.want !== saved) throw error;
+        return;
+      }
+      jobs.delete(id);
+      show(id, saved, last);
+      return saved;
+    },
+  };
+}

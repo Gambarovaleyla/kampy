@@ -1,14 +1,15 @@
-export type Tab = 'home' | 'explore' | 'create' | 'activities' | 'profile';
+export type Tab = 'home' | 'activities' | 'create' | 'messages' | 'profile';
 
-export const dockHeight = 66;
+/** Without the safe area of the device, which is added below it. */
+export const barHeight = 56;
 
 export function backTab(current: Tab, beforeComposer: Tab): Tab | null {
   if (current === 'home') return null;
   return current === 'create' ? beforeComposer : 'home';
 }
 
-export function dockLayout(safeBottom: number, visible: boolean) {
-  const bottom = Math.max(16, safeBottom + 6);
-  return { bottom, paddingBottom: visible ? bottom + dockHeight + 20 : safeBottom + 24 };
+/** Room below the last row. The bar covers the safe area itself; without it the page has to. */
+export function pageSpace(safeBottom: number, barVisible: boolean) {
+  return barVisible ? 20 : safeBottom + 24;
 }
 

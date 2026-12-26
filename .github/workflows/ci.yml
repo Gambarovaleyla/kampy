@@ -27,7 +27,14 @@ jobs:
           php tests/unit/rate_limiter_test.php
           php tests/unit/social_timeline_test.php
           php tests/unit/session_rotation_test.php
+          php tests/unit/push_worker_test.php
           node --experimental-strip-types tests/unit/profile_tools_test.mjs
+          node --experimental-strip-types tests/unit/timeline_test.mjs
+          node --experimental-strip-types tests/unit/photo_cache_test.mjs
+          node --experimental-strip-types tests/unit/post_tokens_test.mjs
+          node --experimental-strip-types tests/unit/chat_test.mjs
+          node --experimental-strip-types tests/unit/search_test.mjs
+          node --experimental-strip-types tests/unit/push_test.mjs
           node tests/unit/session_test.mjs
       - name: Integration tests
         run: |

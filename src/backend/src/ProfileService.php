@@ -83,25 +83,57 @@ final class ProfileService
         }
     }
 
+    private const DEFAULTS = [
+        'campus_notifications' => true, 'message_notifications' => true, 'watch_own_posts' => false,
+        'comment_audience' => 'everyone', 'mention_audience' => 'everyone',
+        'repost_audience' => 'everyone', 'quote_audience' => 'everyone',
+        'message_audience' => 'everyone',
+    ];
+
     public function preferences(string $userId): array
     {
-        $query = $this->db->prepare('SELECT campus_notifications FROM account_preferences WHERE user_id = ?');
+        $columns = implode(', ', array_keys(self::DEFAULTS));
+        $query = $this->db->prepare("SELECT $columns FROM account_preferences WHERE user_id = ?");
         $query->execute([$userId]);
-        $value = $query->fetchColumn();
-        return ['campus_notifications' => $value === false || (bool) $value];
+        $values = $query->fetch(PDO::FETCH_ASSOC) ?: self::DEFAULTS;
+        $values['campus_notifications'] = (bool) $values['campus_notifications'];
+        $values['message_notifications'] = (bool) $values['message_notifications'];
+        $values['watch_own_posts'] = (bool) $values['watch_own_posts'];
+        return $values;
     }
 
     public function updatePreferences(string $userId, array $input): array
     {
-        if (!is_bool($input['campus_notifications'] ?? null)) {
-            throw new ApiError(422, 'invalid_preference', 'Geçerli bir bildirim tercihi seç.');
+        $changes = array_intersect_key($input, self::DEFAULTS);
+        if (!$changes) throw new ApiError(422, 'invalid_preference', 'Bir tercih seç.');
+        foreach ($changes as $key => $value) {
+            $valid = match ($key) {
+                'campus_notifications', 'message_notifications', 'watch_own_posts' => is_bool($value),
+                'comment_audience' => in_array($value, ['everyone','followers','following','mentioned','closed'], true),
+                'mention_audience', 'message_audience' => in_array($value, ['everyone','following','closed'], true),
+                default => in_array($value, ['everyone','followers','closed'], true),
+            };
+            if (!$valid) throw new ApiError(422, 'invalid_preference', 'Geçersiz tercih.');
+            if (is_bool($value)) $changes[$key] = (int) $value;
         }
+        // Partial writes keep notification-only clients from resetting privacy choices.
+        $keys = array_keys($changes);
+        $columns = implode(', ', $keys);
+        $marks = implode(',', array_fill(0, count($keys), '?'));
+        $assign = implode(', ', array_map(static fn($key) => "$key = ?", $keys));
+        $upsert = $this->db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite'
+            ? 'ON CONFLICT(user_id) DO UPDATE SET' : 'ON DUPLICATE KEY UPDATE';
         $this->db->beginTransaction();
         try {
-            $query = $this->db->prepare('INSERT INTO account_preferences (user_id, campus_notifications) VALUES (?, ?) ON DUPLICATE KEY UPDATE campus_notifications = VALUES(campus_notifications)');
-            $query->execute([$userId, (int) $input['campus_notifications']]);
-            if (!$input['campus_notifications']) {
-                $cancel = $this->db->prepare("DELETE j FROM notification_push_jobs j JOIN notifications n ON n.id = j.notification_id WHERE n.user_id = ? AND j.status = 'queued'");
+            $query = $this->db->prepare("INSERT INTO account_preferences (user_id, $columns) VALUES (?, $marks) $upsert $assign");
+            $values = array_values($changes);
+            $query->execute([$userId, ...$values, ...$values]);
+            if (($input['campus_notifications'] ?? true) === false) {
+                $cancel = $this->db->prepare("DELETE FROM notification_push_jobs WHERE status = 'queued' AND notification_id IN (SELECT id FROM notifications WHERE user_id = ?)");
+                $cancel->execute([$userId]);
+            }
+            if (($input['message_notifications'] ?? true) === false) {
+                $cancel = $this->db->prepare("DELETE FROM message_push_jobs WHERE status = 'queued' AND device_token_id IN (SELECT id FROM device_tokens WHERE user_id = ?)");
                 $cancel->execute([$userId]);
             }
             $this->db->commit();

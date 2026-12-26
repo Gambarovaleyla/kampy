@@ -1,8 +1,38 @@
 import assert from 'node:assert/strict';
-import { backTab, dockHeight, dockLayout } from '../../src/mobile/navigation.ts';
-import { linkedProfile, photoLayout, profileLink } from '../../src/mobile/profileTools.ts';
+import { backTab, pageSpace } from '../../src/mobile/navigation.ts';
+import { canPublish, doubleTapAction, heartFrames, heartScale, zoomTransform, commentActions, deleteButtons, linkedPost, postLink, postActions, relativeTime, tabOffset, linkedProfile, photoLayout, profileLink } from '../../src/mobile/profileTools.ts';
 
 const id = '9007199254740993';
+assert.equal(tabOffset(120, 900, 400), 120);
+assert.equal(tabOffset(700, 0, 400), 400);
+assert.equal(tabOffset(700, 950, 400), 950);
+assert.equal(tabOffset(0, 0, 0), 0);
+const now = Date.parse('2026-05-10T12:00:00Z');
+const ago = seconds => relativeTime(new Date(now - seconds * 1000).toISOString(), now);
+assert.deepEqual([-5, 59, 60, 3600, 86400].map(ago), ['şimdi', 'şimdi', '1 dk', '1 sa', '1 gün']);
+assert.match(ago(604800), /Mayıs|May/);
+let deleted = false;
+const buttons = deleteButtons(() => { deleted = true; });
+assert.equal(buttons[0].style, 'cancel');
+buttons[0].onPress?.();
+assert.equal(deleted, false);
+assert.equal(buttons[1].style, 'destructive');
+buttons[1].onPress();
+assert.equal(deleted, true);
+assert.deepEqual(commentActions(true, false), ['edit', 'delete']);
+assert.deepEqual(commentActions(true, true), ['edit', 'pin', 'delete']);
+assert.deepEqual(commentActions(false, true), ['pin', 'report', 'delete']);
+assert.deepEqual(commentActions(false, false), ['report']);
+assert.equal(postLink(id), 'kampy://post/' + id);
+assert.equal(linkedPost(postLink(id)), id);
+for (const invalid of [null, undefined, profileLink(id), 'kampy://post/0', 'kampy://post/1?author=2', 'kampy://post/1/2', 'https://example.org/post/2']) {
+  assert.equal(linkedPost(invalid), undefined);
+}
+assert.deepEqual(postActions(true, false), ['edit', 'pin', 'comments', 'share', 'copy', 'archive', 'delete']);
+assert.deepEqual(postActions(true, true), ['restore', 'edit', 'delete']);
+assert.deepEqual(postActions(false, false), ['share', 'copy', 'report']);
+assert.deepEqual(postActions(false, true), []);
+assert.deepEqual(postActions(false, false, true), ['pin', 'share', 'copy', 'report']);
 assert.equal(linkedProfile(profileLink(id)), id);
 for (const invalid of [null, undefined, 'kampy://profile/0', 'kampy://profile/-1', 'kampy://profile/1?author=2', 'https://example.org/profile/2']) {
   assert.equal(linkedProfile(invalid), undefined);
@@ -23,11 +53,28 @@ assert.deepEqual(photoLayout('post', 1200, 2000), {
 assert.throws(() => photoLayout('post', 0, 10));
 assert.equal(backTab('create', 'profile'), 'profile');
 assert.equal(backTab('activities', 'home'), 'home');
+assert.equal(backTab('messages', 'home'), 'home');
+assert.equal(backTab('create', 'messages'), 'messages');
 assert.equal(backTab('home', 'profile'), null);
 for (const inset of [0, 10, 34, 48]) {
-  const dock = dockLayout(inset, true);
-  assert.ok(dock.bottom >= 16 && dock.bottom > inset);
-  assert.ok(dock.paddingBottom > dockHeight + dock.bottom);
-  assert.ok(dockLayout(inset, false).paddingBottom < dock.paddingBottom);
+  // The tab bar covers the safe area itself; a page without it must clear that area.
+  assert.equal(pageSpace(inset, true), 20);
+  assert.ok(pageSpace(inset, false) > inset);
 }
-console.log('Profile links, photo layout and dock spacing checks passed.');
+console.log('Post actions and confirmation, links, photo layout and page spacing checks passed.');
+
+assert.equal(canPublish(' ', 0), false);
+assert.equal(canPublish('', 4), true);
+assert.equal(canPublish('Metin', 0), true);
+assert.equal(canPublish('Metin', 5), false);
+assert.equal(doubleTapAction(false, false), 'like');
+assert.equal(doubleTapAction(true, false), 'animate');
+assert.equal(doubleTapAction(false, true), 'ignore');
+assert.equal(heartFrames.length, heartScale.length);
+assert.equal(heartFrames.at(-1), 1);
+assert.ok(heartScale[1] > 1 && heartScale[1] > heartScale[2]);
+assert.deepEqual(zoomTransform(2, 500, -600, 320, 720), { scale: 2, x: 160, y: -360 });
+assert.deepEqual(zoomTransform(0.4, 100, 50, 320, 720), { scale: 1, x: 0, y: 0 });
+assert.equal(zoomTransform(2, 50, 500, 320, 720, 16 / 9).y, 0);
+assert.equal(zoomTransform(12, 0, 0, 320, 720).scale, 5);
+console.log('Photo selection, double tap, animation and zoom checks passed.');
