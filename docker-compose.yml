@@ -31,6 +31,8 @@ services:
       SMTP_USERNAME: ${SMTP_USERNAME:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       MAIL_FROM_NAME: Kampy
+    volumes:
+      - kampy-photos:/app/var/photos
     depends_on:
       db:
         condition: service_healthy
@@ -48,4 +50,5 @@ services:
       db:
         condition: service_healthy
 volumes:
+  kampy-photos:
   kampy-data:

@@ -65,16 +65,25 @@ Bu boş veritabanına sırasıyla şu SQL dosyalarını uygula:
 19. `src/backend/database/019_interaction_preferences.sql` (yorum, etiketleme, paylaşım ve bildirim tercihleri)
 20. `src/backend/database/020_direct_messages.sql` (birebir sohbetler, okundu bilgisi ve mesaj izni)
 21. `src/backend/database/021_message_push.sql` (yeni mesaj için telefon bildirimi kuyruğu ve tercihi)
+22. `src/backend/database/022_post_categories.sql` (gönderi kategorisi, doğru cevap ve kayıp eşya durumu)
+23. `src/backend/database/023_social_notifications.sql` (kişi adlı ve gruplanan bildirimler, tür başına ayarlar, sessizlik ve günlük özet)
+24. `src/backend/database/024_campus_places.sql` (kampüs mekânları, başlangıç listesi ve gönderinin mekânı)
+25. `src/backend/database/025_map_places.sql` (haritadan seçilen yerlerin adresi ve koordinatı, kampüsün merkezi)
+26. `src/backend/database/026_apple_places.sql` (Apple Haritalar yerlerinin kimliği ve geçici bilgilerinin süresi)
 
-Yeni ve düzenlenen gönderilerde kullanıcı adları ile hashtagler dizine eklenir. Daha eski gönderiler için otomatik geriye dönük tarama yapılmaz. Yeniden paylaşım sayısına görünür alıntılar da dahildir. Gönderinin menüsünden açılan yorum bildirimleri genel kampüs bildirim tercihine uyar.
+Yeni ve düzenlenen gönderilerde kullanıcı adları ile hashtagler dizine eklenir. Daha eski gönderiler için otomatik geriye dönük tarama yapılmaz. Yeniden paylaşım sayısına görünür alıntılar da dahildir. Süreli gönderinin bitiş anı `posts.archived_at` alanına ileri tarih olarak yazılır. O an geçince gönderi arşivlenmiş sayılır, bunun için zamanlanmış iş gerekmez. Mekân önerilerine `php src/backend/bin/places.php` ile bakılır; `hide`, `show`, `merge` ve `locate` seçenekleri mekânı gizler, listeye alır, birleştirir ve binanın koordinatını yazar. `center` bir kampüsün merkezini düzeltir. Koordinat yalnızca mekâna aittir, öğrencinin konumu hiçbir zaman alınmaz. Harita araması varsayılan olarak herkese açık Photon sunucusunu kullanır; bu sunucu yalnızca yazılan kelimeleri ve kampüsün yerini görür, kesintisizlik garantisi vermez. Kendi sunucun için `MAP_SEARCH_URL` yaz. Uygulama içi harita iPhone'da anahtarsız çalışır. Android mağaza derlemesi için `GOOGLE_MAPS_ANDROID_KEY` gerekir, yoksa harita yerine kısa bir açıklama görünür. `react-native-maps` yerel bir modüldür, bu yüzden daha önce derlenmiş uygulamalarda yeni derleme ister. Gönderinin menüsünden açılan yorum bildirimleri başkalarının gönderileri içindir; kendi gönderilerine gelen yorumlar bildirim ayarlarına uyar.
 
 Mevcut veritabanında önce yedek al ve henüz uygulanmamış göçleri sırayla çalıştır. Mesajlaşma sürümü için 020 dahil göçleri tamamla, ardından PHP API ve bildirim işçisini güncelle. Mobil bağımlılıkları `npm ci` ile kur ve `expo-clipboard` içeren yeni bir uygulama derlemesi yayınla. Mevcut Docker veri birimlerinde yeni göçler kendiliğinden çalışmaz.
 
-Fotoğraf yükleme için PHP GD ve JPEG desteği gerekir. Sunucu, profil isteklerinde 2.900.000 bayta kadar JSON kabul eder. Fotoğraflar yeniden kodlanarak MySQL içinde saklanır. Yedek boyutunu planlarken fotoğrafları da hesaba kat. Profil bağlantıları `kampy://profile/<id>` biçimindedir. Bağlantı, Kampy yüklüyse açılır ve yalnızca aynı kampüsteki doğrulanmış üyeler profili görebilir.
+Fotoğraf yükleme için PHP GD ve JPEG desteği gerekir. Sunucu, profil isteklerinde 2.900.000 bayta kadar JSON kabul eder. Fotoğraflar yeniden kodlanır ve web erişimine kapalı bir klasörde üç boyda (`small` 360 kare, `medium` 720, `large`) dosya olarak saklanır. Klasör `PHOTO_DIR` ile seçilir, boşsa `src` klasörünün yanındaki `var/photos` kullanılır. Klasöre yazılamazsa fotoğraf veritabanında kalır. **Veritabanı yedeği dosyadaki fotoğrafları içermez, bu klasörü de yedekle.**
+
+Veritabanındaki eski fotoğraflar ilk görüntülendiğinde dosyaya kopyalanır. Hepsini kopyalamak için `php src/backend/bin/move-photos.php` çalıştır. Bu komut veritabanından bir şey silmez. `--clear` seçeneği, dosyası birebir aynı olan fotoğrafların veritabanı kopyasını boşaltır; önce yedek al.
+
+Paylaşılan bağlantılar `<adres>/p/<gönderi>` ve `<adres>/u/<profil>` biçiminde web adresleridir. Adres `EXPO_PUBLIC_LINK_URL` ile, boşsa API adresinden belirlenir. Sayfa içeriği göstermez, `kampy://` adresiyle uygulamayı açan bir düğme sunar. İçeriği yalnızca aynı kampüsteki doğrulanmış üyeler uygulamada görebilir.
 
 Gönderi fotoğrafları en uzun kenarı 1280 piksel olan JPEG biçiminde yüklenir. Her fotoğraf en fazla 1.400.000 Base64 karakteri olabilir. Sunucunun ve varsa ters vekil sunucunun gövde sınırını en az 5.650.000 bayt olarak ayarla. API fotoğrafların sırasını `image_keys` ile döndürür. İlk fotoğrafın anahtarı `image_key` alanında da bulunur. `comment_count` görülebilen yorumları ve yanıtları birlikte sayar. Beğeni sayıları ve listeleri aynı üyelik ve engelleme kurallarına tabidir.
 
-Gönderi bağlantıları `kampy://post/<id>` biçimindedir. Düzenleme fotoğrafı korur. Arşivleme sabitlemeyi kaldırır. Arşivdeki gönderi, görseli ve eski yanıtları yalnızca sahibine görünür. Arşivden çıkarınca önceki kayıtlar ve beğeniler yeniden görünür. Silme, `removed_at` alanını işaretler ve sahibinin de erişimini kapatır.
+Düzenleme fotoğrafı korur. Arşivleme sabitlemeyi kaldırır. Arşivdeki gönderi, görseli ve eski yanıtları yalnızca sahibine görünür. Arşivden çıkarınca önceki kayıtlar ve beğeniler yeniden görünür. Silme, `removed_at` alanını işaretler ve sahibinin de erişimini kapatır.
 
 `src/backend/.env.example` dosyasını `src/backend/.env` adıyla kopyala ve MySQL bağlantı bilgilerini gir. İlk göç yalnızca yeni veritabanına uygulanır.
 
@@ -109,7 +118,7 @@ Yerel PHP API ile geliştirmek için mobil `.env` dosyasındaki API adresini `ht
 
 Expo Go ile fiziksel telefonda çalıştırırken `.env` içindeki `EXPO_PUBLIC_API_URL` değerinde bilgisayarının yerel ağ IP adresini kullan. PHP geliştirici sunucusunu `0.0.0.0:8000` üzerinde başlat. Android emülatöründe ana makine için `10.0.2.2:8000` kullan.
 
-TypeScript denetimi `npm run typecheck` komutuyla çalıştırılabilir. Mobil oturum testlerini `node tests/unit/session_test.mjs`, profil ve menü testlerini `node --experimental-strip-types tests/unit/profile_tools_test.mjs`, akış güncelleme testlerini `node --experimental-strip-types tests/unit/timeline_test.mjs`, fotoğraf önbelleği testlerini `node --experimental-strip-types tests/unit/photo_cache_test.mjs`, sohbet testlerini `node --experimental-strip-types tests/unit/chat_test.mjs`, arama testlerini `node --experimental-strip-types tests/unit/search_test.mjs`, telefon bildirimi testlerini `node --experimental-strip-types tests/unit/push_test.mjs` ile çalıştır. Sunucu oturum testleri için `pdo_sqlite` ile `php tests/unit/session_rotation_test.php`, bildirim göndericisi için `php tests/unit/push_worker_test.php` çalıştırılır.
+TypeScript denetimi `npm run typecheck` komutuyla çalıştırılabilir. Mobil oturum testlerini `node tests/unit/session_test.mjs`, profil ve menü testlerini `node --experimental-strip-types tests/unit/profile_tools_test.mjs`, akış güncelleme testlerini `node --experimental-strip-types tests/unit/timeline_test.mjs`, fotoğraf önbelleği testlerini `node --experimental-strip-types tests/unit/photo_store_test.mjs`, cihazdaki kayıt testlerini `node tests/unit/device_test.mjs`, bağlantı takibi testlerini `node --experimental-strip-types tests/unit/connection_test.mjs`, kategori testlerini `node --experimental-strip-types tests/unit/category_test.mjs`, süreli gönderi testlerini `node --experimental-strip-types tests/unit/expiry_test.mjs`, mekân testlerini `node --experimental-strip-types tests/unit/campus_place_test.mjs`, harita araması testlerini `php tests/unit/map_search_test.php`, sohbet testlerini `node --experimental-strip-types tests/unit/chat_test.mjs`, arama testlerini `node --experimental-strip-types tests/unit/search_test.mjs`, telefon bildirimi testlerini `node --experimental-strip-types tests/unit/push_test.mjs`, bildirim ekranı testlerini `node --experimental-strip-types tests/unit/notifications_test.mjs` ile çalıştır. Sunucu oturum testleri için `pdo_sqlite` ile `php tests/unit/session_rotation_test.php`, bildirim göndericisi için `php tests/unit/push_worker_test.php`, sosyal bildirimler için `php tests/unit/social_notifications_test.php`, fotoğraf dosyaları için `gd` ile `php tests/unit/photo_files_test.php` çalıştırılır.
 
 PHP birim testleri `php tests/unit/student_email_test.php`, `php tests/unit/account_validation_test.php` ve `php tests/unit/notification_validation_test.php` komutlarıyla çalıştırılır. API ve MySQL çalışırken Git Bash üzerinden `bash tests/integration/api.sh` komutuyla entegrasyon testleri yürütülür. Docker yerel test ortamında `docker compose exec -T api php < tests/integration/account_test.php` komutu hesap ve bildirim uçlarını test eder.
 
@@ -138,13 +147,18 @@ Kesinti sonrası kurtarmayı etkinleştirmek için önce `src/backend/src/AuthSe
 | POST | `/api/v1/auth/password/reset` | Açık (kod) |
 | GET | `/api/v1/me` | Oturum |
 | POST | `/api/v1/profile` | Doğrulanmış öğrenci (ad, kullanıcı adı, biyografi, bölüm, sınıf, profil ve kapak fotoğrafları) |
-| GET / POST | `/api/v1/preferences` | Oturum (bildirim tercihi) |
+| GET / POST | `/api/v1/preferences` | Oturum. `notifications` ile tür başına `everyone`, `following` veya `off`; `campus_notifications`, `message_notifications`, `campus_digest`, `quiet_nights` ve `pause_hours` (0, 1, 8 veya 24) |
 | POST | `/api/v1/auth/password/change` | Oturum (mevcut şifreyle) |
 | POST | `/api/v1/auth/logout-others` | Oturum |
 | GET | `/api/v1/help` | Açık |
 | GET / POST | `/api/v1/feedback` | Oturum (kişinin kendi mesajları) |
-| GET | `/api/v1/notifications`, `/api/v1/notifications/count` | Doğrulanmış öğrenci (bildirim kutusu ve okunmamış sayı; `unread_messages` yeni mesajı olan sohbet sayısıdır) |
+| GET | `/api/v1/notifications`, `/api/v1/notifications/count` | Doğrulanmış öğrenci (bildirim kutusu ve okunmamış sayı; `unread_messages` yeni mesajı olan sohbet sayısıdır). Kutu 30'arlı gelir, `next_cursor` değeri `before` olarak gönderilir |
 | GET | `/api/v1/search` | Doğrulanmış öğrenci. `q` (2-64 karakter) ile kendi kampüsündeki kişiler ve etiketler; `q` yoksa son 30 günün popüler etiketleri ve takip önerileri |
+| GET | `/api/v1/places` | Doğrulanmış öğrenci. `q` ile arama, boşsa `recent` (son kullandıkların) ve popüler mekânlar. Yalnızca kendi üniversitesi |
+| POST | `/api/v1/places` | Mekân önerisi: `name`, `kind`, isteğe bağlı `campus`. Aynı ad varsa var olan mekân döner. Üç farklı öğrenci kullanınca herkesin listesine girer |
+| GET | `/api/v1/places/map` | `q` ile gerçek yerleri haritada arar: anahtar varsa Apple Haritalar, yoksa veya yanıt gelmezse OpenStreetMap (`source`). Ad, adres, koordinat, kampüse uzaklık ve eklemek için `token` döner. `picture=1` ile Apple haritasının imzalı resim adresleri de gelir (`map_image`). Evler ve sokaklar çıkmaz |
+| POST | `/api/v1/places/map` | Arama sonucundaki `token` ile yeri ekler. Aynı yer daha önce eklendiyse o döner |
+| GET | `/api/v1/place` | `id` ile mekânın adı, türü, binanın koordinatı ve gönderi sayısı. Gönderileri `/api/v1/feed?place=<id>&order=newest` veya `order=popular` ile gelir |
 | GET | `/api/v1/search/posts` | Doğrulanmış öğrenci. `q` içindeki bütün kelimeleri içeren kampüs gönderileri, `before` ile sayfalanır |
 | GET | `/api/v1/conversations` | Doğrulanmış öğrenci (kendi sohbetleri, son mesajı en yeni olan önce) |
 | GET / POST | `/api/v1/messages` | Doğrulanmış öğrenci. `user_id` ile aynı kampüsten bir öğrenciyle sohbet. `can_message` karşı tarafın mesaj iznini verir |
@@ -152,25 +166,28 @@ Kesinti sonrası kurtarmayı etkinleştirmek için önce `src/backend/src/AuthSe
 | POST | `/api/v1/messages/delete`, `/api/v1/messages/report` | Kendi mesajını iki taraf için silme, karşı tarafın mesajını şikâyet etme |
 | POST | `/api/v1/notifications/read`, `/api/v1/notifications/read-all` | Doğrulanmış öğrenci (okundu işaretleme) |
 | POST | `/api/v1/notifications/device`, `/api/v1/notifications/device/remove` | Doğrulanmış öğrenci (cihaz kaydı) |
-| GET | `/api/v1/feed` | Doğrulanmış öğrenci. `author` ile profil, `view=media` ile fotoğraflar, `view=saved`, `view=liked` ve `view=archive` ile yalnızca kendi listeleri. Yeniden paylaşımlar özgün gönderinin tamamını `original` alanında taşır; gönderi gizlendiyse veya silindiyse alan `null` olur |
-| GET | `/api/v1/image` | Görüntüleme yetkisi bulunan öğrenci. `size=small` fotoğraf ızgarası için en fazla 360 piksellik kare döndürür |
+| GET | `/api/v1/feed` | Doğrulanmış öğrenci. `author` ile profil, `view=media` ile fotoğraflar, `view=saved`, `view=liked` ve `view=archive` ile yalnızca kendi listeleri. Yeniden paylaşımlar özgün gönderinin tamamını `original` alanında taşır; gönderi gizlendiyse veya silindiyse alan `null` olur. `category` ile kategori, sorularda `state=open` veya `state=solved` ile cevap durumu süzülür. `quotes` ile bir gönderinin görünür alıntıları listelenir; gönderilerdeki `quote_count` bunların sayısıdır. Süreli gönderinin bitişi `expires_at` alanındadır, seçilebilen süreler `durations` ile gelir |
 | GET | `/api/v1/people` | Takipçi ve takip listeleri, yalnızca kendi engellediği kişiler |
-| GET | `/api/v1/replies` | `post_id` veya `author` ile liste. `sort` için `newest` (varsayılan), `oldest` veya `popular`. Sonraki sayfada `next_cursor` değerini `before` olarak gönder. `mentions`, yorumda etiketlenen ve görülebilen üyeleri kullanıcı adı ve kimlikle verir. `post_author` gönderinin sahibidir |
+| GET | `/api/v1/replies` | `post_id` veya `author` ile liste. `sort` için `newest` (varsayılan), `oldest` veya `popular`. Sonraki sayfada `next_cursor` değerini `before` olarak gönder. `mentions`, yorumda etiketlenen ve görülebilen üyeleri kullanıcı adı ve kimlikle verir. `post_author` gönderinin sahibidir. `post_id` ile birlikte `only` tek bir yorumu verir |
 | POST | `/api/v1/replies` | `post_id`, `body` (1–1000 karakter) ve isteğe bağlı aynı gönderiden `parent_id` |
 | POST | `/api/v1/replies/like` | `comment_id` ve `liked` (true veya false) |
 | POST | `/api/v1/replies/edit` | Yorum yazarı, `comment_id` ve `body` |
 | POST | `/api/v1/replies/delete` | Yorum yazarı veya gönderi sahibi, `comment_id`. Yanıtlar kalır, silinmiş alıntılar gizlenir |
 | POST | `/api/v1/replies/pin` | Gönderi sahibi, `comment_id` ve `pinned`. Gönderi başına bir sabit yorum |
+| POST | `/api/v1/replies/accept` | Soruyu soran, `comment_id` ve `accepted`. Soru başına bir doğru cevap |
+| POST | `/api/v1/posts/item` | Kayıp eşya gönderisinin sahibi, `post_id` ve `item_status` (`lost`, `found` veya `returned`) |
 | POST | `/api/v1/replies/report` | Başkasının görünür yorumu, `comment_id` ve `reason` (3–500 karakter) |
 | POST | `/api/v1/posts/comments` | Gönderi sahibi, `post_id` ve `closed`. Kapatınca mevcut yorumlar okunabilir, yeni yorum ve yanıt yazılamaz |
 | POST | `/api/v1/follow`, `/api/v1/like`, `/api/v1/save` | Takip, beğeni, kaydetme |
 | POST | `/api/v1/pin` | Yalnızca kendi gönderisini sabitleme |
 | POST | `/api/v1/block`, `/api/v1/report` | Hesabı engelleme, engeli kaldırma ve şikâyet |
-| POST | `/api/v1/posts` | Metin (`body`) veya 1–4 fotoğraf (`images`). Tek fotoğraf için eski `image` alanı da kabul edilir |
+| POST | `/api/v1/posts` | Metin (`body`) veya 1–4 fotoğraf (`images`). Tek fotoğraf için eski `image` alanı da kabul edilir. İsteğe bağlı `category`; `lost_found` için `item_status` (`lost` veya `found`) zorunludur. İsteğe bağlı `expires_in` (1, 6 veya 24 saat) süreli gönderi açar, sorularda ve yeniden paylaşımlarda kabul edilmez. İsteğe bağlı `place_id` bir kampüs mekânı seçer, `location` bu durumda mekânın adından yazılır |
+| GET | `/api/v1/photo?key=<anahtar>&size=<boy>` | Görünür fotoğrafın JPEG verisi. Boy: `small`, `medium` veya `large` |
+| GET | `/api/v1/image?key=<anahtar>` | Aynı fotoğraf JSON içinde, eski uygulama sürümleri için |
 | GET | `/api/v1/likers` | `post_id` veya `comment_id` ile beğenen üyeler. Sonraki sayfa için son üyenin kimliğini `before` olarak gönder |
 | GET | `/api/v1/post?post_id=<id>` | Görünür gönderi detayı. Yanıtlar aynı kimlikle `/api/v1/replies` üzerinden sayfalanır |
-| POST | `/api/v1/posts/edit` | Sahibi, `post_id` ve `body` (en fazla 2000 karakter, fotoğraf varsa boş olabilir) |
-| POST | `/api/v1/posts/archive` | Sahibi, `post_id` ve `archived` (true veya false) |
+| POST | `/api/v1/posts/edit` | Sahibi, `post_id` ve `body` (en fazla 2000 karakter, fotoğraf varsa boş olabilir), isteğe bağlı `category` ve `item_status`. Soru başka kategoriye alınırsa doğru cevap seçimi kalkar |
+| POST | `/api/v1/posts/archive` | Sahibi, `post_id` ve `archived` (true veya false). `false`, süreli bir gönderinin süresini de kaldırır |
 | POST | `/api/v1/posts/delete` | Sahibi, `post_id` |
 | POST | `/api/v1/posts/report` | Başka bir üyenin görünür gönderisi, `post_id` ve `reason` (3–500 karakter) |
 | GET | `/api/v1/activities` | Doğrulanmış öğrenci |
@@ -189,9 +206,13 @@ Aktivite oluşturma/katılım, beğeni/yorum, ilan ve takas işlemleri, yönetim
 
 ## Bildirim sistemi
 
-Yeni kampüs gönderisi yayımlandığında, aynı üniversitedeki doğrulanmış ve bildirime izin veren diğer öğrencilere bildirim kaydedilir. Engellenmiş hesaplar ve gönderiyi oluşturan öğrenci hariç tutulur. Uygulama içi kutu ve okunmamış sayacı API üzerinden senkronize edilir. Cihaz bildirimi izni veren kullanıcılar için Expo gönderim kuyruğu oluşturulur. Çıkış yapılan veya süresi dolan oturuma bağlı cihaz kayıtları gönderimde kullanılmaz.
+Beğeni, yorum, yanıt, bahsetme, takip, yeniden paylaşım, alıntı ve doğru cevap seçimi bildirim kutusuna yazılır. Aynı gönderinin beğenileri ve yorumları tek satırda toplanır, satır okununca grup kapanır. Kutu, beğeninin veya yorumun hâlâ var olduğuna her okumada bakar. Bu yüzden geri alınan, silinen veya engellenen kişiden gelen bildirim kendiliğinden kaybolur. Kampüsteki yeni gönderiler kutuya yazılmaz. İsteyen öğrenci akşamları tek bildirimlik günlük özet alır.
 
-Yeni mesajlar bildirim kutusuna yazılmaz, yalnızca telefona bildirilir. Bildirimde gönderenin adı ve okunmamış mesaj sayısı bulunur, mesaj metni bulunmaz. Her sohbet için cihaz başına tek kayıt tutulur; gönderim sırası gelmeden okunan veya silinen mesajlar için bildirim gitmez. Öğrenci bunu menüdeki "Mesaj bildirimleri" ile kapatabilir. `021_message_push.sql`, güncel PHP dosyalarından önce uygulanmalıdır.
+Öğrenci her tür için "Herkesten", "Takip ettiklerimden" veya "Kapalı" seçer. Telefona gönderimi kapatabilir, 1, 8 veya 24 saat duraklatabilir ve 23.00–08.00 arasında susturabilir. Bekleyen bildirimler süre bitince gider, bir günü geçenler silinir. Çok beğenilen bir gönderide telefon yalnızca 1, 5, 25, 100 ve 500. kişide uyarılır. Bildirimde gönderi veya yorum metni bulunmaz. `bin/process-push.php` okunmuş kayıtları 90 gün sonra siler. `023_social_notifications.sql`, güncel PHP dosyalarından önce uygulanmalıdır. Kampüs bildirimlerini kapatmış öğrencilerin tercihi korunur.
+
+Çıkış yapılan veya süresi dolan oturuma bağlı cihaz kayıtları gönderimde kullanılmaz.
+
+Yeni mesajlar bildirim kutusuna yazılmaz, yalnızca telefona bildirilir. Bildirimde gönderenin adı ve okunmamış mesaj sayısı bulunur, mesaj metni bulunmaz. Her sohbet için cihaz başına tek kayıt tutulur; gönderim sırası gelmeden okunan veya silinen mesajlar için bildirim gitmez. Öğrenci bunu bildirim ayarlarındaki "Mesajlar" ile kapatabilir. `021_message_push.sql`, güncel PHP dosyalarından önce uygulanmalıdır.
 
 19 Aralık 2026'da canlı veritabanına `012_account_preferences_feedback.sql` ve `013_notification_delivery.sql` uygulandı ve güncel PHP kaynakları yüklendi. Canlı PHP uygulamasının `bin/process-push.php` komutu her dakika cron ile çalışır; son başarılı çalışma zamanı özel dizindeki `push-worker-last.log` dosyasında bulunur. Expo push güvenliği etkinleştirildiyse `EXPO_PUSH_ACCESS_TOKEN` backend ortam değişkeninde tanımlanmalıdır. Yerel Docker ortamında gönderici `docker compose --profile push up -d --build` ile çalıştırılabilir.
 
@@ -199,7 +220,7 @@ Kampy kendi [EAS projesine](https://expo.dev/accounts/jeuff/projects/kampy) bağ
 
 ## API güvenliği
 
-Sunucu, genel API isteklerini istemci IP adresine ve doğrulanmış oturumun kullanıcı kimliğine göre sınırlandırır. Giriş, kayıt, parola kurtarma ve diğer maliyetli işlemlerde ek işlem sınırları bulunur. İstemcinin gönderdiği proxy başlıklarına güvenilmez. Sınır aşıldığında API HTTP 429 ve `Retry-After` döndürür. `/health` ve `OPTIONS` hafif durum/preflight işlemleri olarak kalır. Sayaçlar MySQL'de atomik olarak güncellenir ve süresi dolan sayaçlar cron tarafından temizlenir.
+Sunucu, oturum açmış öğrencilerin genel API isteklerini kullanıcı kimliğine göre, oturumsuz istekleri istemci IP adresine göre sınırlandırır. Böylece aynı kampüs ağındaki öğrenciler birbirinin sınırını doldurmaz. Fotoğraf isteklerinin ayrı sınırı vardır. Giriş, kayıt, parola kurtarma ve diğer maliyetli işlemlerde ek işlem sınırları bulunur. İstemcinin gönderdiği proxy başlıklarına güvenilmez. Sınır aşıldığında API HTTP 429 ve `Retry-After` döndürür. `/health` ve `OPTIONS` hafif durum/preflight işlemleri olarak kalır. Sayaçlar MySQL'de atomik olarak güncellenir ve süresi dolan sayaçlar cron tarafından temizlenir. `SLOW_REQUEST_MS` değerinden uzun süren istekler sunucu günlüğüne yalnızca adres ve süreyle yazılır.
 
 PHP e-posta bağımlılığı PHPMailer 7.4.1'dir. [PHPMailer güvenlik duyuruları](https://github.com/PHPMailer/PHPMailer/security)
 

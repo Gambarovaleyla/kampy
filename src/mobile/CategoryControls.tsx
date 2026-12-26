@@ -1,0 +1,128 @@
+import { Ionicons } from '@expo/vector-icons';
+import React, { useState } from 'react';
+import { Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Post } from './api';
+import { MenuModal, MenuPanel } from './BottomSheet';
+import { categories, Category, categoryKeys, categoryLabel, itemLabels, ItemStatus, QuestionState } from './categories';
+import { IconName } from './components';
+import { colors, type } from './theme';
+
+export function ChoiceRow({ icon, label, note, selected = false, more = false, onPress }: {
+  icon: IconName; label: string; note?: string; selected?: boolean; /** Leads to a second question. */ more?: boolean; onPress: () => void;
+}) {
+  return <Pressable accessibilityRole="radio" accessibilityState={{ checked: selected }} accessibilityLabel={label} onPress={onPress}
+    style={({ pressed }) => [s.row, pressed && s.pressed]}>
+    <Ionicons name={icon} size={21} color={colors.muted} />
+    <View style={s.main}>
+      <Text style={[s.rowText, selected && s.strong]}>{label}</Text>
+      {note && <Text style={type.small}>{note}</Text>}
+    </View>
+    {selected ? <Ionicons name="checkmark" size={21} color={colors.primary} />
+      : more && <Ionicons name="chevron-forward" size={17} color={colors.subtle} />}
+  </Pressable>;
+}
+
+const itemRows: [ItemStatus, IconName, string?][] = [
+  ['lost', 'search-outline'], ['found', 'hand-left-outline', 'Ayırt edici bir özelliği yazma, sahibine sor.'], ['returned', 'checkmark-circle-outline'],
+];
+
+/** All categories in one list. A lost item is only chosen together with its status. */
+export function CategorySheet({ filter = false, returned = false, value, status, onChange, close }: {
+  /** Chooses what the feed shows, where no category means every post. */
+  filter?: boolean;
+  /** Only an item that was posted before can be back. */
+  returned?: boolean;
+  value?: Category; status?: ItemStatus | null; onChange: (value?: Category, status?: ItemStatus) => void; close: () => void;
+}) {
+  const [item, setItem] = useState(false);
+  function choose(next?: Category, state?: ItemStatus) {
+    onChange(next, state);
+    close();
+  }
+  return <MenuModal close={close}>
+    {item ? <MenuPanel key="item" title="Eşyayı kaybettin mi, buldun mu?" close={close}>
+      {itemRows.filter(([key]) => returned || key !== 'returned').map(([key, icon, note]) => <ChoiceRow key={key} icon={icon} label={itemLabels[key]} note={note}
+        selected={value === 'lost_found' && status === key} onPress={() => choose('lost_found', key)} />)}
+    </MenuPanel> : <MenuPanel key="list" title={filter ? 'Hangi gönderiler görünsün?' : 'Gönderin ne hakkında?'} close={close}>
+      {filter && <ChoiceRow icon="albums-outline" label="Tüm gönderiler" selected={!value} onPress={() => choose()} />}
+      {categoryKeys.map(key => {
+        const asks = key === 'lost_found' && !filter;
+        return <ChoiceRow key={key} icon={categories[key][1]} label={categories[key][0]} selected={value === key} more={asks}
+          onPress={() => asks ? setItem(true) : choose(key)} />;
+      })}
+    </MenuPanel>}
+  </MenuModal>;
+}
+
+/** The category of a post that is being written or edited: one line that opens the list. */
+export function CategoryButton({ value, status, returned, disabled = false, onChange }: {
+  value?: Category; status?: ItemStatus | null; returned?: boolean; disabled?: boolean; onChange: (value?: Category, status?: ItemStatus) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const chosen = value && value !== 'general' ? categories[value] : undefined;
+  const text = chosen ? chosen[0] + (value === 'lost_found' && status ? ' · ' + itemLabels[status] : '') : 'Kategori ekle';
+  return <>
+    {open && <CategorySheet value={value ?? 'general'} status={status} returned={returned} onChange={onChange} close={() => setOpen(false)} />}
+    <Pressable accessibilityRole="button" accessibilityLabel={chosen ? 'Kategori: ' + text : text} accessibilityState={{ disabled }} disabled={disabled}
+      onPress={() => { Keyboard.dismiss(); setOpen(true); }} style={({ pressed }) => [s.button, (pressed || disabled) && s.faded]}>
+      <Ionicons name={chosen ? chosen[1] : 'pricetag-outline'} size={16} color={colors.primary} />
+      <Text style={s.link}>{text}</Text>
+    </Pressable>
+  </>;
+}
+
+const states: [QuestionState | undefined, string][] = [[undefined, 'Tümü'], ['open', 'Cevap bekleyen'], ['solved', 'Çözülmüş']];
+
+/** Says which posts the feed is limited to. Nothing is shown while it is not. */
+export function FilterBar({ value, state, onChange }: {
+  value: Category; state?: QuestionState; onChange: (value?: Category, state?: QuestionState) => void;
+}) {
+  const [name, icon] = categories[value];
+  return <View style={s.bar}>
+    <View style={s.barLine}>
+      <Ionicons name={icon} size={18} color={colors.ink} />
+      <Text style={[type.label, s.main]} numberOfLines={1}>{name}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel="Tüm gönderileri göster" hitSlop={{ top: 6, bottom: 6, left: 12, right: 12 }}
+        onPress={() => onChange()} style={({ pressed }) => [s.clear, pressed && s.faded]}>
+        <Text style={s.link}>Tümünü göster</Text>
+      </Pressable>
+    </View>
+    {value === 'question' && <View style={s.segments} accessibilityRole="radiogroup" accessibilityLabel="Sorular">
+      {states.map(([key, label]) => {
+        const selected = state === key;
+        return <Pressable key={label} accessibilityRole="radio" accessibilityState={{ checked: selected }} hitSlop={{ top: 5, bottom: 5 }}
+          onPress={() => onChange('question', key)} style={[s.segment, selected && s.segmentOn]}>
+          <Text style={[type.small, s.segmentText, selected && s.strong]} numberOfLines={1} maxFontSizeMultiplier={1.2}>{label}</Text>
+        </Pressable>;
+      })}
+    </View>}
+  </View>;
+}
+
+export function CategoryLabel({ post }: { post: Post }) {
+  const label = categoryLabel(post);
+  if (!label) return null;
+  const color = label.done ? colors.success : colors.muted;
+  return <Text style={[s.label, { color }]} numberOfLines={1}>
+    <Ionicons name={label.done ? 'checkmark-circle' : label.icon} size={13} color={color} /> {label.text}
+  </Text>;
+}
+
+const s = StyleSheet.create({
+  main: { flex: 1 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 16, minHeight: 48, paddingHorizontal: 14, paddingVertical: 7, borderRadius: 12 },
+  rowText: { ...type.label, fontSize: 16, lineHeight: 21, fontWeight: '500' },
+  strong: { fontWeight: '700', color: colors.ink },
+  pressed: { backgroundColor: colors.tint },
+  faded: { opacity: 0.6 },
+  button: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 7, minHeight: 44 },
+  link: { ...type.small, color: colors.primary, fontWeight: '600' },
+  bar: { paddingHorizontal: 16, paddingBottom: 10, gap: 6 },
+  barLine: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40 },
+  clear: { minHeight: 32, justifyContent: 'center' },
+  segments: { flexDirection: 'row', padding: 3, borderRadius: 11, backgroundColor: colors.hairline },
+  segment: { flex: 1, minHeight: 32, alignItems: 'center', justifyContent: 'center', borderRadius: 8 },
+  segmentOn: { backgroundColor: colors.surface },
+  segmentText: { fontWeight: '500' },
+  label: { ...type.small, fontWeight: '600' },
+});
