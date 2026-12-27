@@ -1,4 +1,4 @@
-import type { Activity, ClubDraft, ClubRole, University, User } from './api';
+import type { Activity, ClubDraft, ClubRole, Listing, University, User } from './api';
 
 export const roleLabels: Record<ClubRole, string> = { president: 'Kulüp hesabı', manager: 'Yönetici', editor: 'Editör' };
 export const roleNotes: Record<Exclude<ClubRole, 'president'>, string> = {
@@ -97,12 +97,29 @@ export function byDay<T extends Pick<Activity, 'starts_at'>>(events: T[], now = 
   return days;
 }
 
-export const eventTimes = { all: 'Tüm günler', today: 'Bugün', week: 'Bu hafta', weekend: 'Hafta sonu' };
-export type EventFilter = { time: keyof typeof eventTimes; mine: boolean; category?: string };
+/** The events someone takes part in and those they manage. One can be both. */
+export function ownEvents<T extends Pick<Activity, 'participation' | 'can_edit'>>(events: T[]) {
+  return [
+    { title: 'Katıldıkların', data: events.filter(event => event.participation === 'joined' || event.participation === 'waitlisted') },
+    { title: 'Düzenlediklerin', data: events.filter(event => event.can_edit) },
+  ].filter(part => part.data.length);
+}
 
-export function matchesFilter(event: Pick<Activity, 'starts_at' | 'participation' | 'category'>, filter: EventFilter, now = new Date()) {
+const price = (kurus: number) => (kurus / 100).toLocaleString('tr-TR', { minimumFractionDigits: kurus % 100 ? 2 : 0 }) + ' ₺';
+
+/** The facts of an offer with their names, in the order they are shown. */
+export function offerFacts(item: Pick<Listing, 'price_kurus' | 'item_condition' | 'course_code'>) {
+  const facts: [name: string, value: string | null | undefined][] = [
+    ['Fiyat', item.price_kurus ? price(item.price_kurus) : null], ['Durum', item.item_condition], ['Ders', item.course_code],
+  ];
+  return facts.filter((fact): fact is [string, string] => !!fact[1]);
+}
+
+export const eventTimes = { all: 'Tüm günler', today: 'Bugün', week: 'Bu hafta', weekend: 'Hafta sonu' };
+export type EventFilter = { time: keyof typeof eventTimes; category?: string };
+
+export function matchesFilter(event: Pick<Activity, 'starts_at' | 'category'>, filter: EventFilter, now = new Date()) {
   if (filter.category && event.category !== filter.category) return false;
-  if (filter.mine && event.participation !== 'joined' && event.participation !== 'waitlisted') return false;
   if (filter.time === 'all') return true;
   const start = new Date(event.starts_at);
   const monday = midnight(now, 7 - (now.getDay() + 6) % 7);

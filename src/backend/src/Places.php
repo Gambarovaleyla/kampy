@@ -59,7 +59,7 @@ trait Places
         return $rows;
     }
 
-    /** Posts at a place of Apple have no text of their own for it. */
+    /** Posts and events at a place of Apple have no text of their own for it. */
     private function namePlaces(array &$posts): void
     {
         $ids = [];
@@ -90,7 +90,7 @@ trait Places
         return $query->fetch() ?: throw new ApiError(404, 'place_missing', 'Bu mekân artık görüntülenemiyor.');
     }
 
-    /** Without a term: the places the student used last, and the popular ones. */
+    /** Only places that were chosen on the map. Without a term: those the student used last, and the popular ones. */
     public function places(array $viewer, array $params): array
     {
         $q = $params['q'] ?? '';
@@ -103,13 +103,13 @@ trait Places
         if (trim($q) === '') {
             $last = $this->db->prepare('SELECT pl.* FROM places pl JOIN (SELECT place_id, MAX(id) AS last_id FROM posts
                 WHERE author_id = ? AND place_id IS NOT NULL AND removed_at IS NULL GROUP BY place_id) used ON used.place_id = pl.id
-                WHERE pl.university_id = ? AND pl.hidden_at IS NULL ORDER BY used.last_id DESC LIMIT 5');
+                WHERE pl.university_id = ? AND pl.hidden_at IS NULL AND pl.map_key <> \'\' ORDER BY used.last_id DESC LIMIT 5');
             $last->execute([$viewer['id'], $viewer['university_id']]);
             $recent = $last->fetchAll();
         } elseif ($key === '') {
             return ['recent' => [], 'places' => []];
         } else {
-            // A suggestion is found by its author, and by anyone who already knows its whole name.
+            // A place that few students used is found by whoever added it, and by anyone who already knows its whole name.
             $filter = ' AND (pl.listed_at IS NOT NULL OR pl.created_by = ? OR pl.name_key = ?)';
             array_push($args, $viewer['id'], $key);
             foreach (explode(' ', $key) as $word) {
@@ -120,7 +120,7 @@ trait Places
             array_push($args, $key, $key . '%');
         }
         $query = $this->db->prepare("SELECT pl.*, (SELECT COUNT(*) FROM posts p WHERE p.place_id = pl.id AND p.removed_at IS NULL AND p.created_at >= ?) AS uses
-            FROM places pl WHERE pl.university_id = ? AND pl.hidden_at IS NULL $filter ORDER BY $order uses DESC, pl.id LIMIT 20");
+            FROM places pl WHERE pl.university_id = ? AND pl.hidden_at IS NULL AND pl.map_key <> '' $filter ORDER BY $order uses DESC, pl.id LIMIT 20");
         $query->execute($args);
         $rows = $this->freshPlaces([...$recent, ...$query->fetchAll()]);
         // A place whose name is not known right now would be an empty line.

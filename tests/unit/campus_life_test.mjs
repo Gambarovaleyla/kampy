@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { accountStep, byDay, clubDraftProblem, findUniversities, dayTitle, eventCategories, eventLook, matchesFilter, monthDays, managesPage, startTime, priceInKurus, participationAction } from '../../src/mobile/campusLife.ts';
+import { accountStep, byDay, clubDraftProblem, findUniversities, dayTitle, eventCategories, eventLook, matchesFilter, monthDays, managesPage, offerFacts, ownEvents, startTime, priceInKurus, participationAction } from '../../src/mobile/campusLife.ts';
 
 assert.equal(startTime('29.02.2028 19:30'), new Date(2028, 1, 29, 19, 30).toISOString().replace('.000Z','Z'));
 for (const text of ['29.02.2027 19:30','12.12.2027 25:10','14.03.2027','']) assert.equal(startTime(text),undefined);
 assert.equal(priceInKurus('49,99'),4999);
 assert.equal(priceInKurus('12.3'),1230);
+assert.deepEqual(offerFacts({ price_kurus: 45000, item_condition: 'Yeni', course_code: null }), [['Fiyat', '450 ₺'], ['Durum', 'Yeni']]);
+assert.deepEqual(offerFacts({ price_kurus: 4990 }), [['Fiyat', '49,90 ₺']]);
+assert.deepEqual(offerFacts({ price_kurus: null, course_code: 'MAT101' }), [['Ders', 'MAT101']]);
 for (const value of ['0','-1','22,333','1e5','99999999']) assert.equal(priceInKurus(value),undefined);
 const full = { capacity: 1, participant_count: 1 };
 assert.deepEqual(participationAction(full),{join:true,label:'Bekleme listesine gir'});
@@ -34,17 +37,18 @@ assert.equal(dayTitle(new Date(2026, 11, 30, 23, 59), now), 'Bugün');
 assert.equal(dayTitle(new Date(2026, 11, 31), now), 'Yarın');
 assert.match(dayTitle(new Date(2027, 0, 2), now), /2 Ocak 2027/);
 assert.deepEqual(byDay([on(30), on(31, 10), on(31, 20)], now).map(day => [day.title, day.data.length]), [['Bugün', 1], ['Yarın', 2]]);
-const days = (time, more = {}) => [30, 31, 33, 34, 35].filter(day => matchesFilter(on(day), { time, mine: false, ...more }, now));
+const held = [{ id: 1, participation: 'joined', can_edit: true }, { id: 2, participation: 'waitlisted' }, { id: 3, participation: 'left' }, { id: 4, participation: null, can_edit: true }];
+assert.deepEqual(ownEvents(held).map(part => [part.title, part.data.map(event => event.id)]), [['Katıldıkların', [1, 2]], ['Düzenlediklerin', [1, 4]]]);
+assert.deepEqual(ownEvents(held.slice(2, 3)), []);
+const days = (time, more = {}) => [30, 31, 33, 34, 35].filter(day => matchesFilter(on(day), { time, ...more }, now));
 assert.deepEqual(days('all'), [30, 31, 33, 34, 35]);
 assert.deepEqual(days('today'), [30]);
 assert.deepEqual(days('week'), [30, 31, 33, 34]);
 assert.deepEqual(days('weekend'), [33, 34]);
 assert.deepEqual(days('all', { category: 'Gezi' }), []);
-assert.equal(matchesFilter(on(30), { time: 'all', mine: true }, now), false);
-assert.equal(matchesFilter(on(30, 19, { participation: 'waitlisted' }), { time: 'all', mine: true }, now), true);
 // On a Sunday the weekend is the day itself, not the next one.
-assert.equal(matchesFilter(on(34), { time: 'weekend', mine: false }, new Date(2027, 0, 3, 9)), true);
-assert.equal(matchesFilter(on(40), { time: 'weekend', mine: false }, new Date(2027, 0, 3, 9)), false);
+assert.equal(matchesFilter(on(34), { time: 'weekend' }, new Date(2027, 0, 3, 9)), true);
+assert.equal(matchesFilter(on(40), { time: 'weekend' }, new Date(2027, 0, 3, 9)), false);
 assert.deepEqual(monthDays(2027, 1), Array.from({ length: 28 }, (_, i) => i + 1));
 assert.deepEqual([monthDays(2028, 1).filter(Boolean).length, monthDays(2026, 11).indexOf(1), monthDays(2026, 11).length], [29, 1, 35]);
 for (const [key, label] of Object.entries(eventCategories)) assert.equal(eventLook(key), eventLook(label));

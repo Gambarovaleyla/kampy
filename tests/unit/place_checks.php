@@ -7,8 +7,9 @@ foreach ([90 => 1, 91 => 1, 92 => 1, 93 => 1, 96 => 2] as $id => $university) {
         INSERT INTO student_memberships VALUES ($id,$university,'verified','2999-01-01');
         INSERT INTO profiles(user_id,display_name,username) VALUES ($id,'Öğrenci $id','ogrenci$id')");
 }
-$db->exec("INSERT INTO places(id,university_id,name,name_key,kind,listed_at) VALUES (1,1,'Kütüphane','kutuphane','library','2026-01-01'),
-    (2,1,'Yemekhane','yemekhane','dining','2026-01-01'), (3,2,'Kütüphane','kutuphane','library','2026-01-01')");
+$db->exec("INSERT INTO places(id,university_id,name,name_key,kind,listed_at,map_key) VALUES (1,1,'Kütüphane','kutuphane','library','2026-01-01','N1'),
+    (2,1,'Yemekhane','yemekhane','dining','2026-01-01','N2'), (3,2,'Kütüphane','kutuphane','library','2026-01-01','N3'),
+    (4,1,'Ana kapı','ana kapi','gate','2026-01-01','')");
 $who = fn(int $id) => ['id' => (string) $id, 'university_id' => $id === 96 ? 2 : 1];
 $new = fn(int $user, array $input) => $service->createPost($who($user), $input + ['body' => 'Metin'])['id'];
 $see = fn(int $user, string $id) => $service->post($who($user), ['post_id' => $id])['post'];
@@ -36,19 +37,31 @@ foreach (['kutuphane', 'KÜTÜPHANE', 'kütüp'] as $q) expectSocial($names(91, 
 expectSocial($names(91, '%') === [] && $names(91, 'yok') === [], 'nothing found');
 denied(fn() => $service->places($who(91), ['q' => ['a']]), 422);
 
-// A suggestion: at once in one's own post, on everyone's list after three different students.
+// Only what was chosen on the map is offered, also when a place without the map was used before.
+expectSocial($names(90, 'ana kapı') === [], 'the starter list is gone');
+$atGate = $new(90, ['place_id' => '4']);
+expectSocial($see(91, $atGate)['place_id'] === '4' && $names(90, '', 'recent') === ['Kütüphane'], 'an older post keeps its place');
+$service->deletePost($who(90), ['post_id' => $atGate]);
+
+// A name that older versions of the app add is a place, but never on a list.
 $gate = $add(90, '  Güney   Kapı ', ['kind' => 'gate']);
 expectSocial($gate['name'] === 'Güney Kapı' && !$gate['listed'], 'suggestion');
 expectSocial($add(91, 'güney kapi')['id'] === $gate['id'], 'the same name is the same place');
-expectSocial($names(90, 'güney') === ['Güney Kapı'] && $names(91, 'güney') === [] && $names(91, 'Guney kapi') === ['Güney Kapı'], 'who finds a suggestion');
-foreach ([90, 90, 90, 91] as $user) $last = $new($user, ['place_id' => $gate['id']]);
-expectSocial(!in_array('Güney Kapı', $names(93), true), 'two students are not enough');
+foreach ([90, 92, 93] as $user) $new($user, ['place_id' => $gate['id']]);
+expectSocial(!in_array('Güney Kapı', [...$names(90), ...$names(90, 'güney kapı'), ...$names(90, '', 'recent')], true), 'not offered');
+
+// A place of the map is popular after three different students.
+$garden = $service->addMapPlace($who(90), ['name' => 'Gül Bahçesi', 'kind' => 'outdoor', 'address' => null, 'latitude' => 38.4, 'longitude' => 27.2, 'map_key' => 'N7'])['place'];
+expectSocial($names(90, 'gül') === ['Gül Bahçesi'] && $names(91, 'gül') === [] && $names(91, 'Gul bahcesi') === ['Gül Bahçesi'], 'who finds a new place');
+foreach ([90, 90, 90, 91] as $user) $last = $new($user, ['place_id' => $garden['id']]);
+expectSocial($names(90, '', 'recent') === ['Gül Bahçesi', 'Kütüphane'], 'the last one first');
+expectSocial(!in_array('Gül Bahçesi', $names(93), true), 'two students are not enough');
 $service->deletePost($who(91), ['post_id' => $last]);
-$new(92, ['place_id' => $gate['id']]);
-expectSocial(!in_array('Güney Kapı', $names(93), true), 'a deleted post does not count');
-$new(93, ['place_id' => $gate['id']]);
-expectSocial($names(93)[0] === 'Güney Kapı', 'three students, and now the most used');
-expectSocial($add(90, 'Kütüphane', ['campus' => 'Göztepe'])['id'] !== '1' && $names(90, 'göztepe') === ['Kütüphane'], 'two campuses');
+$new(92, ['place_id' => $garden['id']]);
+expectSocial(!in_array('Gül Bahçesi', $names(93), true), 'a deleted post does not count');
+$new(93, ['place_id' => $garden['id']]);
+expectSocial($names(93)[0] === 'Gül Bahçesi', 'three students, and now the most used');
+expectSocial($add(90, 'Kütüphane', ['campus' => 'Göztepe'])['id'] !== '1', 'two campuses');
 $far = $add(90, 'Kütüphane', ['campus' => 'Göztepe']);
 expectSocial($see(91, $new(90, ['place_id' => $far['id']]))['location'] === 'Kütüphane · Göztepe', 'campus in the label');
 foreach (['A', '12', '!!!', 'https://x.y', str_repeat('a', 51), 'Oda 12', 'B Blok oda no: 5', 'Daire 3', 'Kapı no 7', '05321234567 Ali', null] as $bad) {
@@ -82,7 +95,8 @@ expectSocial($service->place($who(93), ['id' => '1'])['place']['latitude'] === 4
 $admin->hide((int) $gate['id']);
 $post = $db->query("SELECT id FROM posts WHERE author_id = 93 AND place_id = {$gate['id']}")->fetchColumn();
 expectSocial($see(90, (string) $post)['location'] === 'Güney Kapı' && $see(90, (string) $post)['place_id'] === null, 'plain text');
-expectSocial($names(90, 'güney kapı') === [] && !in_array('Güney Kapı', $names(90, '', 'recent'), true), 'hidden from the lists');
+$admin->hide((int) $garden['id']);
+expectSocial($names(90, 'gül bahçesi') === [] && !in_array('Gül Bahçesi', [...$names(90), ...$names(90, '', 'recent')], true), 'hidden from the lists');
 denied(fn() => $add(91, 'Güney Kapı'), 422);
 denied(fn() => $new(91, ['place_id' => $gate['id']]));
 denied(fn() => $at(91, $gate['id']));

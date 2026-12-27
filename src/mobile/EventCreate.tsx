@@ -1,20 +1,20 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Alert, Keyboard, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { Activity, api, CampusPlace, Club } from './api';
+import { Activity, api, Club } from './api';
 import { MenuModal, MenuPanel } from './BottomSheet';
 import { dayTitle, eventCategories, eventLook, monthDays } from './campusLife';
-import { kindOf } from './campusPlaces';
 import { ClubAudience } from './ClubAudience';
 import { ChoiceRow } from './CategoryControls';
 import { Button, ErrorMessage, IconName } from './components';
 import { clock, Poster } from './EventPoster';
+import { ChosenPlace, PlacePicker } from './PlacePicker';
 import { Sheet } from './ProfileLists';
 import { colors, type } from './theme';
 
 type Run = (action: () => Promise<unknown>) => void;
 
-/** Events have their own page; the button in the middle of the tab bar stays for posts. With `event` it changes that one. */
+/** Opens from the plus button in the tab bar. With `event` it changes that one. */
 export function EventCreate({ event, clubs, busy, error, run, close }: { event?: Activity; clubs: Club[]; busy: boolean; error: string | null; run: Run; close: () => void }) {
   const started = useRef(false);
   function leave() {
@@ -38,13 +38,15 @@ export function EventForm({ event, clubs, only = false, busy, error = null, run,
   const [title, setTitle] = useState(event?.title ?? '');
   const [category, setCategory] = useState(() => Object.entries(eventCategories).find(([, label]) => label === event?.category)?.[0] ?? 'social');
   const [start, setStart] = useState(() => event && new Date(event.starts_at));
-  const [location, setLocation] = useState(event?.location ?? '');
+  const [where, setWhere] = useState<ChosenPlace>({ location: event?.location ?? '', place_id: event?.place_id ?? undefined });
+  // Older servers know no places; there it stays a line to write in.
+  const places = api.hasPlaces();
   const [limited, setLimited] = useState(!!event?.capacity);
   const [capacity, setCapacity] = useState(event?.capacity ? String(event.capacity) : '');
   const [description, setDescription] = useState(event?.description ?? '');
   const [club, setClub] = useState(only ? clubs[0]?.id : undefined);
   const [membersOnly, setMembersOnly] = useState(false);
-  const [asking, setAsking] = useState<'category' | 'time' | 'club'>();
+  const [asking, setAsking] = useState<'category' | 'time' | 'club' | 'place'>();
   const name = eventCategories[category as keyof typeof eventCategories];
   const speaker = clubs.find(item => item.id === club);
   const host = speaker?.name;
@@ -59,9 +61,9 @@ export function EventForm({ event, clubs, only = false, busy, error = null, run,
     if (!title.trim()) throw new Error('Etkinliğine bir ad ver.');
     if (!start) throw new Error('Tarih ve saat seç.');
     if (start <= new Date()) throw new Error('Gelecekte bir tarih ve saat seç.');
-    if (!location.trim()) throw new Error('Nerede buluşacağınızı yaz.');
+    if (!where.location.trim()) throw new Error('Nerede buluşacağınızı seç.');
     if (limited && !(Number(capacity) >= 1 && Number(capacity) <= 65535)) throw new Error('Kontenjanı yaz veya sınırı kapat.');
-    const draft = { title: title.trim(), category, description: description.trim(), location: location.trim(),
+    const draft = { title: title.trim(), category, description: description.trim(), location: where.location.trim(), place_id: where.place_id,
       starts_at: start.toISOString().replace(/\.\d{3}Z$/, 'Z'), capacity: limited ? Number(capacity) : null };
     if (event) await api.editActivity(event.id, draft);
     else await api.createActivity({ ...draft, club_id: club, members_only: limitable && membersOnly ? true : undefined });
@@ -78,6 +80,8 @@ export function EventForm({ event, clubs, only = false, busy, error = null, run,
     </MenuPanel></MenuModal>}
     {asking === 'time' && <TimeSheet value={start} close={() => setAsking(undefined)} onChange={value => { onStart?.(); setStart(value); setAsking(undefined); }} />}
 
+    {asking === 'place' && <PlacePicker event value={where.place_id} close={() => setAsking(undefined)} onChange={place => { onStart?.(); setWhere(place); }} />}
+
     <Poster category={category} style={s.poster}>
       <Pressable accessibilityRole="button" accessibilityLabel={'Kategori: ' + name} accessibilityHint="Kategoriyi ve afişin rengini değiştirir" disabled={busy}
         hitSlop={8} onPress={() => ask('category')} style={({ pressed }) => [s.category, pressed && s.pressed]}>
@@ -90,7 +94,12 @@ export function EventForm({ event, clubs, only = false, busy, error = null, run,
     <View style={s.group}>
       <Row icon="calendar-outline" label="Zaman" value={start ? dayTitle(start) + ', ' + clock(start) : 'Seç'} empty={!start} disabled={busy} onPress={() => ask('time')} />
       <View style={s.divider} />
-      <Where value={location} disabled={busy} onChange={value => { onStart?.(); setLocation(value); }} />
+      {places ? <Row icon="location-outline" label="Nerede" value={where.location || 'Haritadan seç'} empty={!where.location} disabled={busy} onPress={() => ask('place')} />
+        : <View style={s.row}>
+          <Ionicons name="location-outline" size={22} color={colors.slate} />
+          <TextInput accessibilityLabel="Yer" placeholder="Nerede? Yer adı veya bağlantı" placeholderTextColor={colors.subtle} value={where.location} maxLength={255} editable={!busy}
+            style={[s.label, s.where]} onChangeText={location => { onStart?.(); setWhere({ location }); }} />
+        </View>}
       <View style={s.divider} />
       <View style={s.row}>
         <Ionicons name="people-outline" size={22} color={colors.slate} />
@@ -123,36 +132,9 @@ function Row({ icon, label, value, empty = false, disabled, onPress }: { icon: I
   return <Pressable accessibilityRole="button" accessibilityLabel={label + ' ' + value} disabled={disabled} onPress={onPress} style={({ pressed }) => [s.row, pressed && s.pressed]}>
     <Ionicons name={icon} size={22} color={colors.slate} />
     <Text style={s.label}>{label}</Text>
-    <Text style={[s.value, empty && { color: colors.primary }]} numberOfLines={1} adjustsFontSizeToFit>{value}</Text>
+    <Text style={[s.value, empty && { color: colors.primary }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>{value}</Text>
     <Ionicons name="chevron-forward" size={17} color={colors.subtle} />
   </Pressable>;
-}
-
-/** An event keeps its place as plain text. Names that come from Apple may not be kept, so only our own places are offered. */
-function Where({ value, disabled, onChange }: { value: string; disabled: boolean; onChange: (value: string) => void }) {
-  const [found, setFound] = useState<CampusPlace[]>([]);
-  const [writing, setWriting] = useState(false);
-  const term = value.trim();
-  useEffect(() => {
-    setFound([]);
-    if (!writing || term.length < 2 || term.length > 64 || /^https?:/i.test(term) || !api.hasPlaces()) return;
-    let active = true;
-    const timer = setTimeout(() => void api.places(term, false).then(({ places }) => {
-      if (active) setFound(places.filter(place => !place.map_id && place.name !== term).slice(0, 4));
-    }).catch(() => { /* Suggestions are only a help; the text itself is enough. */ }), 300);
-    return () => { active = false; clearTimeout(timer); };
-  }, [term, writing]);
-  return <View>
-    <View style={s.row}>
-      <Ionicons name="location-outline" size={22} color={colors.slate} />
-      <TextInput accessibilityLabel="Yer" placeholder="Nerede? Yer adı veya bağlantı" placeholderTextColor={colors.subtle} value={value} maxLength={255} editable={!disabled}
-        style={[s.label, s.where]} onChangeText={text => { setWriting(true); onChange(text); }} />
-    </View>
-    {found.map(place => <Pressable key={place.id} accessibilityRole="button" onPress={() => { setWriting(false); onChange(place.name); Keyboard.dismiss(); }}
-      style={({ pressed }) => [s.found, pressed && s.pressed]}>
-      <Ionicons name={kindOf(place.kind)[1]} size={17} color={colors.muted} /><Text style={type.body} numberOfLines={1}>{place.name}</Text>
-    </Pressable>)}
-  </View>;
 }
 
 const weekdays = ['Pt', 'Sa', 'Ça', 'Pe', 'Cu', 'Ct', 'Pz'];
@@ -235,7 +217,6 @@ const s = StyleSheet.create({
   label: { ...type.body, fontWeight: '500', color: colors.ink },
   value: { ...type.body, flex: 1, textAlign: 'right', color: colors.muted },
   where: { flex: 1, minHeight: 56, padding: 0 },
-  found: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44, paddingLeft: 50, paddingRight: 16 },
   number: { ...type.body, minWidth: 84, textAlign: 'right', padding: 0, minHeight: 44 },
   description: { ...type.body, minHeight: 116, textAlignVertical: 'top', borderRadius: 20, padding: 16, backgroundColor: colors.background },
   note: { textAlign: 'center' },

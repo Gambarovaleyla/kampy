@@ -57,6 +57,8 @@ assert.deepEqual(pushTarget({ type: 'activity', activity_id: '4' }), { to: 'acti
 assert.deepEqual(pushTarget({ type: 'event_joined', activity_id: '4', notification_id: '1' }), { to: 'activities' });
 assert.deepEqual(rowTarget(row(1, now, { type: 'event_joined', club_id: '6' })), { to: 'activities' });
 assert.deepEqual(rowTarget(row(1, now, { type: 'event_cancelled' })), { to: 'activities' });
+assert.deepEqual(rowTarget(row(1, now, { type: 'event_comment', activity_id: '4', comment_id: '9' })), { to: 'activities', talk: { id: '4', comment: '9' } });
+assert.deepEqual(pushTarget({ type: 'event_reply', activity_id: '4', comment_id: '9', notification_id: '1' }), { to: 'activities', talk: { id: '4', comment: '9' } });
 assert.deepEqual(pushTarget({ type: 'event_changed', activity_id: '4', notification_id: '1' }), { to: 'activities' });
 for (const data of [undefined, null, 'message', {}, { type: 'mention', user_id: '1' }, { type: 'message' }, { type: 'message', user_id: 1 },
   { type: 'message', user_id: '0' }, { type: 'message', user_id: '1 or 1' }, { type: 'mention', post_id: '../1' }]) {

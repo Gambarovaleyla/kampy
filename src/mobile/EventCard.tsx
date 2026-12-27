@@ -1,25 +1,34 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Activity, api, errorMessage } from './api';
+import React, { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Activity, api, errorMessage, Person, PlacePage, User } from './api';
 import { dayTitle, eventLook, participationAction } from './campusLife';
+import { kindOf } from './campusPlaces';
 import { Button, IconName } from './components';
 import { EventCreate } from './EventCreate';
 import { clock, Poster } from './EventPoster';
-import { Sheet } from './ProfileLists';
+import { Photo } from './Photos';
+import { MapPreview, needsPicture } from './MapPreview';
+import { openMap } from './openMap';
+import { People, Replies, Sheet } from './ProfileLists';
+import { SendSheet } from './SendSheet';
 import { colors, type } from './theme';
+import { publish } from './timeline';
 
 type Props = {
-  event: Activity; busy: boolean; toggle: (join: boolean) => void; /** Loads the events again after the organizer changed this one. */ changed: () => void; openClub?: (club: { id: string; name: string }) => void;
+  user: User; event: Activity; busy: boolean; toggle: (join: boolean) => void; /** Loads the events again after the organizer changed this one. */ changed: () => void; openClub?: (club: { id: string; name: string }) => void;
+  /** Opens the profile of someone who comes. */
+  onProfile: (id: string) => void;
   /** The large card, for the next event of the campus. */
   featured?: boolean;
 };
 
-export function EventCard({ event, busy, toggle, changed, openClub, featured = false }: Props) {
+export function EventCard({ user, event, busy, toggle, changed, openClub, onProfile, featured = false }: Props) {
   const [open, setOpen] = useState(false);
   const look = eventLook(event.category);
   const time = new Date(event.starts_at);
-  const detail = open && <EventDetail event={event} busy={busy} toggle={toggle} changed={changed} close={() => setOpen(false)} />;
+  const detail = open && <EventDetail user={user} event={event} busy={busy} toggle={toggle} changed={changed} close={() => setOpen(false)}
+    onProfile={id => { setOpen(false); onProfile(id); }} />;
   const label = `${event.title}, ${dayTitle(time)} ${clock(time)}, ayrıntıları aç`;
   const club = event.club_id;
   const organizer = club && openClub ? <Text style={s.link} accessibilityRole="link" onPress={() => openClub({ id: club, name: event.organizer })}>{event.organizer}</Text> : event.organizer;
@@ -79,6 +88,7 @@ function Join({ event, busy, toggle }: Pick<Props, 'event' | 'busy' | 'toggle'>)
       <Text style={[type.small, s.strong, { color: joined ? colors.success : colors.warning }]}>{joined ? 'Gidiyorsun' : 'Sırada'}</Text>
     </View>;
   }
+  if (event.join_mode === 'closed' && event.can_edit) return <Text style={type.small}>Düzenliyorsun</Text>;
   if (event.join_mode !== 'open') return null;
   const full = event.capacity !== null && event.participant_count >= event.capacity;
   return <Pressable accessibilityRole="button" accessibilityLabel={participationAction(event).label + ': ' + event.title} disabled={busy} hitSlop={6}
@@ -87,8 +97,19 @@ function Join({ event, busy, toggle }: Pick<Props, 'event' | 'busy' | 'toggle'>)
   </Pressable>;
 }
 
-function EventDetail({ event, busy, toggle, changed, close }: Props & { close: () => void }) {
+/** `focus` opens the comments right away, with the one a notification is about on top. */
+export function EventDetail({ user, event, busy, toggle, changed, onProfile, focus, close }: Props & { focus?: string; close: () => void }) {
   const [editing, setEditing] = useState(false);
+  const [coming, setComing] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [talking, setTalking] = useState(!!focus && event.comment_count !== undefined);
+  // The list with the number of comments is loaded again once, when the comments close.
+  const written = useRef(false);
+  function endTalk() {
+    setTalking(false);
+    if (written.current) changed();
+    written.current = false;
+  }
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function save(action: () => Promise<unknown>) {
@@ -120,9 +141,20 @@ function EventDetail({ event, busy, toggle, changed, close }: Props & { close: (
   }
   const time = new Date(event.starts_at);
   const action = participationAction(event);
+  const known = event.following_count;
   const part = event.capacity ? Math.min(1, event.participant_count / event.capacity) : 0;
   return <Sheet title="Etkinlik" close={close}>
     {editing && <EventCreate event={event} clubs={[]} busy={working} error={error} run={action => void save(action)} close={() => setEditing(false)} />}
+    {coming && <Sheet title="Kimler gidiyor" close={() => setComing(false)}>
+      <People event={event.id} empty="Henüz katılan yok." onProfile={onProfile} />
+    </Sheet>}
+    {sending && <Modal visible animationType="slide" onRequestClose={() => setSending(false)}>
+      <SendSheet shared={{ activity_id: event.id }} me={user} close={() => setSending(false)} />
+    </Modal>}
+    {talking && <Sheet title="Yorumlar" close={endTalk}>
+      <Replies me={user} event={event} target={{ activity_id: event.id }} focus={focus} onProfile={id => { if (written.current) changed(); onProfile(id); }}
+        onCountChange={() => { written.current = true; }} />
+    </Sheet>}
     <ScrollView contentContainerStyle={s.page}>
       <Poster category={event.category} style={s.cover}>
         <View style={s.tags}><View style={s.tag}><Text style={s.tagText}>{event.category}</Text></View><Members event={event} /></View>
@@ -132,8 +164,12 @@ function EventDetail({ event, busy, toggle, changed, close }: Props & { close: (
         <Fact icon="calendar-outline" title={dayTitle(time)} note={'Saat ' + clock(time)} />
         <Fact icon="location-outline" title={event.location ?? 'Yer belirtilmedi'} />
         <Fact icon="person-circle-outline" title={event.organizer} note="Düzenleyen" />
-        <Fact icon="people-outline" title={event.participant_count + ' kişi katılıyor'} note={event.capacity ? 'Kontenjan ' + event.capacity : 'Kontenjan sınırı yok'} />
+        <Fact icon="people-outline" title={event.participant_count + ' kişi katılıyor'} note={[!!known && 'Takip ettiğin ' + known + ' kişi gidiyor', event.capacity ? 'Kontenjan ' + event.capacity : 'Kontenjan sınırı yok'].filter(Boolean).join(' · ')} />
+        {event.comment_count !== undefined && <Fact icon="chatbubble-outline" title={event.comment_count ? event.comment_count + ' yorum' : 'Yorumlar'} note="Soru sor veya yorum yaz" onPress={() => setTalking(true)} />}
+        {event.can_send && <Fact icon="paper-plane-outline" title="Mesajla gönder" note="Kampüsünden birine gönder" onPress={() => setSending(true)} />}
       </View>
+      {known !== undefined && <Coming event={event} onProfile={onProfile} all={() => setComing(true)} />}
+      {!!event.place_id && <EventMap key={event.place_id} id={event.place_id} />}
       {!!event.capacity && <View style={s.track}><View style={[s.fill, { width: `${part * 100}%`, backgroundColor: eventLook(event.category).from }]} /></View>}
       {!!event.description && <Text style={type.body}>{event.description}</Text>}
       {event.can_edit && <View style={s.manage}>
@@ -145,19 +181,115 @@ function EventDetail({ event, busy, toggle, changed, close }: Props & { close: (
     </ScrollView>
     {event.join_mode === 'open' && <View style={s.dock}>
       {event.participation === 'joined' && <Text style={[type.small, s.reminder]}>Bir gün ve bir saat önce hatırlatırız.</Text>}
+      {action.join && known !== undefined && <Text style={[type.small, s.reminder]}>Katılırsan adın katılanlar listesinde görünür.</Text>}
       <Button variant={action.join ? 'primary' : 'secondary'} label={action.label} loading={busy} onPress={() => toggle(action.join)} />
     </View>}
   </Sheet>;
 }
 
-function Fact({ icon, title, note }: { icon: IconName; title: string; note?: string }) {
-  return <View style={s.fact}>
+/** Opens an event that is not in a list here, such as one in a message. Nothing is shown until it is loaded. */
+export function EventById({ id, user, close, onProfile, onError }: { id: string; user: User; close: () => void; onProfile: (id: string) => void; onError: (err: unknown) => void }) {
+  const [event, setEvent] = useState<Activity>();
+  const [busy, setBusy] = useState(false);
+  const active = useRef(true);
+  async function load() {
+    try {
+      const found = await api.activity(id);
+      if (!active.current) return;
+      setEvent(found);
+      if (!found) {
+        close();
+        Alert.alert('Bu etkinlik artık görüntülenemiyor');
+      }
+    } catch (e) {
+      if (!active.current) return;
+      // What is on screen stays there when only the renewal failed.
+      if (!event) {
+        close();
+        Alert.alert('Etkinlik açılamadı', errorMessage(e, 'Tekrar dene.'));
+      }
+      onError(e);
+    }
+  }
+  useEffect(() => {
+    active.current = true;
+    void load();
+    return () => { active.current = false; };
+  }, [id]);
+  const changed = () => { publish({ type: 'new' }); void load(); };
+  async function toggle(join: boolean) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api.participate(id, join);
+      changed();
+    } catch (e) {
+      Alert.alert('İşlem tamamlanamadı', errorMessage(e, 'Tekrar dene.'));
+      onError(e);
+    } finally { setBusy(false); }
+  }
+  return event ? <EventDetail user={user} event={event} busy={busy} toggle={join => void toggle(join)} changed={changed} close={close} onProfile={onProfile} /> : null;
+}
+
+const FIRST_PEOPLE = 5;
+
+/** The first people who come, those the reader follows on top. The rest are one tap away. */
+function Coming({ event, onProfile, all }: { event: Activity; onProfile: (id: string) => void; all: () => void }) {
+  const [people, setPeople] = useState<Person[]>();
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const count = event.participant_count;
+  useEffect(() => {
+    let active = true;
+    setFailed(false);
+    if (!count) setPeople([]);
+    else api.participants(event.id).then(page => { if (active) setPeople(page.people); }, () => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [event.id, count, event.participation, retry]);
+  return <View style={s.coming}>
+    <View style={s.comingHead}>
+      <Text style={[type.heading, s.flex]} accessibilityRole="header">Katılanlar{count ? ` (${count})` : ''}</Text>
+      {count > FIRST_PEOPLE && <Pressable accessibilityRole="button" accessibilityLabel="Bütün katılanları gör" hitSlop={10} onPress={all}><Text style={[type.label, s.link]}>Tümünü gör</Text></Pressable>}
+    </View>
+    {!count ? <Text style={type.bodyMuted}>Henüz katılan yok.</Text>
+      : people ? people.slice(0, FIRST_PEOPLE).map(person => <Pressable key={person.id} accessibilityRole="button" accessibilityLabel={person.display_name + ' profili'}
+        onPress={() => onProfile(person.id)} style={({ pressed }) => [s.comer, pressed && s.pressed]}>
+        <Photo name={person.display_name} imageKey={person.avatar_key} size={40} />
+        <View style={s.flex}>
+          <Text style={type.label} numberOfLines={1}>{person.display_name}</Text>
+          {!!person.username && <Text style={type.small} numberOfLines={1}>@{person.username}</Text>}
+        </View>
+      </Pressable>)
+      : failed ? <Pressable accessibilityRole="button" onPress={() => setRetry(value => value + 1)}><Text style={type.bodyMuted}>Liste yüklenemedi. <Text style={s.link}>Tekrar dene</Text></Text></Pressable>
+      : <ActivityIndicator color={colors.primary} />}
+  </View>;
+}
+
+/** Where the event is, on the map. Nothing is shown while the place is unknown; its name stands above. */
+function EventMap({ id }: { id: string }) {
+  const [place, setPlace] = useState<PlacePage>();
+  useEffect(() => {
+    let active = true;
+    api.place(id, needsPicture()).then(next => { if (active) setPlace(next); }, () => { /* The name is enough to find it. */ });
+    return () => { active = false; };
+  }, [id]);
+  if (!place || place.latitude === null || place.longitude === null) return null;
+  return <Pressable accessibilityRole="button" accessibilityLabel={place.name + ', haritada aç'} onPress={() => void openMap(place, '')} style={({ pressed }) => pressed && s.pressed}>
+    <MapPreview latitude={place.latitude} longitude={place.longitude} map_id={place.map_id} map_image={place.map_image} height={150}>
+      <Ionicons name={kindOf(place.kind)[1]} size={24} color={colors.navy} />
+    </MapPreview>
+  </Pressable>;
+}
+
+function Fact({ icon, title, note, onPress }: { icon: IconName; title: string; note?: string; onPress?: () => void }) {
+  return <Pressable disabled={!onPress} accessible={!!onPress} accessibilityRole={onPress && 'button'} onPress={onPress} style={({ pressed }) => [s.fact, pressed && s.pressed]}>
     <Ionicons name={icon} size={22} color={colors.slate} />
     <View style={s.flex}>
       <Text style={type.label}>{title}</Text>
       {!!note && <Text style={type.small}>{note}</Text>}
     </View>
-  </View>;
+    {onPress && <Ionicons name="chevron-forward" size={18} color={colors.subtle} />}
+  </Pressable>;
 }
 
 const s = StyleSheet.create({
@@ -185,6 +317,9 @@ const s = StyleSheet.create({
   cover: { minHeight: 236, borderRadius: 26, padding: 20, justifyContent: 'space-between', gap: 60 },
   coverTitle: { ...type.hero, fontSize: 32, lineHeight: 37, color: colors.onPrimary },
   fact: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 54, paddingHorizontal: 4 },
+  coming: { gap: 8 },
+  comingHead: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  comer: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48 },
   track: { height: 6, borderRadius: 3, backgroundColor: colors.hairline, overflow: 'hidden' },
   fill: { height: 6, borderRadius: 3 },
   manage: { gap: 4 },

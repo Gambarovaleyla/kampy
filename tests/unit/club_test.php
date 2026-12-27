@@ -16,11 +16,7 @@ use Kampy\PushWorker;
 require __DIR__ . '/campus_fixture.php';
 
 $db->exec("ALTER TABLE universities ADD COLUMN name TEXT;
-    CREATE TABLE activity_categories(id INTEGER PRIMARY KEY, slug TEXT, name TEXT);
-    CREATE TABLE campus_images(storage_key TEXT PRIMARY KEY, owner_id INTEGER, post_id INTEGER, jpeg BLOB);
-    CREATE TABLE listings(id INTEGER PRIMARY KEY, author_id INTEGER, university_id INTEGER, status TEXT, expires_at TEXT);
-    CREATE TABLE listing_media(listing_id INTEGER, storage_key TEXT);
-    INSERT INTO activity_categories VALUES (1,'sports','Spor');");
+    CREATE TABLE campus_images(storage_key TEXT PRIMARY KEY, owner_id INTEGER, post_id INTEGER, jpeg BLOB);");
 $db->exec("ALTER TABLE universities ADD COLUMN short_name TEXT;
     ALTER TABLE users ADD COLUMN email TEXT; ALTER TABLE users ADD COLUMN backup_email TEXT; ALTER TABLE users ADD COLUMN pending_backup_email TEXT;
     ALTER TABLE users ADD COLUMN password_hash TEXT;

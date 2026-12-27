@@ -36,7 +36,8 @@ $db->exec("PRAGMA foreign_keys = ON;
     CREATE TABLE post_likes(post_id INTEGER, user_id INTEGER);
     CREATE TABLE comment_likes(comment_id INTEGER, user_id INTEGER);
     CREATE TABLE follows(follower_id INTEGER, following_id INTEGER);
-    CREATE TABLE activities(id INTEGER PRIMARY KEY, university_id INTEGER, title TEXT, status TEXT, starts_at TEXT, location TEXT, club_id INTEGER, members_only INTEGER DEFAULT 0);
+    CREATE TABLE places(id INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE activities(id INTEGER PRIMARY KEY, place_id INTEGER, university_id INTEGER, title TEXT, status TEXT, starts_at TEXT, location TEXT, club_id INTEGER, members_only INTEGER DEFAULT 0);
     CREATE TABLE activity_participants(activity_id INTEGER, user_id INTEGER, status TEXT);
     CREATE TABLE notifications(id INTEGER PRIMARY KEY, user_id INTEGER, type TEXT, source_post_id INTEGER, source_comment_id INTEGER DEFAULT 0,
         read_at TEXT, active_at TEXT DEFAULT CURRENT_TIMESTAMP, source_club_id INTEGER, source_activity_id INTEGER);
@@ -46,7 +47,7 @@ $db->exec("PRAGMA foreign_keys = ON;
     CREATE TABLE notification_push_jobs(notification_id INTEGER, device_token_id INTEGER REFERENCES device_tokens(id) ON DELETE CASCADE,
         status TEXT DEFAULT 'queued', attempts INTEGER DEFAULT 0, ticket_id TEXT, next_attempt_at TEXT DEFAULT CURRENT_TIMESTAMP, revision INTEGER DEFAULT 0,
         PRIMARY KEY(notification_id, device_token_id));
-    CREATE TABLE conversation_members(conversation_id INTEGER, user_id INTEGER, last_read_id INTEGER DEFAULT 0);
+    CREATE TABLE conversation_members(conversation_id INTEGER, user_id INTEGER, last_read_id INTEGER DEFAULT 0, accepted INTEGER DEFAULT 1, muted_until TEXT);
     CREATE TABLE messages(id INTEGER PRIMARY KEY, conversation_id INTEGER, sender_id INTEGER, removed_at TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE message_push_jobs(conversation_id INTEGER, device_token_id INTEGER REFERENCES device_tokens(id) ON DELETE CASCADE, message_id INTEGER,
         status TEXT DEFAULT 'queued', attempts INTEGER DEFAULT 0, ticket_id TEXT, next_attempt_at TEXT, PRIMARY KEY(conversation_id, device_token_id));

@@ -1,13 +1,13 @@
 import React, { useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
-import { api, errorMessage, Person, Post, User } from './api';
+import { api, errorMessage, Person, Shared, User } from './api';
 import { Button, ErrorMessage } from './components';
 import { Photo } from './Photos';
 import { Pages, SheetPage } from './ProfileLists';
 import { colors, type } from './theme';
 
-/** Sends a post to people of the campus: the latest chats first, then everyone the student follows. */
-export function SendPost({ post, me, close }: { post: Post; me: User; close: () => void }) {
+/** Sends a post or an event to people of the campus: the latest chats first, then everyone the student follows. */
+export function SendSheet({ shared, me, close }: { shared: Shared; me: User; close: () => void }) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState<string>();
   const [sent, setSent] = useState<string[]>([]);
@@ -26,9 +26,9 @@ export function SendPost({ post, me, close }: { post: Post; me: User; close: () 
     setBusy(person.id);
     setError(null);
     try {
-      await api.sendMessage(person.id, note.trim(), { post_id: post.id });
+      await api.sendMessage(person.id, note.trim(), shared);
       setSent(old => [...old, person.id]);
-    } catch (e) { setError(errorMessage(e, 'Gönderi gönderilemedi.')); }
+    } catch (e) { setError(errorMessage(e, 'Gönderilemedi. Tekrar dene.')); }
     finally { working.current = false; setBusy(undefined); }
   }
 

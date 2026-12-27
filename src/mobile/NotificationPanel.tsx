@@ -14,7 +14,7 @@ import { colors, spacing, type } from './theme';
 const icons: Record<string, IconName> = {
   post_like: 'heart', comment_like: 'heart', post_reply: 'chatbubble', watched_reply: 'chatbubble', comment_reply: 'arrow-undo',
   mention: 'at', follow: 'person-add', repost: 'repeat', quote: 'chatbox-ellipses', answer: 'checkmark', campus_post: 'chatbubbles',
-  club_post: 'megaphone', club_role: 'people', club_request: 'person-add', club_member: 'checkmark-circle', event_joined: 'calendar', event_changed: 'time', event_cancelled: 'close-circle',
+  club_post: 'megaphone', club_role: 'people', club_request: 'person-add', club_member: 'checkmark-circle', event_comment: 'chatbubble', event_reply: 'arrow-undo', event_joined: 'calendar', event_changed: 'time', event_cancelled: 'close-circle',
 };
 
 async function fetchPage(before?: string): Promise<InboxPage & { unread: number }> {

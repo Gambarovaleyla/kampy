@@ -38,8 +38,10 @@ final class NotificationService
     public const KINDS = [
         'post_like' => 'likes', 'comment_like' => 'likes', 'post_reply' => 'comments', 'comment_reply' => 'replies',
         'mention' => 'mentions', 'follow' => 'follows', 'repost' => 'shares', 'quote' => 'shares', 'answer' => 'answers',
-        'club_post' => 'clubs',
+        'club_post' => 'clubs', 'event_comment' => 'comments', 'event_reply' => 'replies',
     ];
+    /** What people write under an event. Unlike the other news of an event, these name the person. */
+    private const EVENT_TALK = ['event_comment', 'event_reply'];
 
     private const ACTIONS = [
         'post_like' => 'gönderini beğendi.', 'comment_like' => 'yorumunu beğendi.',
@@ -49,6 +51,7 @@ final class NotificationService
         'answer' => 'yorumunu doğru cevap seçti.', 'club_post' => 'yeni duyuru paylaştı.', 'club_role' => 'seni ekibine ekledi.',
         'event_joined' => 'etkinliğinde yer açıldı ve katıldın.', 'event_cancelled' => 'etkinliği iptal edildi.',
         'club_request' => 'kulübüne üye olmak istiyor.', 'club_member' => 'üyelik isteğini onayladı.',
+        'event_reply' => 'etkinlikteki yorumuna yanıt verdi.',
     ];
 
     /**
@@ -61,13 +64,16 @@ final class NotificationService
         LEFT JOIN posts p ON p.id = n.source_post_id AND p.university_id = me.university_id
         LEFT JOIN campus_clubs cl ON cl.id = n.source_club_id AND cl.university_id = me.university_id
         LEFT JOIN activities ev ON ev.id = n.source_activity_id AND ev.university_id = me.university_id";
+    private const SEES_EVENT = '(ev.members_only = 0 OR EXISTS (SELECT 1 FROM campus_clubs x WHERE x.id = ev.club_id AND ' . self::IN_CLUB . '))';
     /** The reader may see the event `ev` and has a place in it. Left open for the status of that place, `x`. */
-    private const IN_EVENT = "(ev.members_only = 0 OR EXISTS (SELECT 1 FROM campus_clubs x WHERE x.id = ev.club_id AND " . self::IN_CLUB . "))
+    private const IN_EVENT = self::SEES_EVENT . "
                 AND EXISTS (SELECT 1 FROM activity_participants x WHERE x.activity_id = ev.id AND x.user_id = n.user_id";
+    private const EVENT_COMMENT = "ev.status = 'scheduled' AND ev.starts_at > UTC_TIMESTAMP() AND " . self::SEES_EVENT . '
+                AND EXISTS (SELECT 1 FROM comments c WHERE c.id = e.comment_id AND c.removed_at IS NULL)';
     private const SHOWN = " m.status = 'verified' AND m.expires_at > UTC_TIMESTAMP() AND u.account_status = 'active'
         AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.blocker_id = n.user_id AND b.blocked_id IN (e.actor_id, p.author_id))
             OR (b.blocked_id = n.user_id AND b.blocker_id IN (e.actor_id, p.author_id)))
-        AND (n.type IN ('follow', 'club_role', 'club_request', 'club_member', 'event_joined', 'event_changed', 'event_cancelled') OR (p.id IS NOT NULL AND p.removed_at IS NULL AND (" . self::LIVE_POST . " OR p.author_id = n.user_id)
+        AND (n.type IN ('follow', 'club_role', 'club_request', 'club_member', 'event_joined', 'event_changed', 'event_cancelled', 'event_comment', 'event_reply') OR (p.id IS NOT NULL AND p.removed_at IS NULL AND (" . self::LIVE_POST . " OR p.author_id = n.user_id)
             AND " . self::FOR_READER . "))
         AND CASE n.type
             WHEN 'post_like' THEN EXISTS (SELECT 1 FROM post_likes x WHERE x.post_id = n.source_post_id AND x.user_id = e.actor_id)
@@ -87,6 +93,8 @@ final class NotificationService
             WHEN 'event_joined' THEN ev.status = 'scheduled' AND " . self::IN_EVENT . " AND x.status = 'joined')
             WHEN 'event_changed' THEN ev.status = 'scheduled' AND " . self::IN_EVENT . " AND x.status IN ('joined', 'waitlisted'))
             WHEN 'event_cancelled' THEN ev.status = 'cancelled' AND " . self::IN_EVENT . " AND x.status IN ('joined', 'waitlisted'))
+            WHEN 'event_comment' THEN " . self::EVENT_COMMENT . "
+            WHEN 'event_reply' THEN " . self::EVENT_COMMENT . "
             WHEN 'answer' THEN EXISTS (SELECT 1 FROM comments c WHERE c.id = n.source_comment_id AND c.id = p.accepted_comment_id AND c.removed_at IS NULL)
             ELSE e.comment_id = 0 OR EXISTS (SELECT 1 FROM comments c WHERE c.id = e.comment_id AND c.removed_at IS NULL) END";
     /** A condition on the notification `n` of the surrounding query. */
@@ -125,7 +133,7 @@ final class NotificationService
             $older = ' AND (n.active_at < ? OR (n.active_at = ? AND n.id < ?))';
             array_push($args, $time, $time, $part[7]);
         }
-        $query = $this->db->prepare("SELECT CAST(n.id AS CHAR) AS id, n.type, CAST(n.source_post_id AS CHAR) AS post_id,
+        $query = $this->db->prepare("SELECT CAST(n.id AS CHAR) AS id, n.type, CAST(n.source_post_id AS CHAR) AS post_id, CAST(n.source_activity_id AS CHAR) AS activity_id,
                 n.read_at, n.active_at, o.body AS post_body,
                 (SELECT media.storage_key FROM post_media media WHERE media.post_id = n.source_post_id
                     AND media.position = 0 AND media.media_type = 'image') AS image_key
@@ -146,7 +154,7 @@ final class NotificationService
         foreach ($rows as $row) {
             ['names' => $names, 'action' => $action, 'people' => $people, 'total' => $total] = $about[$row['id']];
             $items[] = [
-                'id' => $row['id'], 'type' => $row['type'], 'post_id' => $row['post_id'],
+                'id' => $row['id'], 'type' => $row['type'], 'post_id' => $row['post_id'], 'activity_id' => $row['activity_id'],
                 'comment_id' => $row['comment_id'] === '0' ? null : $row['comment_id'],
                 'club_id' => $about[$row['id']]['club_id'], 'names' => $names, 'action' => $action, 'people' => $people, 'total' => $total,
                 'excerpt' => self::excerpt($comments[$row['comment_id']] ?? $row['post_body']), 'image_key' => $row['image_key'],
@@ -170,12 +178,12 @@ final class NotificationService
         if (!$ids) return [];
         $marks = implode(',', array_fill(0, count($ids), '?'));
         $query = $this->db->prepare("SELECT * FROM (SELECT CAST(n.id AS CHAR) AS notification_id, n.type, CAST(e.actor_id AS CHAR) AS id,
-                CAST(cl.id AS CHAR) AS club_id, cl.name AS club_name, cl.logo_key AS club_logo, ev.title AS event_title, ev.starts_at AS event_start, ev.location AS event_place,
+                CAST(cl.id AS CHAR) AS club_id, cl.name AS club_name, cl.logo_key AS club_logo, ev.title AS event_title, ev.starts_at AS event_start, COALESCE(ev.location, (SELECT NULLIF(pl.name, '') FROM places pl WHERE pl.id = ev.place_id), 'Haritadaki yer') AS event_place,
                 a.display_name, a.username, a.avatar_key, CAST(CASE WHEN n.source_comment_id > 0 THEN n.source_comment_id ELSE MAX(e.comment_id) END AS CHAR) AS comment_id,
                 ROW_NUMBER() OVER (PARTITION BY n.id ORDER BY MAX(e.id) DESC) AS place, COUNT(*) OVER (PARTITION BY n.id) AS total
             FROM notifications n JOIN notification_entries e ON e.notification_id = n.id" . self::PEOPLE . "
             WHERE n.id IN ($marks) AND" . self::SHOWN . '
-            GROUP BY n.id, n.type, n.source_comment_id, e.actor_id, a.display_name, a.username, a.avatar_key, cl.id, cl.name, cl.logo_key, ev.title, ev.starts_at, ev.location) people WHERE place <= 3 ORDER BY notification_id, place');
+            GROUP BY n.id, n.type, n.source_comment_id, e.actor_id, a.display_name, a.username, a.avatar_key, cl.id, cl.name, cl.logo_key, ev.title, ev.starts_at, ev.location, ev.place_id) people WHERE place <= 3 ORDER BY notification_id, place');
         $query->execute($ids);
         $found = [];
         foreach ($query->fetchAll() as $row) {
@@ -186,10 +194,12 @@ final class NotificationService
             unset($item);
         }
         return array_map(static function (array $item): array {
+            $talk = in_array($item['type'], self::EVENT_TALK, true);
             // Nobody did anything here, so the sentence is about the event. The picture is that of its organizer.
-            $item['names'] = $item['event'] ?? self::names(array_column($item['people'], 'display_name'), $item['total']);
+            $item['names'] = ($talk ? null : $item['event']) ?? self::names(array_column($item['people'], 'display_name'), $item['total']);
             $item['action'] = match (true) {
                 $item['type'] === 'mention' && $item['comment_id'] !== '0' => 'bir yorumda senden bahsetti.',
+                $item['type'] === 'event_comment' => '“' . self::excerpt($item['event']) . '” etkinliğine yorum yaptı.',
                 $item['type'] === 'event_changed' => 'etkinliğinin güncel zamanı ve yeri: '
                     . gmdate('d.m.Y H:i', strtotime($item['start'] . ' UTC') + self::TURKEY) . ', ' . self::excerpt($item['where']),
                 default => self::ACTIONS[$item['type']],
@@ -385,16 +395,26 @@ final class NotificationService
     }
 
     /**
+     * The one who was answered, then the others who answer for the event.
+     * @param list<string> $team
+     */
+    public function eventCommented(array $actor, array $team, string $activity, string $commentId, ?string $answered): void
+    {
+        $told = $answered === null ? [] : $this->tell($actor, 'event_reply', [$answered], null, '0', $commentId, activity: $activity);
+        $this->tell($actor, 'event_comment', array_diff($team, $told), null, '0', $commentId, activity: $activity);
+    }
+
+    /**
      * Saves the event for every recipient who wants to know about it. Called after the action itself is stored:
      * a failure here must not make the app repeat a like or a comment.
      * @return list<string> Who was told.
      */
-    private function tell(array $actor, string $type, array $recipients, ?string $postId, string $commentId = '0', string $entryComment = '0', ?string $club = null): array
+    private function tell(array $actor, string $type, array $recipients, ?string $postId, string $commentId = '0', string $entryComment = '0', ?string $club = null, ?string $activity = null): array
     {
         $told = [];
         try {
             foreach ($this->listeners($actor, $type, $recipients) as $userId => $phone) {
-                $this->storeSafely((string) $userId, (string) $actor['id'], $type, $postId, $commentId, $entryComment, $phone, $club);
+                $this->storeSafely((string) $userId, (string) $actor['id'], $type, $postId, $commentId, $entryComment, $phone, $club, $activity);
                 $told[] = (string) $userId;
             }
         } catch (Throwable $error) {
@@ -449,6 +469,7 @@ final class NotificationService
             'comment_like', 'answer' => "$type:$commentId",
             'follow' => $type . ':' . gmdate('Y-m-d', time() + self::TURKEY),
             'club_request' => "$type:$club",
+            'event_comment' => "$type:$activity",
             default => null,
         };
         $this->db->beginTransaction();
@@ -523,8 +544,10 @@ final class NotificationService
             JOIN user_sessions s ON s.id = d.session_id AND s.user_id = d.user_id
             LEFT JOIN account_preferences p ON p.user_id = me.user_id
             WHERE me.conversation_id = ? AND me.user_id <> ? AND COALESCE(p.message_notifications, 1) = 1
+            AND (me.muted_until IS NULL OR me.muted_until <= UTC_TIMESTAMP())
+            AND (me.accepted = 1 OR EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = me.user_id AND f.following_id = ?))
             AND s.revoked_at IS NULL AND s.refresh_expires_at > UTC_TIMESTAMP()
             $upsert status = 'queued', attempts = 0, ticket_id = NULL");
-        $query->execute([$messageId, $chatId, $senderId]);
+        $query->execute([$messageId, $chatId, $senderId, $senderId]);
     }
 }

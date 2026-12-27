@@ -8,27 +8,12 @@ export const placeKinds = {
   dorm: ['Yurt', 'bed-outline'], gate: ['Kapı', 'enter-outline'], outdoor: ['Açık alan', 'leaf-outline'], other: ['Diğer', 'location-outline'],
 } as const;
 export type PlaceKind = keyof typeof placeKinds;
-export const kindKeys = Object.keys(placeKinds) as PlaceKind[];
 /** A server that is newer than this app may know more kinds. */
 export const kindOf = (kind: string) => placeKinds[kind as PlaceKind] ?? placeKinds.other;
 
-export const MAX_PLACE = 50;
-export const MAX_CAMPUS = 25;
-
 export const placeLabel = (place: Pick<CampusPlace, 'name' | 'campus'>) => place.name + (place.campus ? ' · ' + place.campus : '');
 
-const tidy = (text: string) => text.trim().replace(/\s+/g, ' ');
-
-/** The name that can be suggested from what was typed, or an empty text. The server decides about the rest. */
-export function placeName(text: string) {
-  const name = tidy(text);
-  return name.length <= MAX_PLACE && (name.match(/\p{L}/gu)?.length ?? 0) >= 2 ? name : '';
-}
-
-const plain = (text: string) => tidy(text).toLocaleLowerCase('tr-TR');
-export const isListed = (name: string, places: CampusPlace[]) => places.some(place => plain(place.name) === plain(name));
-
-/** A place of the map that a student added before is also in the campus list. */
+/** A result of the map that a student added before is also in the campus list. */
 export const samePlace = (place: CampusPlace, found: MapPlace) => found.map_id ? place.map_id === found.map_id
   : place.name === found.name && place.latitude === found.latitude && place.longitude === found.longitude;
 

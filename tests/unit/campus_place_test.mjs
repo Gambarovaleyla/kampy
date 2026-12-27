@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { distanceText, isListed, kindOf, mapUrl, openInMap, placeLabel, placeName, regionOf, samePlace, webMapUrl } from '../../src/mobile/campusPlaces.ts';
+import { distanceText, kindOf, mapUrl, openInMap, placeLabel, regionOf, samePlace, webMapUrl } from '../../src/mobile/campusPlaces.ts';
 
 const gate = { id: '7', name: 'Güney Kapı (yaya)', kind: 'gate', campus: null, listed: true, latitude: null, longitude: null, post_count: 2 };
 const library = { ...gate, name: 'Kütüphane', kind: 'library', campus: 'Göztepe', latitude: 40.98765, longitude: 29.05 };
@@ -7,11 +7,6 @@ assert.equal(placeLabel(library), 'Kütüphane · Göztepe');
 assert.equal(placeLabel(gate), 'Güney Kapı (yaya)');
 assert.equal(kindOf('gate')[0], 'Kapı');
 assert.equal(kindOf('observatory')[0], 'Diğer');
-
-assert.equal(placeName('  Güney   Kapı '), 'Güney Kapı');
-for (const text of ['', 'A', '12', '!?', 'a'.repeat(51)]) assert.equal(placeName(text), '');
-assert.equal(isListed('KÜTÜPHANE', [library]), true);
-assert.equal(isListed('Kütüp', [library]), false);
 
 assert.deepEqual([0, 4, 449, 994, 1000, 1449, 9700, 9960, 28400].map(distanceText), ['10 m', '10 m', '450 m', '990 m', '1 km', '1,4 km', '9,7 km', '10 km', '28 km']);
 assert.equal(samePlace(library, { ...library }), true);

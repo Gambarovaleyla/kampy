@@ -21,12 +21,14 @@ trait Activities
         return trim($value);
     }
 
-    /** What the organizer writes, checked. @return array{int, string, string, string, string, ?int} In the order of the columns. */
-    private function activityDraft(array $input): array
+    /** What the organizer writes, checked. @return array{int, string, string, ?string, string, ?int, ?int} In the order of the columns. */
+    private function activityDraft(array $viewer, array $input): array
     {
         $title = $this->field($input['title'] ?? null, 140);
         $description = $this->field($input['description'] ?? '', 2000, true);
         $location = $this->field($input['location'] ?? null, 255);
+        $place = isset($input['place_id']) ? $this->visiblePlace($viewer, $input['place_id']) : null;
+        if ($place) $location = $this->fromApple($place) ? null : $this->placeLabel($place);
         $capacity = $input['capacity'] ?? null;
         if ($capacity !== null && (!is_int($capacity) || $capacity < 1 || $capacity > 65535)) {
             throw new ApiError(422, 'invalid_capacity', 'Kontenjan 1 ile 65535 arasında olmalı.');
@@ -39,12 +41,12 @@ trait Activities
         $category = $this->db->prepare('SELECT id FROM activity_categories WHERE slug=?');
         $category->execute([$this->field($input['category'] ?? null, 40)]);
         if (!($categoryId = $category->fetchColumn())) throw new ApiError(422,'invalid_category','Bir etkinlik kategorisi seç.');
-        return [(int)$categoryId,$title,$description,$location,$start->format('Y-m-d H:i:s'),$capacity];
+        return [(int)$categoryId,$title,$description,$location,$start->format('Y-m-d H:i:s'),$capacity,$place ? (int)$place['id'] : null];
     }
 
     public function createActivity(array $viewer, array $input): array
     {
-        $draft = $this->activityDraft($input);
+        $draft = $this->activityDraft($viewer, $input);
         $club = $this->publishingClub($viewer, $input);
         $membersOnly = $this->membersOnly($input, $club);
         $this->db->beginTransaction();
@@ -56,8 +58,8 @@ trait Activities
                 $q->execute([$viewer['id'],gmdate('Y-m-d H:i:s', time()-86400)]);
                 if ($q->fetchColumn() >= 2) throw new ApiError(429,'activity_limit','İlk hafta 24 saatte iki etkinlik oluşturabilirsin.');
             }
-            $this->db->prepare('INSERT INTO activities(organizer_id,university_id,category_id,title,description,location,starts_at,capacity,club_id,members_only)
-                VALUES(?,?,?,?,?,?,?,?,?,?)')->execute([$viewer['id'],$viewer['university_id'],...$draft,$club,(int)$membersOnly]);
+            $this->db->prepare('INSERT INTO activities(organizer_id,university_id,category_id,title,description,location,starts_at,capacity,place_id,club_id,members_only)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?)')->execute([$viewer['id'],$viewer['university_id'],...$draft,$club,(int)$membersOnly]);
             $id = $this->db->lastInsertId();
             $this->db->commit();
             return ['id'=>$id];
@@ -84,12 +86,12 @@ trait Activities
     public function editActivity(array $viewer, array $input): array
     {
         $id = $this->id($input['activity_id'] ?? null);
-        $draft = $this->activityDraft($input);
-        [,,,$location,$start,$capacity] = $draft;
+        $draft = $this->activityDraft($viewer, $input);
+        [,,,$location,$start,$capacity,$place] = $draft;
         $this->db->beginTransaction();
         try {
             $before = $this->ownActivity($viewer,$id);
-            $this->db->prepare('UPDATE activities SET category_id=?,title=?,description=?,location=?,starts_at=?,capacity=? WHERE id=?')->execute([...$draft,$id]);
+            $this->db->prepare('UPDATE activities SET category_id=?,title=?,description=?,location=?,starts_at=?,capacity=?,place_id=? WHERE id=?')->execute([...$draft,$id]);
             $event = ['starts_at'=>$start,'capacity'=>$capacity] + $before;
             $moved = $before['starts_at'] !== $start;
             if ($moved) {
@@ -104,7 +106,7 @@ trait Activities
             $this->db->rollBack();
             throw $e;
         }
-        if ($moved || $before['location'] !== $location) $this->tellParticipants($viewer,$event,'event_changed');
+        if ($moved || $before['location'] !== $location || (string)$before['place_id'] !== (string)$place) $this->tellParticipants($viewer,$event,'event_changed');
         $this->tellPromoted($event,$promoted);
         return ['id'=>$id];
     }
@@ -162,6 +164,41 @@ trait Activities
         return $next;
     }
 
+    /** Whether the viewer is the organizer, or in the team of the club. Takes the viewer three times. */
+    private function managesActivity(): string
+    {
+        return '(CASE WHEN a.club_id IS NULL THEN a.organizer_id=? ELSE club.owner_id=? OR EXISTS (SELECT 1 FROM club_members t WHERE t.club_id=club.id AND t.user_id=?) END)';
+    }
+
+    /** A coming event the viewer may see. */
+    private function visibleActivity(array $viewer, mixed $id): array
+    {
+        $id = $this->id($id);
+        $q = $this->db->prepare('SELECT CAST(a.id AS CHAR) AS id,a.club_id,COALESCE(club.owner_id,a.organizer_id) AS owner_id,'
+            . $this->managesActivity() . ' AS can_edit' . $this->activityScope($viewer) . ' AND a.id=?');
+        $q->execute([...array_fill(0,3,$viewer['id']),...$this->scope($viewer),$id]);
+        return $q->fetch() ?: throw new ApiError(404,'activity_missing','Etkinlik bulunamadı.');
+    }
+
+    /** The events that messages show, by id. One that began, or is not for the viewer, is missing. */
+    private function eventCards(array $viewer, array $ids): array
+    {
+        if (!$ids) return [];
+        $q = $this->db->prepare('SELECT CAST(a.id AS CHAR) AS id,a.title,a.starts_at,c.name AS category,COALESCE(club.name,profile.display_name) AS organizer'
+            . $this->activityScope($viewer) . ' AND a.id IN (' . implode(',',array_fill(0,count($ids),'?')) . ')');
+        $q->execute([...$this->scope($viewer),...$ids]);
+        return array_column(array_map(static fn(array $row): array => ['starts_at'=>str_replace(' ','T',$row['starts_at']).'Z'] + $row,$q->fetchAll()),null,'id');
+    }
+
+    /** Who answers for an event from visibleActivity(). @return list<string> */
+    private function activityTeam(array $event): array
+    {
+        if ($event['club_id'] === null) return [(string)$event['owner_id']];
+        $q = $this->db->prepare('SELECT user_id FROM club_members WHERE club_id=?');
+        $q->execute([$event['club_id']]);
+        return array_values(array_unique(array_map('strval',[$event['owner_id'],...$q->fetchAll(PDO::FETCH_COLUMN)])));
+    }
+
     private function activityScope(array $viewer): string
     {
         return " FROM activities a JOIN activity_categories c ON c.id=a.category_id
@@ -172,26 +209,79 @@ trait Activities
             AND (a.club_id IS NULL OR club.id IS NOT NULL)" . $this->readable($viewer, 'a');
     }
 
-    public function activities(array $viewer, ?string $club = null): array
+    /**
+     * @param array{?string, ?string}|null $between Reads what was published in this time, newest first, instead of the calendar.
+     * @param bool $mine Only what the viewer comes to, waits for or manages.
+     * @param mixed $only The id of a single event.
+     */
+    public function activities(array $viewer, ?string $club = null, ?array $between = null, bool $mine = false, mixed $only = null): array
     {
-        $q = $this->db->prepare("SELECT CAST(a.id AS CHAR) AS id,a.title,a.description,a.location,a.starts_at,a.capacity,c.name AS category,
+        [$filter, $args] = $between === null ? ['', []] : $this->published('a', $between);
+        if ($club !== null) {
+            $filter .= ' AND a.club_id=?';
+            $args[] = $club;
+        }
+        if ($only !== null) {
+            $filter .= ' AND a.id=?';
+            $args[] = $this->id($only);
+        }
+        $manages = $this->managesActivity();
+        if ($mine) {
+            $filter .= " AND ($manages OR EXISTS (SELECT 1 FROM activity_participants own WHERE own.activity_id=a.id AND own.user_id=? AND own.status IN ('joined','waitlisted')))";
+            array_push($args,...array_fill(0,4,$viewer['id']));
+        }
+        $q = $this->db->prepare("SELECT CAST(a.id AS CHAR) AS id,a.title,a.description,a.location,
+            (SELECT CAST(pl.id AS CHAR) FROM places pl WHERE pl.id=a.place_id AND pl.hidden_at IS NULL) AS place_id,a.starts_at,a.created_at,a.capacity,c.name AS category,
             COALESCE(club.name,profile.display_name) AS organizer, CAST(club.id AS CHAR) AS club_id, a.join_mode, a.members_only,
-            CASE WHEN a.club_id IS NULL THEN a.organizer_id=? ELSE club.owner_id=? OR EXISTS (SELECT 1 FROM club_members t WHERE t.club_id=club.id AND t.user_id=?) END AS can_edit,
+            $manages AS can_edit, a.organizer_id=? AS created,
             (SELECT status FROM activity_participants WHERE activity_id=a.id AND user_id=?) AS participation,
-            (SELECT COUNT(*) FROM activity_participants WHERE activity_id=a.id AND status='joined') AS participant_count"
-            . $this->activityScope($viewer) . ($club === null ? '' : ' AND a.club_id=?') . ' ORDER BY a.starts_at,a.id LIMIT 100');
-        $q->execute([...array_fill(0,4,$viewer['id']),...$this->scope($viewer),...($club === null ? [] : [$club])]);
+            (SELECT COUNT(*) FROM activity_participants WHERE activity_id=a.id AND status='joined') AS participant_count,
+            (SELECT COUNT(*) FROM activity_participants ap JOIN follows f ON f.following_id=ap.user_id AND f.follower_id=? WHERE ap.activity_id=a.id AND ap.status='joined') AS following_count,
+            (SELECT COUNT(*) FROM comments talk JOIN student_memberships m ON m.user_id=talk.author_id" . self::VISIBLE_MEMBER . " AND talk.activity_id=a.id AND talk.removed_at IS NULL) AS comment_count"
+            . $this->activityScope($viewer) . $filter . ' ORDER BY ' . ($between === null ? 'a.starts_at,a.id' : 'a.created_at DESC,a.id DESC') . ' LIMIT 100');
+        $q->execute([...array_fill(0,6,$viewer['id']),...$this->scope($viewer),...$this->scope($viewer),...$args]);
         $rows = $q->fetchAll();
         foreach ($rows as &$row) {
-            $row['starts_at'] = str_replace(' ','T',$row['starts_at']).'Z';
+            foreach (['starts_at','created_at'] as $key) $row[$key] = str_replace(' ','T',$row[$key]).'Z';
             $row['capacity'] = isset($row['capacity']) ? (int)$row['capacity'] : null;
             $row['participant_count'] = (int)$row['participant_count'];
+            $row['following_count'] = (int)$row['following_count'];
+            $row['comment_count'] = (int)$row['comment_count'];
             $row['members_only'] = (bool)$row['members_only'];
             $row['can_edit'] = (bool)$row['can_edit'];
-            // A club cannot take a seat, so its app offers none.
-            if (ClubAccounts::is($viewer)) $row['join_mode'] = 'closed';
+            // Clubs do not write to students, and an event for members stays closed to most of them.
+            $row['can_send'] = !$row['members_only'] && !ClubAccounts::is($viewer);
+            // Neither a club nor whoever made the event takes a seat, so the app offers none. One taken earlier can still be given back.
+            $seated = in_array($row['participation'],['joined','waitlisted'],true);
+            if (ClubAccounts::is($viewer) || ($row['created'] && !$seated)) $row['join_mode'] = 'closed';
+            unset($row['created']);
         }
+        unset($row);
+        $this->namePlaces($rows);
         return $rows;
+    }
+
+    /** Who comes to an event, first those the viewer follows. Who only waits for a seat is not told. */
+    public function participants(array $viewer, array $params): array
+    {
+        $id = $this->visibleActivity($viewer,$params['activity_id'] ?? null)['id'];
+        $followed = 'EXISTS (SELECT 1 FROM follows f WHERE f.follower_id=? AND f.following_id=m.user_id)';
+        $args = [$viewer['id'],...$this->scope($viewer),$id];
+        $page = '';
+        if (isset($params['before'])) {
+            $before = $this->id($params['before']);
+            $q = $this->db->prepare('SELECT 1 FROM follows WHERE follower_id=? AND following_id=?');
+            $q->execute([$viewer['id'],$before]);
+            // The rest of the followed ones, then everyone else.
+            $page = $q->fetchColumn() ? " AND (m.user_id<? OR NOT $followed)" : " AND m.user_id<? AND NOT $followed";
+            array_push($args,$before,$viewer['id']);
+        }
+        $q = $this->db->prepare("SELECT CAST(a.user_id AS CHAR) AS id,a.display_name,a.username,a.avatar_key,$followed AS following
+            FROM activity_participants ap JOIN student_memberships m ON m.user_id=ap.user_id JOIN profiles a ON a.user_id=m.user_id"
+            . self::VISIBLE_MEMBER . " AND ap.activity_id=? AND ap.status='joined'$page ORDER BY following DESC,m.user_id DESC LIMIT 31");
+        $q->execute($args);
+        $rows = array_map(static fn(array $row): array => ['following'=>(bool)$row['following']] + $row,$q->fetchAll());
+        return ['people'=>array_slice($rows,0,30),'has_more'=>count($rows)>30];
     }
 
     private function reminders(string $activity, string $user, string $start): void
@@ -221,6 +311,7 @@ trait Activities
             $q->execute([$id,$user]);
             $status = $q->fetchColumn() ?: 'left';
             if ($join && $status === 'left') {
+                if ((string)$event['organizer_id'] === $user) throw new ApiError(409,'own_activity','Kendi oluşturduğun etkinliğe katılamazsın.');
                 if ($event['join_mode'] !== 'open') throw new ApiError(409,'approval_required','Bu etkinlik onay gerektiriyor.');
                 $q = $this->db->prepare("SELECT COUNT(*) FROM activity_participants WHERE activity_id=? AND status='joined'");
                 $q->execute([$id]);

@@ -37,7 +37,7 @@ final class PlaceModeration
         $this->db->prepare('UPDATE places SET hidden_at = NULL, listed_at = COALESCE(listed_at, UTC_TIMESTAMP()) WHERE id = ?')->execute([$id]);
     }
 
-    /** Moves the posts of one place to another. The old name keeps leading there. */
+    /** Moves the posts and events of one place to another. The old name keeps leading there. */
     public function merge(int $from, int $into): void
     {
         $old = $this->find($from);
@@ -47,7 +47,7 @@ final class PlaceModeration
         }
         $this->db->beginTransaction();
         try {
-            $this->db->prepare('UPDATE posts SET place_id = ?, location = ? WHERE place_id = ?')
+            foreach (['posts', 'activities'] as $table) $this->db->prepare("UPDATE $table SET place_id = ?, location = ? WHERE place_id = ?")
                 ->execute([$into, str_starts_with($target['map_key'], 'A:') ? null : $target['name'] . ($target['campus'] === null ? '' : ' · ' . $target['campus']), $from]);
             $this->db->prepare('UPDATE places SET merged_into_id = ? WHERE merged_into_id = ? OR id = ?')->execute([$into, $from, $from]);
             $this->db->prepare('UPDATE places SET hidden_at = COALESCE(hidden_at, UTC_TIMESTAMP()) WHERE id = ?')->execute([$from]);
