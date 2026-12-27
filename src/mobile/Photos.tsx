@@ -31,7 +31,9 @@ function usePhoto(key: string | null | undefined, size: PhotoSize) {
   return name ? photos.peek(currentSessionVersion(), name) : undefined;
 }
 
-export function Photo({ imageKey, preview, name, size = 42, width, style, label, onDoubleTap, onLongPress }: {
+export function Photo({ imageKey, preview, name, size = 42, width, style, label, zoom = false, onDoubleTap, onLongPress }: {
+  /** Lets an avatar open in full size. Other photos always do. */
+  zoom?: boolean;
   onDoubleTap?: () => void; onLongPress?: () => void;
   imageKey?: string | null; preview?: string | null; name?: string; size?: number;
   /** How wide it is shown, when that is less than the screen. Avatars use `size`. */
@@ -49,9 +51,9 @@ export function Photo({ imageKey, preview, name, size = 42, width, style, label,
   if (avatar && !uri) return <Avatar name={name} size={size} />;
   return <View style={[{ overflow: 'hidden', backgroundColor: colors.tint },
     avatar && { width: size, height: size, borderRadius: size / 2 }, style]}>
-    {uri && avatar && <Image accessibilityLabel={name} source={{ uri }} style={StyleSheet.absoluteFill} />}
-    {uri && !avatar && <>
-      <Pressable style={StyleSheet.absoluteFill} accessibilityRole="button" accessibilityLabel={label + ' görüntüle'}
+    {uri && avatar && !zoom && <Image accessibilityLabel={name} source={{ uri }} style={StyleSheet.absoluteFill} />}
+    {uri && (!avatar || zoom) && <>
+      <Pressable style={StyleSheet.absoluteFill} accessibilityRole="button" accessibilityLabel={(label ?? name + ' profil fotoğrafı') + ' görüntüle'}
         onPress={tap} onLongPress={onLongPress} delayLongPress={300}>
         <Image source={{ uri }} style={StyleSheet.absoluteFill} />
       </Pressable>

@@ -1,13 +1,16 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, BackHandler, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { api, ApiError, Conversation, errorMessage, Message, Person, User } from './api';
+import { api, ApiError, Conversation, errorMessage, Message, MuteHours, Person, User } from './api';
 import { MenuModal, MenuPanel, Option } from './BottomSheet';
+import { dayTitle, eventLook } from './campusLife';
 import { dayLabel, endsGroup, mergeChats, mergeMessages, pollDelay, seen, summary, withRemoved } from './chat';
 import { BackButton, Button, EmptyState, ErrorMessage } from './components';
 import { useReconnect } from './ConnectionBar';
+import { EventById } from './EventCard';
+import { clock, Poster } from './EventPoster';
 import { Photo, PhotoPreviews, pickPhotos, Thumbnail } from './Photos';
 import { People, ReportForm, SheetPage } from './ProfileLists';
 import { openChat } from './push';
@@ -25,10 +28,38 @@ function chatError(error: unknown, fallback: string) {
   return error instanceof ApiError && error.code === 'not_found' ? 'Mesajlaşma sunucuda henüz açılmadı.' : errorMessage(error, fallback);
 }
 
-/** The parent keeps the rows, so coming back to the tab shows them at once. */
-export function Conversations({ rows, onRows, revision, bottomSpace, onOpen, onNew, onSessionChanged }: {
+type ListProps = {
   rows?: Conversation[]; onRows: (change: (old?: Conversation[]) => Conversation[]) => void; revision: number; bottomSpace: number;
   onOpen: (person: Person) => void; onNew: () => void; onSessionChanged: () => void;
+};
+
+/** The parent keeps the rows, so coming back to the tab shows them at once. The requests of strangers have a list of their own. */
+export function Conversations(props: ListProps) {
+  const [asking, setAsking] = useState(false);
+  const [asked, setAsked] = useState<Conversation[]>();
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    if (!asking) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { setAsking(false); return true; });
+    return () => back.remove();
+  }, [asking]);
+  if (asking) return <ChatList key="requests" {...props} requests rows={asked} onRows={setAsked} onCount={setCount} top={<View>
+    <View style={s.header}><BackButton onPress={() => setAsking(false)} /><Text style={type.heading} accessibilityRole="header">Mesaj istekleri</Text></View>
+    <Text style={[type.small, s.pad]}>Takip etmediğin kişilerin ilk mesajları burada bekler. Kabul edene kadar okuduğunu göremezler.</Text>
+  </View>} />;
+  return <ChatList key="chats" {...props} onCount={setCount} top={count > 0 ? <Pressable accessibilityRole="button" onPress={() => setAsking(true)}
+    accessibilityLabel={'Mesaj istekleri, ' + count} style={({ pressed }) => [s.chat, pressed && s.pressed]}>
+    <View style={s.requests}><Ionicons name="mail-unread-outline" size={23} color={colors.primary} /></View>
+    <View style={s.main}>
+      <Text style={[type.label, s.title]}>Mesaj istekleri</Text>
+      <Text style={type.bodyMuted}>{count} kişi sana yazmak istiyor</Text>
+    </View>
+    <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
+  </Pressable> : undefined} />;
+}
+
+function ChatList({ rows, onRows, revision, bottomSpace, onOpen, onNew, onSessionChanged, requests = false, top, onCount }: ListProps & {
+  requests?: boolean; top?: React.ReactElement; onCount: (count: number) => void;
 }) {
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState<'refresh' | 'more'>();
@@ -39,8 +70,9 @@ export function Conversations({ rows, onRows, revision, bottomSpace, onOpen, onN
     const id = ++request.current;
     setBusy(kind);
     try {
-      const page = await api.conversations(kind === 'more' ? rows?.[rows.length - 1]?.last.id : undefined);
+      const page = await api.conversations(kind === 'more' ? rows?.[rows.length - 1]?.last.id : undefined, requests);
       if (id !== request.current) return;
+      onCount(page.requests ?? 0);
       onRows((old = []) => kind === 'more'
         ? [...old, ...page.conversations.filter(row => !old.some(item => item.person.id === row.person.id))]
         : mergeChats(old, page.conversations, page.has_more));
@@ -64,26 +96,27 @@ export function Conversations({ rows, onRows, revision, bottomSpace, onOpen, onN
 
   return <FlatList style={s.list} contentContainerStyle={{ paddingBottom: bottomSpace, flexGrow: 1 }} data={rows ?? []} keyExtractor={item => item.person.id}
     refreshing={busy === 'refresh'} onRefresh={() => void load('refresh')}
-    ListHeaderComponent={error ? <View style={s.pad}><ErrorMessage message={error} />
-      <Button label="Yenile" variant="secondary" onPress={() => void load('refresh')} /></View> : undefined}
-    ListEmptyComponent={rows ? <EmptyState icon="chatbubbles-outline" title="Henüz mesajın yok" description="Kampüsünden birine yazarak başlayabilirsin.">
+    ListHeaderComponent={<>{top}{error && <View style={s.pad}><ErrorMessage message={error} />
+      <Button label="Yenile" variant="secondary" onPress={() => void load('refresh')} /></View>}</>}
+    ListEmptyComponent={rows ? requests ? <EmptyState icon="mail-open-outline" title="Bekleyen istek yok" /> : <EmptyState icon="chatbubbles-outline" title="Henüz mesajın yok" description="Kampüsünden birine yazarak başlayabilirsin.">
       <Button label="Yeni mesaj" onPress={onNew} />
     </EmptyState> : error ? undefined : <ListSkeleton />}
     ListFooterComponent={more ? <Button variant="ghost" label="Daha fazla göster" loading={busy === 'more'} onPress={() => void load('more')} /> : undefined}
-    renderItem={({ item: { person, last, unread_count } }) => {
+    renderItem={({ item: { person, last, unread_count, muted } }) => {
       const text = (last.mine ? 'Sen: ' : '') + summary(last);
       const unread = unread_count > 0;
       return <Pressable accessibilityRole="button" onPress={() => onOpen(person)} style={({ pressed }) => [s.chat, pressed && s.pressed]}
-        accessibilityLabel={`${person.display_name}, ${text}, ${relativeTime(last.created_at)}${unread ? `, ${unread_count} okunmamış` : ''}`}>
+        accessibilityLabel={`${person.display_name}, ${text}, ${relativeTime(last.created_at)}${unread ? `, ${unread_count} okunmamış` : ''}${muted ? ', sessizde' : ''}`}>
         <Photo name={person.display_name} imageKey={person.avatar_key} size={50} />
         <View style={s.main}>
           <View style={s.line}>
             <Text style={[type.label, s.name]} numberOfLines={1}>{person.display_name}</Text>
+            {muted && <Ionicons name="notifications-off-outline" size={15} color={colors.subtle} />}
             <Text style={type.small}>{relativeTime(last.created_at)}</Text>
           </View>
           <View style={s.line}>
             <Text style={[type.bodyMuted, s.main, unread && s.fresh]} numberOfLines={1}>{text}</Text>
-            {unread && <View style={s.count}><Text style={s.countText} maxFontSizeMultiplier={1.2}>{unread_count > 99 ? '99+' : unread_count}</Text></View>}
+            {unread && <View style={[s.count, muted && s.quiet]}><Text style={s.countText} maxFontSizeMultiplier={1.2}>{unread_count > 99 ? '99+' : unread_count}</Text></View>}
           </View>
         </View>
       </Pressable>;
@@ -121,11 +154,17 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
   const [readId, setReadId] = useState<string>();
   const [detail, setDetail] = useState<{ id: string } & Parameters<OpenPost>[1]>();
   const openPost: OpenPost = (id, options) => setDetail({ id, ...options });
+  const [event, setEvent] = useState<string>();
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [sending, setSending] = useState<Draft>();
   const [older, setOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [menu, setMenu] = useState<'chat' | Message>();
+  const [menu, setMenu] = useState<'chat' | 'mute' | Message>();
+  /** This reader has not accepted the chat, or the other one has not. Undefined on servers without requests. */
+  const [request, setRequest] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  const [muted, setMuted] = useState<boolean>();
+  const [answering, setAnswering] = useState(false);
   const [report, setReport] = useState<{ message?: string }>();
   const mounted = useRef(true);
   const activity = useRef(Date.now());
@@ -152,6 +191,9 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
       show(next);
       setOpen(page.can_message);
       setReadId(page.read_id);
+      setRequest(!!page.request);
+      setWaiting(!!page.waiting);
+      setMuted(page.muted);
       setError(null);
     } catch (e) { failed(e, 'Mesajlar yüklenemedi.'); }
   }
@@ -234,6 +276,30 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
     catch (e) { failed(e, 'Sohbet silinemedi.'); }
   }
 
+  async function accept() {
+    if (answering) return;
+    setAnswering(true);
+    try {
+      onUnread(await api.acceptChat(person.id));
+      if (mounted.current) setRequest(false);
+    } catch (e) { failed(e, 'İstek kabul edilemedi.'); }
+    finally { if (mounted.current) setAnswering(false); }
+  }
+
+  async function mute(hours: MuteHours) {
+    dismiss();
+    try {
+      const next = await api.muteChat(person.id, hours);
+      onUnread(next.unread_messages);
+      if (mounted.current) setMuted(next.muted);
+    } catch (e) { failed(e, 'Bildirim ayarı kaydedilemedi.'); }
+  }
+
+  const askBlock = () => confirm('Hesabı engelle?',
+    'Birbirinize yazamayacak ve paylaşımlarınızı göremeyeceksiniz. Karşılıklı takipler kaldırılacak.', 'Engelle', () => void block());
+  const askClear = () => request ? confirm('İstek silinsin mi?', 'Bu kişiye haber verilmez. Yeniden yazarsa isteği tekrar görünür.', 'Sil', () => void clear())
+    : confirm('Sohbet silinsin mi?', 'Mesajlar yalnızca senin listenden kaldırılır. Karşıdaki kişi görmeye devam eder.', 'Sil', () => void clear());
+
   async function block() {
     try { await api.block(person.id, true); onBlocked(); }
     catch (e) { failed(e, 'Hesap engellenemedi.'); }
@@ -257,27 +323,32 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
   const author = (row: { mine: boolean }) => row.mine ? 'Sen' : person.display_name;
   const empty = !text.trim() && !images.length;
   const dismiss = () => { setMenu(undefined); setReport(undefined); };
-  const chosen = menu === 'chat' ? undefined : menu;
+  const chosen = typeof menu === 'object' ? menu : undefined;
   return <SafeAreaView style={s.page}>
     {detail && <PostDetail key={detail.id} open={openPost} id={detail.id} initial={detail.post} write={detail.write} answer={detail.answer} focus={detail.focus} user={user}
       close={() => setDetail(undefined)} onProfile={onProfile} onSessionChanged={onSessionChanged} />}
+    {event && <EventById id={event} user={user} close={() => setEvent(undefined)} onProfile={onProfile} onError={e => { if (sessionLost(e)) onSessionChanged(); }} />}
     {(menu || report) && <MenuModal close={dismiss}>
       {report ? <SheetPage title={report.message ? 'Mesajı şikâyet et' : 'Hesabı şikâyet et'} close={dismiss}>
         <ReportForm id={report.message ?? person.id} message={!!report.message} close={dismiss} />
-      </SheetPage> : <MenuPanel close={dismiss}>
+      </SheetPage> : menu === 'mute' ? <MenuPanel key="mute" title="Ne kadar sessiz kalsın?" close={dismiss}>
+        <Option icon="time-outline" label="8 saat" onPress={() => void mute(8)} />
+        <Option icon="calendar-outline" label="1 hafta" onPress={() => void mute(168)} />
+        <Option icon="infinite-outline" label="Ben açana kadar" onPress={() => void mute(null)} />
+      </MenuPanel> : <MenuPanel key="menu" close={dismiss}>
         {chosen ? <>
-          {open && readId !== undefined && <Option icon="arrow-undo-outline" label="Yanıtla" onPress={() => reply(chosen)} />}
+          {open && !request && readId !== undefined && <Option icon="arrow-undo-outline" label="Yanıtla" onPress={() => reply(chosen)} />}
           {!!chosen.body && <Option icon="copy-outline" label="Kopyala" onPress={() => { dismiss(); void Clipboard.setStringAsync(chosen.body ?? '').catch(() => Alert.alert('Mesaj kopyalanamadı')); }} />}
           {chosen.mine ? <Option icon="trash-outline" label="Mesajı sil" note="İkinizin sohbetinden de kaldırılır." danger
             onPress={() => { dismiss(); void remove(chosen); }} />
             : <Option icon="flag-outline" label="Mesajı şikâyet et" danger onPress={() => setReport({ message: chosen.id })} />}
         </> : <>
           <Option icon="person-outline" label="Profili gör" onPress={() => onProfile(person.id)} />
-          <Option icon="trash-outline" label="Sohbeti sil" onPress={() => confirm('Sohbet silinsin mi?',
-            'Mesajlar yalnızca senin listenden kaldırılır. Karşıdaki kişi görmeye devam eder.', 'Sil', () => void clear())} />
+          {muted !== undefined && !request && !!rows?.length && <Option icon={muted ? 'notifications-outline' : 'notifications-off-outline'} label={muted ? 'Sessizden çıkar' : 'Sessize al'}
+            note={muted ? undefined : 'Bildirim gelmez. Karşıdaki kişiye söylenmez.'} onPress={() => muted ? void mute(0) : setMenu('mute')} />}
+          <Option icon="trash-outline" label={request ? 'İsteği sil' : 'Sohbeti sil'} onPress={askClear} />
           <Option icon="flag-outline" label="Hesabı şikâyet et" danger onPress={() => setReport({})} />
-          <Option icon="ban-outline" label="Engelle" danger onPress={() => confirm('Hesabı engelle?',
-            'Birbirinize yazamayacak ve paylaşımlarınızı göremeyeceksiniz. Karşılıklı takipler kaldırılacak.', 'Engelle', () => void block())} />
+          <Option icon="ban-outline" label="Engelle" danger onPress={askBlock} />
         </>}
       </MenuPanel>}
     </MenuModal>}
@@ -287,7 +358,7 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
         <Pressable accessibilityRole="button" accessibilityLabel={person.display_name + ' profili'} style={s.person} onPress={() => onProfile(person.id)}>
           <Photo name={person.display_name} imageKey={person.avatar_key} size={36} />
           <View style={s.main}>
-            <Text style={[type.label, s.name]} numberOfLines={1}>{person.display_name}</Text>
+            <Text style={[type.label, s.name]} numberOfLines={1}>{person.display_name}{muted && ' '}{muted && <Ionicons name="notifications-off-outline" size={14} color={colors.subtle} accessibilityLabel="Sessizde" />}</Text>
             {person.username && <Text style={type.small} numberOfLines={1}>@{person.username}</Text>}
           </View>
         </Pressable>
@@ -318,6 +389,8 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
               {item.image_key && <Photo imageKey={item.image_key} label="Mesajdaki fotoğraf" width={220} style={s.photo} onLongPress={() => setMenu(item)} />}
               {item.post ? <SharedPost post={item.post} onPress={() => openPost(item.post!.id)} onLongPress={() => setMenu(item)} />
                 : item.post_id && <Text style={[type.bodyMuted, s.removed]}>Bu gönderi artık görüntülenemiyor</Text>}
+              {item.event ? <SharedEvent event={item.event} onPress={() => setEvent(item.event!.id)} onLongPress={() => setMenu(item)} />
+                : item.activity_id && <Text style={[type.bodyMuted, s.removed]}>Bu etkinlik artık görüntülenemiyor</Text>}
               {(item.removed || !!item.body) && <Text style={item.removed ? [type.bodyMuted, s.removed] : type.body}>{item.removed ? 'Mesaj silindi' : item.body}</Text>}
             </Pressable>
             {endsGroup(item, rows?.[index - 1]) && <Text style={[type.small, s.time, item.mine && s.timeMine]}>{time}{index === 0 && seen(rows ?? [], readId) ? ' · Görüldü' : ''}</Text>}
@@ -339,8 +412,17 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
         </View>}
         <PhotoPreviews value={images} onChange={setImages} disabled={!!sending} />
       </View>}
-      {open ? <View style={s.write}>
-        {readId !== undefined && <Pressable accessibilityRole="button" accessibilityLabel="Fotoğraf seç" disabled={picking || !!sending} onPress={() => void pick()} style={s.pick}>
+      {open && !request && waiting && !!rows?.length && <Text style={[type.small, s.hint]}>Mesaj isteğin gönderildi. Kabul edilince fotoğraf da gönderebilirsin.</Text>}
+      {request ? <View style={s.request}>
+        <Text style={type.label}>{person.display_name} sana yazmak istiyor</Text>
+        <Text style={type.small}>Kabul edene kadar mesajını okuduğunu göremez.</Text>
+        <View style={s.choices}>
+          <View style={s.main}><Button variant="secondary" label="Sil" disabled={answering} onPress={askClear} /></View>
+          <View style={s.main}><Button label="Kabul et" loading={answering} onPress={() => void accept()} /></View>
+        </View>
+        <Pressable accessibilityRole="button" onPress={askBlock} style={s.block}><Text style={[type.label, { color: colors.danger }]}>Engelle</Text></Pressable>
+      </View> : open ? <View style={s.write}>
+        {readId !== undefined && !waiting && <Pressable accessibilityRole="button" accessibilityLabel="Fotoğraf seç" disabled={picking || !!sending} onPress={() => void pick()} style={s.pick}>
           {picking ? <ActivityIndicator color={colors.primary} /> : <Ionicons name="image-outline" size={25} color={colors.primary} />}
         </Pressable>}
         <TextInput ref={input} value={text} onChangeText={setText} multiline maxLength={2000} editable={!!rows} style={[type.body, s.input]}
@@ -376,6 +458,19 @@ function SharedPost({ post, onPress, onLongPress }: { post: NonNullable<Message[
   </Pressable>;
 }
 
+function SharedEvent({ event, onPress, onLongPress }: { event: NonNullable<Message['event']>; onPress: () => void; onLongPress: () => void }) {
+  const time = new Date(event.starts_at);
+  return <Pressable accessibilityRole="button" accessibilityLabel={event.title + ' etkinliğini aç'} onPress={onPress} onLongPress={onLongPress} delayLongPress={300}
+    style={({ pressed }) => [s.post, pressed && s.pending]}>
+    <Poster small category={event.category} style={s.poster}><Ionicons name={eventLook(event.category).icon} size={22} color={colors.onPrimary} /></Poster>
+    <View style={s.quotedText}>
+      <Text style={type.label} numberOfLines={2}>{event.title}</Text>
+      <Text style={type.small} numberOfLines={1}>{dayTitle(time)} · {clock(time)}</Text>
+      <Text style={type.small} numberOfLines={1}>{event.organizer}</Text>
+    </View>
+  </Pressable>;
+}
+
 const s = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.surface },
   list: { flex: 1, width: '100%', maxWidth: 680, alignSelf: 'center', backgroundColor: colors.surface },
@@ -385,6 +480,13 @@ const s = StyleSheet.create({
   pressed: { backgroundColor: colors.tint },
   line: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   name: { flex: 1, fontSize: 16, lineHeight: 21 },
+  title: { fontSize: 16, lineHeight: 21 },
+  requests: { width: 50, height: 50, borderRadius: 25, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.tint },
+  quiet: { backgroundColor: colors.subtle },
+  hint: { textAlign: 'center', paddingHorizontal: 20, paddingTop: 8 },
+  request: { padding: 16, gap: 4, borderTopWidth: 1, borderTopColor: colors.hairline, width: '100%', maxWidth: 680, alignSelf: 'center' },
+  choices: { flexDirection: 'row', gap: 10, paddingTop: 12 },
+  block: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   fresh: { color: colors.ink, fontWeight: '600' },
   count: { minWidth: 20, height: 20, paddingHorizontal: 6, borderRadius: 10, backgroundColor: colors.danger, alignItems: 'center', justifyContent: 'center' },
   countText: { fontSize: 11, lineHeight: 14, fontWeight: '700', color: colors.onPrimary },
@@ -403,6 +505,7 @@ const s = StyleSheet.create({
   quotedText: { flexShrink: 1, flexGrow: 1 },
   photo: { width: 220, height: 220, maxWidth: '100%', borderRadius: 12, marginVertical: 3 },
   post: { flexDirection: 'row', alignItems: 'center', gap: 10, width: 250, maxWidth: '100%', padding: 11, marginVertical: 3, borderRadius: 13, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  poster: { width: 52, height: 58, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   extras: { width: '100%', maxWidth: 680, alignSelf: 'center', paddingHorizontal: 14, paddingTop: 10, gap: 8, borderTopWidth: 1, borderTopColor: colors.hairline },
   answer: { flexDirection: 'row', alignItems: 'center' },
   pick: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },

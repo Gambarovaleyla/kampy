@@ -10,7 +10,7 @@ use Throwable;
 /** Everything is scoped to the viewer's own campus: the university comes from the verified membership, never from the client. */
 final class CampusService
 {
-    use Activities, CampusBoard, Clubs, CommentActions, SocialPosts, DirectMessages, Discover, Categories, Places;
+    use Activities, CampusBoard, Clubs, CommentActions, SocialPosts, DirectMessages, Discover, Categories, Places, Collections;
 
     public function __construct(private readonly PDO $db, private readonly ?AppleMaps $maps = null)
     {
@@ -63,7 +63,30 @@ final class CampusService
 
     public function timeline(array $viewer, array $params): array
     {
-        return $this->posts($viewer, $params);
+        $page = $this->posts($viewer, $params);
+        // Only the feed of the whole campus carries the events and offers as well.
+        if (array_diff(array_keys($params), ['before'])) return $page;
+        $moment = $this->db->prepare('SELECT created_at FROM posts WHERE id <= ? ORDER BY id DESC LIMIT 1');
+        $at = function (string $id) use ($moment): ?string {
+            $moment->execute([$id]);
+            $time = $moment->fetchColumn();
+            $moment->closeCursor();
+            return $time === false ? null : (string) $time;
+        };
+        // Each page brings what was published between its own last post and the last post of the page before.
+        $between = [$page['has_more'] ? $at(end($page['posts'])['id']) : null, isset($params['before']) ? $at($params['before']) : null];
+        return $page + ['events' => $this->activities($viewer, null, $between), 'listings' => $this->offers($viewer, $between)];
+    }
+
+    /**
+     * @param array{?string, ?string} $between From the first moment on, and before the second.
+     * @return array{string, list<string>}
+     */
+    private function published(string $row, array $between): array
+    {
+        $sql = '';
+        foreach (['>=', '<'] as $i => $sign) if ($between[$i] !== null) $sql .= " AND $row.created_at $sign ?";
+        return [$sql, array_values(array_filter($between, static fn(?string $time): bool => $time !== null))];
     }
 
     public function post(array $viewer, array $params): array
@@ -157,6 +180,10 @@ final class CampusService
             $table = $view === 'saved' ? 'saved_posts' : 'post_likes';
             $filter .= " AND EXISTS (SELECT 1 FROM $table t WHERE t.post_id = p.id AND t.user_id = ?)";
             $args[] = $viewer['id'];
+            if ($view === 'saved' && isset($params['collection'])) {
+                $filter .= ' AND EXISTS (SELECT 1 FROM post_collection_items i WHERE i.post_id = p.id AND i.collection_id = ?)';
+                $args[] = $this->ownCollection($viewer, $params['collection']);
+            }
         } elseif ($profile) {
             // The pin appears once on page one, outside the normal id order.
             if (isset($params['before'])) {
@@ -401,10 +428,11 @@ final class CampusService
             try {
                 $this->db->prepare('INSERT INTO saved_posts (user_id, post_id) VALUES (?, ?)')->execute([$viewer['id'], $id]);
             } catch (\PDOException $error) {
-                if (($error->errorInfo[1] ?? null) !== 1062) throw $error;
+                if (!in_array($error->errorInfo[1] ?? null, [1062, 19], true)) throw $error;
             }
         } else {
             $this->db->prepare('DELETE FROM saved_posts WHERE user_id = ? AND post_id = ?')->execute([$viewer['id'], $id]);
+            $this->leaveCollections($viewer, $id);
         }
         return ['saved' => $saved];
     }

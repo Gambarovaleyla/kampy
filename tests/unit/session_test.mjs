@@ -264,8 +264,11 @@ assert.deepEqual(calls, [
 console.log('Authenticated post requests passed.');
 
 calls.length = 0;
-await posts.reply('42', 'Yanıt', '7');
-await posts.replies({ post_id: '42' }, '1:7', 'popular');
+await posts.reply({ post_id: '42' }, 'Yanıt', '7');
+await posts.reply({ activity_id: '27' }, 'Soru');
+await posts.replies({ post_id: '42' }, '7');
+await posts.replies({ activity_id: '27' }, '9', '8');
+await posts.replies({ author: '3' });
 await posts.likeComment('7', true);
 await posts.editComment('7', 'Yeni');
 await posts.pinComment('7', false);
@@ -274,7 +277,10 @@ await posts.setCommentsClosed('42', true);
 await posts.deleteComment('7');
 assert.deepEqual(calls, [
   ['/replies', 'POST', { post_id: '42', body: 'Yanıt', parent_id: '7' }],
-  ['/replies?post_id=42&sort=popular&before=1%3A7', 'GET', undefined],
+  ['/replies', 'POST', { activity_id: '27', body: 'Soru' }],
+  ['/replies?post_id=42&threads=1&before=7', 'GET', undefined],
+  ['/replies?activity_id=27&under=8&before=9', 'GET', undefined],
+  ['/replies?author=3', 'GET', undefined],
   ['/replies/like', 'POST', { comment_id: '7', liked: true }],
   ['/replies/edit', 'POST', { comment_id: '7', body: 'Yeni' }],
   ['/replies/pin', 'POST', { comment_id: '7', pinned: false }],
@@ -330,16 +336,16 @@ await posts.setCommentsClosed('42', false);
 await posts.updatePreferences({ notifications: { likes: 'off' }, pause_hours: 8 });
 await posts.notifications();
 await posts.notifications('20261226120000-9');
-assert.equal((await posts.comment('42', '7')).id, '7');
-assert.equal(await posts.comment('42', '8'), undefined);
+assert.equal((await posts.comment({ post_id: '42' }, '7')).id, '7');
+assert.equal(await posts.comment({ post_id: '42' }, '8'), undefined);
 assert.deepEqual(calls, [
   ['/preferences', 'POST', { comment_audience: 'following', watch_own_posts: true }, 'Bearer new'],
   ['/posts/comments', 'POST', { post_id: '42', closed: false }, 'Bearer new'],
   ['/preferences', 'POST', { notifications: { likes: 'off' }, pause_hours: 8 }, 'Bearer new'],
   ['/notifications', 'GET', undefined, 'Bearer new'],
   ['/notifications?before=20261226120000-9', 'GET', undefined, 'Bearer new'],
-  ['/replies?post_id=42&only=7', 'GET', undefined, 'Bearer new'],
-  ['/replies?post_id=42&only=8', 'GET', undefined, 'Bearer new'],
+  ['/replies?post_id=42&only=7&threads=1', 'GET', undefined, 'Bearer new'],
+  ['/replies?post_id=42&only=8&threads=1', 'GET', undefined, 'Bearer new'],
 ]);
 console.log('Interaction preferences and reopening requests passed.');
 
@@ -450,7 +456,7 @@ const placed = start((url, init) => {
   const path = url.split('/api/v1').pop();
   placeCalls.push(init.body ? [path, JSON.parse(init.body)] : path);
   if (path.startsWith('/places/map')) return ok(init.body ? { place: { id: '10' } } : { places: [{ token: 'x.y' }] });
-  if (path.startsWith('/places')) return ok(init.body ? { place: { id: '9' } } : { recent: [], places: [{ id: '1' }] });
+  if (path.startsWith('/places')) return ok({ recent: [], places: [{ id: '1' }] });
   if (path.startsWith('/place')) return ok({ place: { id: '1', post_count: 2 } });
   return ok({ view: 'posts', posts: [], profile: null, has_more: false, ...(knows ? { place: new URLSearchParams(path.split('?')[1]).get('place') } : {}) });
 }).api;
@@ -461,13 +467,12 @@ assert.equal(placed.hasPlaces(), true);
 assert.equal((await placed.places('', false)).places[0].id, '1');
 await placed.places('güney kapı', true);
 assert.equal((await placed.place('1', true)).post_count, 2);
-assert.equal((await placed.addPlace('Bahçe', 'outdoor')).id, '9');
 assert.equal((await placed.mapPlaces('köşe kafe', true)).places[0].token, 'x.y');
 assert.equal((await placed.addMapPlace('x.y')).id, '10');
 await placed.placePosts('1', false, '40');
 await placed.placePosts('1', true);
 await placed.createPost('Metin', [], { location: 'Bahçe', place_id: '9' });
-assert.deepEqual(placeCalls.slice(1), ['/places?q=', '/places?q=g%C3%BCney%20kap%C4%B1&picture=1', '/place?id=1&picture=1', ['/places', { name: 'Bahçe', kind: 'outdoor', campus: '' }],
+assert.deepEqual(placeCalls.slice(1), ['/places?q=', '/places?q=g%C3%BCney%20kap%C4%B1&picture=1', '/place?id=1&picture=1',
   '/places/map?q=k%C3%B6%C5%9Fe%20kafe&picture=1', ['/places/map', { token: 'x.y' }],
   '/feed?place=1&order=newest&before=40', '/feed?place=1&order=popular', ['/posts', { body: 'Metin', images: [], location: 'Bahçe', place_id: '9' }]]);
 knows = false;
@@ -508,7 +513,7 @@ const { api: campus } = start((url, init) => {
   if (url.endsWith('/health')) return ok({});
   if (url.endsWith('/me')) return ok({ user });
   seen.push([url.split('/api/v1')[1], init.method, init.body && JSON.parse(init.body)]);
-  return ok({ user });
+  return ok({ user, activities: [] });
 });
 await campus.restore();
 const event = { title: 'Koşu', category: 'sports', description: '', location: 'Kapı', starts_at: '2027-03-01T10:00:00Z', capacity: 5 };
@@ -520,6 +525,20 @@ await campus.editActivity('27', event);
 await campus.cancelActivity('27');
 await campus.followClub('6', true);
 await campus.board('lost_found');
+await campus.campusLife(true);
+await campus.participants('27');
+await campus.participants('27', '9');
+await campus.activity('27');
+await campus.sendMessage('8', '', { activity_id: '27' });
+await campus.conversations();
+await campus.conversations('9', true);
+await campus.acceptChat('8');
+await campus.muteChat('8', null);
+await campus.collections('21');
+await campus.saveCollection('Final');
+await campus.saveCollection('Final notları', '4');
+await campus.collect('4', '21', true);
+await campus.deleteCollection('4');
 await campus.publishListing(listing);
 await campus.closeListing('12');
 await campus.setItemStatus('21', 'returned');
@@ -538,6 +557,20 @@ assert.deepEqual(seen, [
   ['/activities/cancel', 'POST', { activity_id: '27' }],
   ['/clubs/follow', 'POST', { club_id: '6', following: true }],
   ['/board?kind=lost_found', 'GET', undefined],
+  ['/activities?mine=1', 'GET', undefined],
+  ['/activities/people?activity_id=27', 'GET', undefined],
+  ['/activities/people?activity_id=27&before=9', 'GET', undefined],
+  ['/activities?activity_id=27', 'GET', undefined],
+  ['/messages', 'POST', { user_id: '8', body: '', activity_id: '27' }],
+  ['/conversations', 'GET', undefined],
+  ['/conversations?requests=1&before=9', 'GET', undefined],
+  ['/messages/accept', 'POST', { user_id: '8' }],
+  ['/messages/mute', 'POST', { user_id: '8', hours: null }],
+  ['/collections?post_id=21', 'GET', undefined],
+  ['/collections', 'POST', { name: 'Final' }],
+  ['/collections', 'POST', { name: 'Final notları', id: '4' }],
+  ['/collections/post', 'POST', { id: '4', post_id: '21', added: true }],
+  ['/collections/delete', 'POST', { id: '4' }],
   ['/board', 'POST', listing],
   ['/board/close', 'POST', { id: '12' }],
   ['/posts/item', 'POST', { post_id: '21', item_status: 'returned' }],

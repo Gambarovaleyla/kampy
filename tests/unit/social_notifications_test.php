@@ -208,7 +208,7 @@ foreach ([['notifications' => ['likes' => 'nobody']], ['notifications' => ['mess
 
 // Pause and quiet nights hold everything back, and what still matters comes afterwards.
 $clean();
-$db->exec('INSERT INTO conversation_members(conversation_id,user_id) VALUES (5,1),(5,2)');
+$db->exec('INSERT INTO conversation_members(conversation_id,user_id,accepted) VALUES (5,1,1),(5,2,1)');
 $write = function () use ($db, $service) {
     $db->exec('INSERT INTO messages(conversation_id, sender_id) VALUES (5,2)');
     $service->directMessage('5', '2', $db->lastInsertId());

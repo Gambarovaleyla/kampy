@@ -6,12 +6,13 @@ import { AudienceOptions, MenuModal, MenuPanel, Option } from './BottomSheet';
 import { PostInput } from './PostText';
 import { api, Audience, errorMessage, Post, User } from './api';
 import { CategoryButton } from './CategoryControls';
+import { CollectionPicker } from './Collections';
 import { categoryReady, losesAnswer } from './categories';
 import { Button, ErrorMessage } from './components';
 import { ReportForm, SheetPage } from './ProfileLists';
 import { postLink } from './links';
 import { isClub, managesPage } from './campusLife';
-import { SendPost } from './SendPost';
+import { SendSheet } from './SendSheet';
 import { deleteButtons, postActions } from './profileTools';
 import { colors, type } from './theme';
 import { publish } from './timeline';
@@ -24,7 +25,7 @@ export function PostMenu({ post, me, own, pinnedRepost, close }: {
   pinnedRepost?: Post;
 }) {
   const pinTarget = pinnedRepost ?? post;
-  const [mode, setMode] = useState<'menu' | 'edit' | 'report' | 'comments' | 'send'>('menu');
+  const [mode, setMode] = useState<'menu' | 'edit' | 'report' | 'comments' | 'send' | 'collect'>('menu');
   const [body, setBody] = useState(post.body ?? '');
   const [category, setCategory] = useState(post.category);
   const [itemStatus, setItemStatus] = useState(post.item_status);
@@ -33,6 +34,7 @@ export function PostMenu({ post, me, own, pinnedRepost, close }: {
   const options: Record<Action, [React.ComponentProps<typeof Ionicons>['name'], string]> = {
     edit: ['create-outline', 'Gönderiyi düzenle'],
     send: ['paper-plane-outline', 'Mesajla gönder'],
+    collect: ['bookmarks-outline', 'Koleksiyona ekle'],
     share: ['share-outline', 'Bağlantıyı paylaş'],
     copy: ['link-outline', 'Bağlantıyı kopyala'],
     comments: ['chatbubbles-outline', 'Kimler yorum yapabilir?'],
@@ -97,7 +99,7 @@ export function PostMenu({ post, me, own, pinnedRepost, close }: {
 
   function choose(action: Action) {
     setError(null);
-    if (action === 'comments' || action === 'edit' || action === 'report' || action === 'send') return setMode(action);
+    if (action === 'comments' || action === 'edit' || action === 'report' || action === 'send' || action === 'collect') return setMode(action);
     if (action === 'delete') {
       Alert.alert('Gönderiyi sil?', (own ? 'Gönderin' : 'Kulübünün duyurusu') + ' ve yanıtları artık görünmeyecek. Bu işlem geri alınamaz.',
         deleteButtons(() => void apply('delete')));
@@ -137,7 +139,8 @@ export function PostMenu({ post, me, own, pinnedRepost, close }: {
       <ErrorMessage message={error} />
     </MenuPanel>
   </MenuModal>;
-  if (mode === 'send') return <MenuModal close={close}><SendPost post={post} me={me} close={close} /></MenuModal>;
+  if (mode === 'collect') return <MenuModal close={close}><CollectionPicker post={post.id} close={close} /></MenuModal>;
+  if (mode === 'send') return <MenuModal close={close}><SendSheet shared={{ post_id: post.id }} me={me} close={close} /></MenuModal>;
   return <MenuModal close={dismiss}>
     <SheetPage title={mode === 'report' ? 'Gönderiyi şikâyet et' : 'Gönderiyi düzenle'} close={dismiss}>
       {mode === 'report' ? <ReportForm post id={post.id} close={close} /> : <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">

@@ -69,7 +69,7 @@ Aşama ve paket numaraları korunuyor, yapım sırası bağımlılığa ve önce
 
 **Kod birleştirme:** `5bb50c4` commit'ine yeni dosyalar girdi, var olan dosyalardaki değişikliklerin çoğu girmedi. Mekân seçici, kategori ve süreli gönderi ekranları bu yüzden çalışma klasöründe uygulamaya bağlı değil. Tam sürüm ile sonradan yazılan etkinlik ve kampüs yaşamı kodu birleştirilir. **Bitti sayılır:** Paket 0–4 ekranları yeniden bağlı, etkinlik kodu korunmuş ve bütün testler geçiyor.
 
-Her paket şu şekilde biter: yeni numaralı göç (sıradaki `034`), otomatik testler, `AGENTS.md` kontrolleri, telefonda deneme, **senin onayınla** canlıya yükleme. Veritabanı güncellemesi PHP dosyalarından önce uygulanır, eski uygulama sürümü çalışmaya devam eder.
+Her paket şu şekilde biter: yeni numaralı göç (sıradaki `038`), otomatik testler, `AGENTS.md` kontrolleri, telefonda deneme, **senin onayınla** canlıya yükleme. Veritabanı güncellemesi PHP dosyalarından önce uygulanır, eski uygulama sürümü çalışmaya devam eder.
 
 ---
 
@@ -106,7 +106,7 @@ Kalanlar:
 **Hazır olan:** yorum sabitleme, akış süzme altyapısı. **Eksik:** kategori ve kabul edilen cevap.
 
 - 11 kategori sunucuda sabit liste. Gönderi yazarken "Kategori ekle" satırı listeyi açar, seçilmezse "Genel" ve gönderide etiket görünmez.
-- Akışta kategori düğmeleri durmaz. "Kampüs / Takip" satırının sağındaki süzgeç simgesi listeyi açar, seçili kategori sekmelerin altında tek satırda yazar.
+- Akışta kategori düğmeleri durmaz. "Kampüs / Takip" satırının sağındaki süzgeç simgesi listeyi açar, seçili kategori sekmelerin altında tek satırda yazar. Etkinlikler, ikinci el, ders arkadaşı ve kulüpler de aynı listeden süzülür (27 Aralık 2026). Alt çubukta akışın adı "Kampüs", etkinliklerin ayrı sayfasının adı "Etkinlikler"dir.
 - **Soru:** gönderi sahibi bir yorumu "Doğru cevap" seçer. Kendi yorumunu da seçebilir, bu bildirim üretmez. Seçimi değiştirebilir veya kaldırabilir.
 - Kabul edilen cevap en üstte durur, sabitlenen yorum onun altında. Cevap silinir veya yazarı engellenirse soru "Cevap bekliyor"a döner.
 - Soru süzgeci: Tümü, Cevap bekleyen, Çözülmüş.
@@ -186,11 +186,10 @@ Kalanlar:
 
 **Hazır olan:** elle yazılan yer adı. Konumla ilgili başka bir şey yok.
 
-- Yer düğmesi arama ekranı açar: son kullandıkların, popüler mekânlar, sonuçlar.
-- Her üniversiteye başlangıç listesi: kütüphane, yemekhane, öğrenci merkezi, spor salonu, ana kapı. Aynı üniversitenin farklı kampüsleri ayrılır.
-- **Yeni mekân:** öğrenci önerir ve hemen kendi gönderisinde kullanır. Üç farklı öğrenci kullanınca herkesin listesine girer. Yönetim birleştirebilir veya gizleyebilir. Kişi adı ve oda numarası gibi yerler reddedilebilir.
+- Yer düğmesi arama ekranı açar: son kullandıkların, popüler konumlar, haritadan sonuçlar.
+- **Yalnızca haritadan (27 Aralık 2026):** hazır başlangıç listesi ve elle mekân ekleme kaldırıldı. Haritadan seçilen bir yeri üç farklı öğrenci kullanınca yer popüler listesine girer. Eski gönderilerdeki mekânlar aynen açılır. Yönetim yerleri birleştirebilir veya gizleyebilir.
 - **Mekân sayfası:** ad, tür, gönderi sayısı, "Son gönderiler" ve "Popüler", "Haritada aç".
-- **Harita:** gönderi oluştururken "Konumlar" ekranı kampüsteki mekânların altında gerçek yerleri de arar. Seçilen yer önce "Haritada önizleme" ile gösterilir, "Ekle" ile onaylanır. Mekân sayfasında küçük harita ve "Haritada aç" vardır. Uzaklık öğrenciye değil kampüse göredir.
+- **Harita:** gönderi oluştururken "Konumlar" ekranı daha önce seçilen yerlerin altında haritada da arar. Seçilen yer önce "Haritada önizleme" ile gösterilir, "Ekle" ile onaylanır. Mekân sayfasında küçük harita ve "Haritada aç" vardır. Uzaklık öğrenciye değil kampüse göredir.
 - **Apple Haritalar:** arama önce Apple'a sorulur, yanıt gelmezse OpenStreetMap'e geçilir. Apple yerlerinin yalnızca kimliği kalıcı saklanır. Ad, adres ve konum bir gün sonra yeniden sorulur, üç gün bakılmazsa silinir. Android'de harita, sunucunun imzaladığı Apple resmidir ve Google anahtarı istemez. Apple anahtarı yalnızca sunucudaki `.env` dosyasındadır.
 - Koordinat mekâna aittir, öğrenciye değil.
 - **Canlı GPS önerilmiyor.** Bir öğrencinin anlık yerini göstermek takip ve taciz riski doğurur, sürekli konum izni ister ve mağaza incelemesini zorlaştırır. Aynı ihtiyacı "Kütüphanedeyim" gibi, mekânı elle seçilen 1 saatlik gönderi karşılar.
@@ -203,7 +202,7 @@ Kalanlar:
 Kalanlar:
 
 - Sunucudaki `.env` dosyasına üç `APPLE_MAPS_` satırı. O zamana kadar arama OpenStreetMap ile çalışır.
-- Başlangıç listesindeki binaların koordinatları `bin/places.php locate` ile girilir. Haritadan seçilen yerlerin koordinatı hazır gelir. Koordinatı olmayan mekân haritada adıyla aranır.
+- Haritadan seçilen yerlerin koordinatı hazır gelir. Eski gönderilerdeki koordinatsız mekân haritada adıyla aranır.
 - Birleştirme ve gizleme şimdilik komutla yapılır, yönetim ekranı Paket 6'dadır.
 - Entegrasyon testlerinin ve 024–026 göçlerinin gerçek MySQL'de çalışması, telefonda harita denemesi.
 
@@ -270,10 +269,11 @@ Başlamadan önce: en az bir Android ve bir iPhone'da deneme, Firebase ve Apple 
 | Mesaj bildirimi | Kod hazır | Firebase ve Apple anahtarı |
 | Mesajı geri alma | Var, iki taraftan silinir | – |
 | Okundu bilgisi | "Görüldü" sunucusu canlıda, telefonda denenecek | Kapatma ayarı (isteğe bağlı) |
-| Mesaj istekleri | Yok | Takip etmediğin kişinin ilk mesajı ayrı kutuya düşer, kabul edilene kadar "Görüldü" ve fotoğraf yok |
-| Sohbeti sessize alma | Yok | 8 saat, 1 hafta, süresiz |
+| Mesaj istekleri | Sunucusu canlıda (göç `037`), telefonda denenecek | Takip etmediğin kişinin ilk mesajı ayrı kutuya düşer, kabul edilene kadar "Görüldü" ve fotoğraf yok |
+| Sohbeti sessize alma | Sunucusu canlıda (göç `037`), telefonda denenecek | 8 saat, 1 hafta, süresiz |
 | Mesaja yanıt | Sunucusu canlıda (göç `032`), telefonda denenecek | Basılı tutup Yanıtla. Kaydırma ve mesaja gitme isteğe bağlı |
 | Gönderiyi mesajla paylaşma | Sunucusu canlıda (göç `032`), telefonda denenecek | – |
+| Etkinliği mesajla paylaşma | Sunucusu canlıda (göç `036`), telefonda denenecek | – |
 | Fotoğraf gönderme | Sunucusu canlıda (göç `032`), telefonda denenecek | – |
 | Yazıyor göstergesi | Yok | En son, aşağıdaki karara bağlı |
 
@@ -286,8 +286,8 @@ Başlamadan önce: en az bir Android ve bir iPhone'da deneme, Firebase ve Apple 
 
 - **Sessize alma:** kişi, kelime ve hashtag; 24 saat, 7 gün, 30 gün veya süresiz. Karşı tarafa söylenmez. Akış, Keşfet ve bildirimlerde geçerli, kişinin profiline gidince gönderileri görünür. Tek ekrandan yönetilir.
 - **Gönderi bildirimlerini kapatma:** gönderi izleme hazır, kendi gönderin için de çalışacak hâle gelir.
-- **Koleksiyonlar:** ad, kapak, taşıma, silme. Kaydet düğmesi tek dokunuşta kaydeder, basılı tutunca koleksiyon sorar. Bir gönderi birden çok koleksiyonda olabilir. Koleksiyon silinince gönderiler "Kaydedilenler"de kalır. Yalnızca sahibi görür.
-- **Profil:** arşiv ve yeniden paylaşımlar hazır. Eklenecek: profil fotoğrafını büyütme ve bağlantı kopyalama. Medya sekmesi eklenmez, sekmeler Gönderiler ve Yanıtlar olarak kalır.
+- **Koleksiyonlar (sunucusu 27 Aralık 2026'da canlıya yüklendi, göç `037`, telefonda denenecek):** ad, kapak, taşıma, silme. Kaydet düğmesi tek dokunuşta kaydeder, basılı tutunca koleksiyon sorar. Bir gönderi birden çok koleksiyonda olabilir. Koleksiyon silinince gönderiler "Kaydedilenler"de kalır. Yalnızca sahibi görür.
+- **Profil:** arşiv ve yeniden paylaşımlar hazır. Profil fotoğrafını büyütme ve bağlantı kopyalama yazıldı, telefonda denenecek. Medya sekmesi eklenmez, sekmeler Gönderiler ve Yanıtlar olarak kalır.
 
 ### Paket 9 — Etkinlikler (Aşama 8)
 
@@ -313,13 +313,14 @@ Başlamadan önce: en az bir Android ve bir iPhone'da deneme, Firebase ve Apple 
 
 #### 9B — Sosyal
 
-- **Akışta etkinlik kartı:** gönderiye etkinlik eklenir, karttan katılınır.
+- **Akışta etkinlik kartı (27 Aralık 2026'da yazıldı, sunucu tarafı canlıda):** yaklaşan etkinlikler, ikinci el ve ders arkadaşı ilanları Kampüs akışında yayınlandıkları sırada görünür, etkinliğe karttan katılınır. Kayıp eşya ve kulüp duyuruları zaten gönderidir. Etkinlik, alt çubuktaki + menüsünden oluşturulur. **Eksik:** gönderiye etkinlik eklemek.
 - **Davet:** aynı kampüsteki kişiler davet edilir. Kişi başına günlük sınır vardır, engelleyen kişiye davet gitmez.
 - **"İlgileniyorum":** kontenjandan yer almaz, kişi isterse hatırlatma alır.
-- **Sorular:** etkinlik sayfasında soru ve cevap. Yorum altyapısı kullanılır, ikinci bir sistem kurulmaz.
+- **Sorular (27 Aralık 2026'da yazıldı, sunucu tarafı canlıda):** etkinlik detayındaki "Yorumlar" satırı açılır. Gönderilerle aynı yorum altyapısı kullanılır (göç `035`). Soru düzenleyene, yanıt soruyu sorana bildirilir. Yanıtlar her yerde yorumun altında açılır, yorum sıralama seçenekleri kaldırıldı.
 - **Onaylı katılım:** düzenleyen istekleri kabul veya reddeder.
 - **Gizlilik:** katılımcı listesini düzenleyen kapatabilir. Kişi adını gizleyerek katılabilir, düzenleyen yine görür ve bu katılırken söylenir.
-- **Listeler:** "Bugün", "Bu hafta", "Arkadaşların gidiyor", "Katıldıklarım" ve "Düzenlediklerim".
+- **Listeler:** Etkinlikler sayfası yalnızca kategori ve zamana göre süzülür. Katılınan ve düzenlenen etkinlikler Etkinlikler sayfasının "Etkinliklerim" sekmesinde (27 Aralık 2026'da yazıldı, sunucu tarafı canlıda).
+- **Kimler gidiyor (27 Aralık 2026'da yazıldı, sunucu tarafı canlıda):** etkinlik detayındaki kişi sayısı katılanların listesini açar, takip edilenler önce gelir. Bekleyenler listelenmez, katılmadan önce adın görüneceği yazılır. Etkinliği oluşturan kendi etkinliğine katılamaz.
 
 **Bitti sayılır:** akıştaki karttan katılınıyor, onay bekleyen kişi sonucunu bildirimle öğreniyor ve adını gizleyen kişi diğer katılımcılara görünmüyor.
 
@@ -336,7 +337,7 @@ Başlamadan önce: en az bir Android ve bir iPhone'da deneme, Firebase ve Apple 
 ### Paket 10 — Kampüs yaşamı (Aşama 8)
 
 - **Kulüpler:** yönetimin onayladığı kulüp sayfası, kulüp adına gönderi ve etkinlik, takip. **Sunucu tarafı 26 Aralık 2026'da canlıya yüklendi (`028`–`031`), telefonda henüz denenmedi:** kayıtta Öğrenci/Kulüp seçimi, kulübün ayrı hesabı, onay bekleme ekranı, kulüp sayfası, yönetici ve editör rolleri, "Yönet" ekranı, akışta kulüp adıyla duyuru, takipçilere bildirim, `bin/clubs.php` ile onay. Aynı telefonda beş hesaba kadar geçiş de yazıldı. **Sırada:** aynı telefonda birden çok hesabın bildirimleri.
-- **İkinci el:** fotoğraf, fiyat, durum, "Satıldı", 30 gün sonra kendiliğinden kapanma, satıcıya mesaj. Uygulama içinde ödeme yok. Yasaklı ürün listesi ve güvenli buluşma uyarısı var.
+- **İkinci el:** ilanda renkli simge, yanında başlık, fiyat ve durum, altında açıklama, en altta fotoğraf görünür. Kayıp eşya gönderisinin üstünde de durumunu söyleyen simgeli bir satır vardır. Fotoğraf, fiyat, durum, "Satıldı", 30 gün sonra kendiliğinden kapanma, satıcıya mesaj. Uygulama içinde ödeme yok. Yasaklı ürün listesi ve güvenli buluşma uyarısı var.
 - **Ders arkadaşı:** ders kodu ve amaç, isteyenler mesajla ulaşır. Listede görünmek isteğe bağlı.
 - **Kayıp eşya bölümü:** Paket 1'deki gönderilerin ayrı görünümü. İkinci bir sistem kurulmaz.
 

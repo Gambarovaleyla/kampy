@@ -26,6 +26,7 @@ assert.deepEqual(commentActions(false, true), ['pin', 'report', 'delete']);
 assert.deepEqual(commentActions(false, false), ['report']);
 assert.deepEqual(commentActions(false, true, true), ['accept', 'pin', 'report', 'delete']);
 assert.deepEqual(commentActions(false, false, true), ['report']);
+assert.deepEqual(commentActions(false, true, false, true), ['report', 'delete']);
 assert.equal(postLink(id), 'https://lulusolutions.com.tr/backend/kampy/p/' + id);
 assert.equal(profileLink(id), 'https://lulusolutions.com.tr/backend/kampy/u/' + id);
 assert.equal(linkedPost('kampy://post/' + id), id);
@@ -34,13 +35,13 @@ assert.equal(linkedPost(postLink(id)), id);
 for (const invalid of [null, undefined, profileLink(id), 'kampy://post/0', 'kampy://post/1?author=2', 'kampy://post/1/2', postLink('0'), postLink('1/2'), 'https://example.org/backend/kampy/p/2']) {
   assert.equal(linkedPost(invalid), undefined);
 }
-assert.deepEqual(postActions(true, false), ['edit', 'pin', 'comments', 'send', 'share', 'copy', 'archive', 'delete']);
+assert.deepEqual(postActions(true, false), ['edit', 'pin', 'comments', 'send', 'collect', 'share', 'copy', 'archive', 'delete']);
 assert.deepEqual(postActions(true, true), ['restore', 'edit', 'delete']);
 assert.ok(!postActions(true, false, false, 'manage').includes('pin'));
 assert.ok(postActions(false, false, false, 'manage').includes('delete') && !postActions(false, false, false, 'other').includes('delete'));
-assert.deepEqual(postActions(false, false), ['send', 'share', 'copy', 'report']);
+assert.deepEqual(postActions(false, false), ['send', 'collect', 'share', 'copy', 'report']);
 assert.deepEqual(postActions(false, true), []);
-assert.deepEqual(postActions(false, false, true), ['pin', 'send', 'share', 'copy', 'report']);
+assert.deepEqual(postActions(false, false, true), ['pin', 'send', 'collect', 'share', 'copy', 'report']);
 assert.equal(linkedProfile(profileLink(id)), id);
 for (const invalid of [null, undefined, 'kampy://profile/0', 'kampy://profile/-1', 'kampy://profile/1?author=2', 'https://example.org/profile/2']) {
   assert.equal(linkedProfile(invalid), undefined);

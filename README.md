@@ -77,6 +77,10 @@ Bu boş veritabanına sırasıyla şu SQL dosyalarını uygula:
 31. `src/backend/database/031_club_memberships.sql` (onaylı kulüp üyeliği, üyelere özel duyuru ve etkinlik)
 32. `src/backend/database/032_message_extras.sql` (mesaja yanıt, fotoğraf ve paylaşılan gönderi; güncel PHP dosyalarından önce uygulanmalıdır)
 33. `src/backend/database/033_place_names.sql` (başlangıç mekânlarının adlarındaki Türkçe harfler)
+34. `src/backend/database/034_activity_places.sql` (etkinliğin haritadan seçilen yeri; güncel PHP dosyalarından önce uygulanmalıdır)
+35. `src/backend/database/035_comment_threads.sql` (etkinlik yorumları ve yorumun altındaki yanıtlar; güncel PHP dosyalarından önce uygulanmalıdır)
+36. `src/backend/database/036_message_events.sql` (mesajda paylaşılan etkinlik; güncel PHP dosyalarından önce uygulanmalıdır)
+37. `src/backend/database/037_message_requests_collections.sql` (mesaj istekleri, sohbeti sessize alma ve koleksiyonlar; güncel PHP dosyalarından önce uygulanmalıdır)
 
 `028_clubs.sql`, `029_club_accounts.sql`, `030_activity_notifications.sql` ve `031_club_memberships.sql`, güncel PHP dosyalarından önce uygulanmalıdır. Kulüp, kayıt ekranında kendi e-postası ve şifresiyle hesap açar. E-posta kodu yalnızca adresi doğrular; kampüs içeriği başvuru onaylanana kadar kapalıdır. Kulüp hesabı duyuru, etkinlik ve yorum paylaşır, sayfayı ve ekibi yönetir; öğrencilere mesaj yazamaz, kimseyi takip edemez, ilan veremez ve kişi aramasında çıkmaz. Ekipteki öğrenciler kendi hesabıyla çalışır: yönetici sayfayı düzenler ve paylaşım yapar, editör yalnızca duyuru ve etkinlik paylaşır. Kulüp her duyuru ve etkinlikte "Herkes" veya "Sadece kulüp üyeleri" seçer. Öğrenci kulüp sayfasından üyelik ister, kulüp veya yöneticisi onaylar; takip etmek üyelik sayılmaz. Etkinliği düzenleyen (kulüp etkinliğinde kulüp hesabı ve ekibi) saati, yeri ve kontenjanı değiştirebilir veya etkinliği iptal edebilir; katılanlara ve bekleyenlere bildirim gider, hatırlatmalar yeni saate taşınır. Üyelere özel paylaşımı yalnızca onaylı üyeler ve ekip görür; bu paylaşımlar yeniden paylaşılamaz ve alıntılanamaz. E-postasını doğrulamış başvurulara `php src/backend/bin/clubs.php list` ile bakılır. `approve <id>` sayfayı açar, `reject <id> "<neden>"` başvuruyu geri çevirir veya açık sayfayı kapatır; sonuç kulübe e-postayla gider. Kulübün yönetimi değişince `email <id> <yeni adres>` hesabı yeni adrese taşır, eski şifreyi ve oturumları kapatır. Yeni yönetim "Şifremi unuttum" ile şifresini belirler.
 
@@ -165,25 +169,28 @@ Kesinti sonrası kurtarmayı etkinleştirmek için önce `src/backend/src/AuthSe
 | GET / POST | `/api/v1/feedback` | Oturum (kişinin kendi mesajları) |
 | GET | `/api/v1/notifications`, `/api/v1/notifications/count` | Doğrulanmış öğrenci (bildirim kutusu ve okunmamış sayı; `unread_messages` yeni mesajı olan sohbet sayısıdır). Kutu 30'arlı gelir, `next_cursor` değeri `before` olarak gönderilir |
 | GET | `/api/v1/search` | Doğrulanmış öğrenci. `q` (2-64 karakter) ile kendi kampüsündeki kişiler ve etiketler; `q` yoksa son 30 günün popüler etiketleri ve takip önerileri |
-| GET | `/api/v1/places` | Doğrulanmış öğrenci. `q` ile arama, boşsa `recent` (son kullandıkların) ve popüler mekânlar. Yalnızca kendi üniversitesi |
-| POST | `/api/v1/places` | Mekân önerisi: `name`, `kind`, isteğe bağlı `campus`. Aynı ad varsa var olan mekân döner. Üç farklı öğrenci kullanınca herkesin listesine girer |
+| GET | `/api/v1/places` | Doğrulanmış öğrenci. `q` ile arama, boşsa `recent` (son kullandıkların) ve popüler konumlar. Yalnızca haritadan seçilmiş yerler ve yalnızca kendi üniversitesi. Bir yer, üç farklı öğrenci kullanınca popüler listesine girer |
+| POST | `/api/v1/places` | Eski uygulama sürümleri için: `name`, `kind`, isteğe bağlı `campus` ile mekân. Aynı ad varsa var olan mekân döner. Haritada olmadığı için listelerde çıkmaz |
 | GET | `/api/v1/places/map` | `q` ile gerçek yerleri haritada arar: anahtar varsa Apple Haritalar, yoksa veya yanıt gelmezse OpenStreetMap (`source`). Ad, adres, koordinat, kampüse uzaklık ve eklemek için `token` döner. `picture=1` ile Apple haritasının imzalı resim adresleri de gelir (`map_image`). Evler ve sokaklar çıkmaz |
 | POST | `/api/v1/places/map` | Arama sonucundaki `token` ile yeri ekler. Aynı yer daha önce eklendiyse o döner |
 | GET | `/api/v1/place` | `id` ile mekânın adı, türü, binanın koordinatı ve gönderi sayısı. Gönderileri `/api/v1/feed?place=<id>&order=newest` veya `order=popular` ile gelir |
 | GET | `/api/v1/search/posts` | Doğrulanmış öğrenci. `q` içindeki bütün kelimeleri içeren kampüs gönderileri, `before` ile sayfalanır |
-| GET | `/api/v1/conversations` | Doğrulanmış öğrenci (kendi sohbetleri, son mesajı en yeni olan önce) |
-| GET / POST | `/api/v1/messages` | Doğrulanmış öğrenci. `user_id` ile aynı kampüsten bir öğrenciyle sohbet. `can_message` karşı tarafın mesaj iznini verir |
+| GET | `/api/v1/conversations` | Doğrulanmış öğrenci (kendi sohbetleri, son mesajı en yeni olan önce). `requests=1` takip edilmeyen kişilerden gelen ve henüz kabul edilmeyen sohbetleri verir |
+| POST | `/api/v1/messages/accept`, `/api/v1/messages/mute` | Mesaj isteğini kabul etme; sohbeti `hours` ile sessize alma (`8`, `168`, süresiz için `null`, açmak için `0`) |
+| GET / POST | `/api/v1/collections` | Kendi koleksiyonları (`post_id` verilirse hangisinde olduğu), `name` ile yenisini açma, `id` ile adını değiştirme. İçindeki gönderiler `/api/v1/feed?view=saved&collection=<id>` ile gelir |
+| POST | `/api/v1/collections/post`, `/api/v1/collections/delete` | Gönderiyi koleksiyona ekleme veya çıkarma (`added`), koleksiyonu silme. Gönderiler kaydedilenlerde kalır |
+| GET / POST | `/api/v1/messages` | Doğrulanmış öğrenci. `user_id` ile aynı kampüsten bir öğrenciyle sohbet. `can_message` karşı tarafın mesaj iznini verir. Gönderirken `post_id` veya `activity_id` mesaja bir gönderi ya da yaklaşan bir etkinlik ekler |
 | POST | `/api/v1/messages/read`, `/api/v1/messages/clear` | Doğrulanmış öğrenci (okundu işaretleme, sohbeti yalnızca kendi listesinden silme) |
 | POST | `/api/v1/messages/delete`, `/api/v1/messages/report` | Kendi mesajını iki taraf için silme, karşı tarafın mesajını şikâyet etme |
 | POST | `/api/v1/notifications/read`, `/api/v1/notifications/read-all` | Doğrulanmış öğrenci (okundu işaretleme) |
 | POST | `/api/v1/notifications/device`, `/api/v1/notifications/device/remove` | Doğrulanmış öğrenci (cihaz kaydı) |
-| GET | `/api/v1/feed` | Doğrulanmış öğrenci. `author` ile profil, `view=media` ile fotoğraflar, `view=saved`, `view=liked` ve `view=archive` ile yalnızca kendi listeleri. Yeniden paylaşımlar özgün gönderinin tamamını `original` alanında taşır; gönderi gizlendiyse veya silindiyse alan `null` olur. `category` ile kategori, sorularda `state=open` veya `state=solved` ile cevap durumu süzülür. `quotes` ile bir gönderinin görünür alıntıları listelenir; gönderilerdeki `quote_count` bunların sayısıdır. Süreli gönderinin bitişi `expires_at` alanındadır, seçilebilen süreler `durations` ile gelir |
+| GET | `/api/v1/feed` | Doğrulanmış öğrenci. Süzgeçsiz kampüs akışında `events` (yaklaşan etkinlikler) ve `listings` (açık ikinci el ve ders arkadaşı ilanları) da gelir; her sayfa kendi zaman aralığında yayınlananları taşır. `author` ile profil, `view=media` ile fotoğraflar, `view=saved`, `view=liked` ve `view=archive` ile yalnızca kendi listeleri. Yeniden paylaşımlar özgün gönderinin tamamını `original` alanında taşır; gönderi gizlendiyse veya silindiyse alan `null` olur. `category` ile kategori, sorularda `state=open` veya `state=solved` ile cevap durumu süzülür. `quotes` ile bir gönderinin görünür alıntıları listelenir; gönderilerdeki `quote_count` bunların sayısıdır. Süreli gönderinin bitişi `expires_at` alanındadır, seçilebilen süreler `durations` ile gelir |
 | GET | `/api/v1/people` | Takipçi ve takip listeleri, yalnızca kendi engellediği kişiler |
-| GET | `/api/v1/replies` | `post_id` veya `author` ile liste. `sort` için `newest` (varsayılan), `oldest` veya `popular`. Sonraki sayfada `next_cursor` değerini `before` olarak gönder. `mentions`, yorumda etiketlenen ve görülebilen üyeleri kullanıcı adı ve kimlikle verir. `post_author` gönderinin sahibidir. `post_id` ile birlikte `only` tek bir yorumu verir |
-| POST | `/api/v1/replies` | `post_id`, `body` (1–1000 karakter) ve isteğe bağlı aynı gönderiden `parent_id` |
+| GET | `/api/v1/replies` | `post_id`, `activity_id` (etkinlik) veya `author` ile liste. `threads=1` yalnızca en üstteki yorumları `reply_count` ile, `under=<yorum>` bir yorumun yanıtlarını yazıldıkları sırayla verir. Bunları göndermeyen eski uygulama sürümleri düz liste alır ve `sort` kullanabilir: `newest` (varsayılan), `oldest` veya `popular`. Sonraki sayfada `next_cursor` değerini `before` olarak gönder. `mentions`, yorumda etiketlenen ve görülebilen üyeleri kullanıcı adı ve kimlikle verir. `post_author` gönderinin sahibidir. `post_id` ile birlikte `only` tek bir yorumu verir |
+| POST | `/api/v1/replies` | `post_id` veya `activity_id`, `body` (1–1000 karakter) ve isteğe bağlı aynı gönderiden veya etkinlikten `parent_id` |
 | POST | `/api/v1/replies/like` | `comment_id` ve `liked` (true veya false) |
 | POST | `/api/v1/replies/edit` | Yorum yazarı, `comment_id` ve `body` |
-| POST | `/api/v1/replies/delete` | Yorum yazarı veya gönderi sahibi, `comment_id`. Yanıtlar kalır, silinmiş alıntılar gizlenir |
+| POST | `/api/v1/replies/delete` | Yorum yazarı, gönderi sahibi veya etkinliği düzenleyen, `comment_id`. Yanıtlar kalır, silinmiş alıntılar gizlenir |
 | POST | `/api/v1/replies/pin` | Gönderi sahibi, `comment_id` ve `pinned`. Gönderi başına bir sabit yorum |
 | POST | `/api/v1/replies/accept` | Soruyu soran, `comment_id` ve `accepted`. Soru başına bir doğru cevap |
 | POST | `/api/v1/posts/item` | Kayıp eşya gönderisinin sahibi, `post_id` ve `item_status` (`lost`, `found` veya `returned`) |
@@ -201,7 +208,8 @@ Kesinti sonrası kurtarmayı etkinleştirmek için önce `src/backend/src/AuthSe
 | POST | `/api/v1/posts/archive` | Sahibi, `post_id` ve `archived` (true veya false). `false`, süreli bir gönderinin süresini de kaldırır |
 | POST | `/api/v1/posts/delete` | Sahibi, `post_id` |
 | POST | `/api/v1/posts/report` | Başka bir üyenin görünür gönderisi, `post_id` ve `reason` (3–500 karakter) |
-| GET | `/api/v1/activities` | Doğrulanmış öğrenci |
+| GET | `/api/v1/activities` | Doğrulanmış öğrenci. `mine=1` yalnızca katıldığı, sırada beklediği veya düzenlediği yaklaşan etkinlikleri verir |
+| GET | `/api/v1/activities/people` | `activity_id` ile etkinliğe katılanlar, takip edilenler önce. Bekleme listesi verilmez. Sonraki sayfa için son üyenin kimliğini `before` olarak gönder |
 
 Kampy yalnızca kampüs içidir: akış, gönderiler ve etkinlikler sadece öğrencinin kendi üniversitesindeki öğrencilere görünür; Türkiye geneli bir kapsam yoktur. Üniversite istemciden alınmaz, doğrulanmış üyelikten gelir. Kayıt formu `POST /api/v1/auth/student-email/check` ile adresin üniversitesini kayıttan önce gösterir; bu uç hesabın var olup olmadığını söylemez. Kayıt ilk öğrenci e-posta kodunu kendisi gönderir; kod uçları bekleme süresini `retry_after` ile bildirir. Oturumlar kısa ömürlü erişim belirteci ve her yenilemede değişen refresh token kullanır. Belirteçler veritabanında hash olarak tutulur.
 

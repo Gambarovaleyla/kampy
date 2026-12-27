@@ -5,7 +5,8 @@ export function newerId(a: string, b: string) {
   return a.length === b.length ? a > b : a.length > b.length;
 }
 
-const emptied = <T extends Omit<Message, 'post' | 'reply_to'>>(row: T): T => ({ ...row, body: null, image_key: null, post_id: null, post: null, removed: true });
+const emptied = <T extends Omit<Message, 'post' | 'event' | 'reply_to'>>(row: T): T =>
+  ({ ...row, body: null, image_key: null, post_id: null, post: null, activity_id: null, event: null, removed: true });
 
 /** A deleted message is also emptied where someone answered it. */
 export function withRemoved(rows: Message[], id: string): Message[] {
@@ -13,8 +14,8 @@ export function withRemoved(rows: Message[], id: string): Message[] {
 }
 
 /** One line about a message, for the list of chats and for answers. */
-export function summary(row: Pick<Message, 'body' | 'removed' | 'image_key' | 'post_id'>) {
-  return row.removed ? 'Mesaj silindi' : row.body || (row.image_key ? 'Fotoğraf' : row.post_id ? 'Gönderi' : '');
+export function summary(row: Pick<Message, 'body' | 'removed' | 'image_key' | 'post_id' | 'activity_id'>) {
+  return row.removed ? 'Mesaj silindi' : row.body || (row.image_key ? 'Fotoğraf' : row.post_id ? 'Gönderi' : row.activity_id ? 'Etkinlik' : '');
 }
 
 /** Only the newest message can say it: an answer already shows that everything before was read. */

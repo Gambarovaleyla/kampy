@@ -71,7 +71,7 @@ try {
     }
     $route = $method . ' ' . $path;
     $campusRoutes = [
-        'POST /api/v1/activities', 'POST /api/v1/activities/participation', 'POST /api/v1/activities/edit', 'POST /api/v1/activities/cancel', 'GET /api/v1/clubs', 'POST /api/v1/clubs/follow',
+        'POST /api/v1/activities', 'GET /api/v1/activities/people', 'POST /api/v1/activities/participation', 'POST /api/v1/activities/edit', 'POST /api/v1/activities/cancel', 'GET /api/v1/clubs', 'POST /api/v1/clubs/follow',
         'GET /api/v1/club', 'POST /api/v1/clubs/edit', 'POST /api/v1/clubs/team',
         'POST /api/v1/clubs/join', 'GET /api/v1/clubs/members', 'POST /api/v1/clubs/members',
         'GET /api/v1/board', 'POST /api/v1/board', 'POST /api/v1/board/close',
@@ -83,6 +83,8 @@ try {
         'GET /api/v1/suggestions', 'GET /api/v1/search', 'GET /api/v1/search/posts',
         'GET /api/v1/places', 'POST /api/v1/places', 'GET /api/v1/place', 'GET /api/v1/places/map', 'POST /api/v1/places/map',
         'GET /api/v1/conversations', 'GET /api/v1/messages', 'POST /api/v1/messages', 'POST /api/v1/messages/read',
+        'POST /api/v1/messages/accept', 'POST /api/v1/messages/mute',
+        'GET /api/v1/collections', 'POST /api/v1/collections', 'POST /api/v1/collections/delete', 'POST /api/v1/collections/post',
         'POST /api/v1/messages/clear', 'POST /api/v1/messages/delete', 'POST /api/v1/messages/report',
         'POST /api/v1/posts/watch',
         'POST /api/v1/posts/undo',
@@ -315,6 +317,18 @@ try {
                 respond($campus->sendMessage($viewer, Request::json(1450000)), 201);
             case 'POST /api/v1/messages/read':
                 respond($campus->readMessages($viewer, Request::json()));
+            case 'POST /api/v1/messages/accept':
+                respond($campus->acceptChat($viewer, Request::json()));
+            case 'POST /api/v1/messages/mute':
+                respond($campus->muteChat($viewer, Request::json()));
+            case 'GET /api/v1/collections':
+                respond($campus->collections($viewer, $_GET));
+            case 'POST /api/v1/collections':
+                respond($campus->saveCollection($viewer, Request::json()), 201);
+            case 'POST /api/v1/collections/delete':
+                respond($campus->deleteCollection($viewer, Request::json()));
+            case 'POST /api/v1/collections/post':
+                respond($campus->collect($viewer, Request::json()));
             case 'POST /api/v1/messages/clear':
                 respond($campus->clearChat($viewer, Request::json()));
             case 'POST /api/v1/messages/delete':
@@ -338,9 +352,11 @@ try {
             case 'POST /api/v1/posts':
                 respond($campus->createPost($viewer, Request::json(5650000)), 201);
             case 'GET /api/v1/activities':
-                respond(['activities' => $campus->activities($viewer), 'clubs' => $campus->clubs($viewer)]);
+                respond(['activities' => $campus->activities($viewer, mine: isset($_GET['mine']), only: $_GET['activity_id'] ?? null), 'clubs' => $campus->clubs($viewer)]);
             case 'POST /api/v1/activities':
                 respond($campus->createActivity($viewer, Request::json()), 201);
+            case 'GET /api/v1/activities/people':
+                respond($campus->participants($viewer, $_GET));
             case 'POST /api/v1/activities/participation':
                 respond($campus->participate($viewer, Request::json()));
             case 'POST /api/v1/activities/edit':

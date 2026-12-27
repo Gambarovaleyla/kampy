@@ -63,14 +63,21 @@ export type Message = { id: string; mine: boolean; body: string | null; removed:
   /** From here on missing on servers that only know text. */
   image_key?: string | null; post_id?: string | null;
   /** Null although there is a `post_id`: the post is gone, or not for this reader. */
-  post?: Post['source']; reply_to?: Omit<Message, 'post' | 'reply_to'> | null };
-export type MessageExtras = { image?: string; post_id?: string; reply_to?: string };
-export type Conversation = { person: Person; last: Message; unread_count: number };
+  post?: Post['source']; reply_to?: Omit<Message, 'post' | 'event' | 'reply_to'> | null;
+  /** The same for an event. Missing on servers that only send posts. */
+  activity_id?: string | null; event?: Pick<Activity, 'id' | 'title' | 'starts_at' | 'category' | 'organizer'> | null };
+/** What a message can show besides its text. */
+export type Shared = { post_id: string } | { activity_id: string };
+export type MessageExtras = { image?: string; reply_to?: string } & Partial<{ post_id: string; activity_id: string }>;
+export type Conversation = { person: Person; last: Message; unread_count: number; /** Missing on servers without muting. */ muted?: boolean };
+/** How long a chat stays silent: hours, null without an end, 0 to hear from it again. */
+export type MuteHours = 0 | 8 | 168 | null;
+export type Collection = { id: string; name: string; /** The newest photo in it. */ image_key: string | null; /** Whether it holds the post that was asked about. */ added: boolean };
 export type FeedbackType = 'suggestion' | 'complaint' | 'bug' | 'support';
 export type Feedback = { id: string; type: FeedbackType; message: string; created_at: string };
 export type FAQ = { question: string; answer: string };
 export type CampusNotification = {
-  post_id?: string | null; id: string; type: string; title: string; body: string; read: boolean; created_at: string;
+  post_id?: string | null; activity_id?: string | null; id: string; type: string; title: string; body: string; read: boolean; created_at: string;
   /** Missing on servers without named notifications. `people` holds the newest three of `total`. */
   /** The club that the notification speaks for. */
   club_id?: string | null;
@@ -80,13 +87,19 @@ export type NotificationInbox = { notifications: CampusNotification[]; unread_co
 export type Person = Pick<User, 'id' | 'display_name' | 'username' | 'avatar_key'>;
 export type PeopleList = 'followers' | 'following' | 'blocked';
 export type PostView = 'posts' | 'saved' | 'liked' | 'archive';
-export type CommentSort = 'newest' | 'oldest' | 'popular';
+/** What is commented on, or whose comments these are. */
+export type CommentTarget = { author: string } | { post_id: string } | { activity_id: string };
 export type Reply = Omit<Person, 'id'> & {
   mentions?: Record<string, string>;
   /** Missing on servers that do not send it yet. */
   post_author?: Pick<Person, 'id' | 'display_name' | 'username'>;
   parent: { id: string; display_name: string; body: string } | null;
   edited_at: string | null; is_post_author: boolean; pinned: boolean; accepted?: boolean; liked: boolean; like_count: number;
+  /** The comment this answer stands under, null for one that starts a thread. Missing on servers without threads, which send one list. */
+  root_id?: string | null;
+  /** The answers under it. Only for the top of a thread. */
+  reply_count?: number;
+  /** Empty for a comment of an event. */
   id: string; author_id: string; post_id: string; original: string; body: string; created_at: string };
 export type SocialProfile = Person & Pick<User, 'bio' | 'cover_key' | 'department_name' | 'study_year'> & {
   post_count: number; follower_count: number; following_count: number; following: boolean;
@@ -101,7 +114,10 @@ export type Timeline = {
   /** The hours that can be chosen for a new post. Missing on servers without timed posts. */
   durations?: number[];
   /** The place of this list, null in other lists. Missing on servers without places. */
-  place?: string | null; view: PostView; posts: Post[]; profile: SocialProfile | null; has_more: boolean };
+  place?: string | null;
+  /** Only in the feed of the whole campus: the upcoming events and the open offers published between its posts. Missing on older servers. */
+  events?: Activity[]; listings?: Listing[];
+  view: PostView; posts: Post[]; profile: SocialProfile | null; has_more: boolean };
 export type LikeTarget = { post_id: string } | { comment_id: string };
 export type Audience = 'everyone' | 'following' | 'followers' | 'mentioned' | 'closed';
 export type FoundPerson = Person & Pick<User, 'department_name'> & { following: boolean };
@@ -141,10 +157,20 @@ export type Post = {
   id: string; author_id: string; username: string | null; liked: boolean; like_count: number; body: string | null; created_at: string; display_name: string };
 export type Activity = {
   id: string; title: string; description: string; starts_at: string; location: string | null;
-  organizer: string; participation: 'joined' | 'waitlisted' | 'pending' | 'left' | null; join_mode: 'open' | 'approval';
+  organizer: string; participation: 'joined' | 'waitlisted' | 'pending' | 'left' | null; join_mode: 'open' | 'approval' | /** Not for this reader, who made it or uses the account of a club. */ 'closed';
+  /** The place on the map behind `location`. Null when the name is only text. */
+  place_id?: string | null;
   category: string; capacity: number | null; participant_count: number; club_id?: string | null; members_only?: boolean;
+  /** How many of them the reader follows. Missing on servers that do not tell who comes. */
+  following_count?: number;
+  /** Missing on servers without comments for events. */
+  comment_count?: number;
+  /** Missing on servers that cannot send an event in a message. */
+  can_send?: boolean;
   /** Missing on servers without editing. */
   can_edit?: boolean;
+  /** Missing on servers that keep the events out of the feed. */
+  created_at?: string;
 };
 export type ClubRole = 'president' | 'manager' | 'editor';
 /** `role` is missing on servers without club pages. */
@@ -156,8 +182,10 @@ export type ClubDraft = { name: string; description: string; note: string };
 export type ClubStatus = ClubDraft & { id: string; state: 'pending' | 'rejected' | 'open'; reason: string | null };
 export type BoardKind = 'market' | 'study' | 'lost_found';
 export type Listing = Omit<Person, 'id'> & { id: string; author_id: string; title?: string; description: string; price_kurus?: number | null;
-  course_code?: string | null; item_status?: ItemStatus; image_key?: string | null; item_condition?: string | null };
-export type ActivityDraft = Pick<Activity, 'title' | 'description' | 'category' | 'starts_at' | 'location' | 'capacity'> & { club_id?: string; members_only?: boolean };
+  course_code?: string | null; item_status?: ItemStatus; image_key?: string | null; item_condition?: string | null;
+  /** Missing for lost items, which are posts. */
+  created_at?: string };
+export type ActivityDraft = Pick<Activity, 'title' | 'description' | 'category' | 'starts_at' | 'location' | 'capacity'> & { place_id?: string; club_id?: string; members_only?: boolean };
 type AuthResult = { user: User; session: Session };
 
 export class ApiError extends Error {
@@ -502,13 +530,35 @@ export const api = {
     const result = await authenticatedRequest<{ unread_count: number; unread_messages?: number }>('/notifications/count');
     return { notifications: result.unread_count, messages: result.unread_messages ?? 0 };
   },
-  async conversations(before?: string) {
-    return authenticatedRequest<{ conversations: Conversation[]; has_more: boolean }>('/conversations' + (before ? '?before=' + encodeURIComponent(before) : ''));
+  async conversations(before?: string, requests = false) {
+    const query = new URLSearchParams();
+    if (requests) query.set('requests', '1');
+    if (before) query.set('before', before);
+    return authenticatedRequest<{ conversations: Conversation[]; has_more: boolean; /** How many strangers wait for an answer. Missing on older servers. */ requests?: number }>('/conversations' + (requests || before ? '?' + query.toString() : ''));
+  },
+  async acceptChat(user_id: string) {
+    return (await authenticatedRequest<{ unread_messages: number }>('/messages/accept', { user_id })).unread_messages;
+  },
+  async muteChat(user_id: string, hours: MuteHours) {
+    return authenticatedRequest<{ muted: boolean; unread_messages: number }>('/messages/mute', { user_id, hours });
+  },
+  async collections(post_id?: string) {
+    return (await authenticatedRequest<{ collections: Collection[] }>('/collections' + (post_id ? '?post_id=' + encodeURIComponent(post_id) : ''))).collections;
+  },
+  async saveCollection(name: string, id?: string) {
+    return authenticatedRequest<Pick<Collection, 'id' | 'name'>>('/collections', { name, id });
+  },
+  async deleteCollection(id: string) {
+    await authenticatedRequest('/collections/delete', { id });
+  },
+  async collect(id: string, post_id: string, added: boolean) {
+    await authenticatedRequest('/collections/post', { id, post_id, added });
   },
   async messages(user_id: string, before?: string) {
     const query = new URLSearchParams({ user_id });
     if (before) query.set('before', before);
-    return authenticatedRequest<{ messages: Message[]; has_more: boolean; can_message: boolean; /** How far the other one has read. Missing on servers that only know text. */ read_id?: string }>('/messages?' + query.toString());
+    return authenticatedRequest<{ messages: Message[]; has_more: boolean; can_message: boolean; /** How far the other one has read. Missing on servers that only know text. */ read_id?: string;
+      /** The reader has not accepted this chat yet. */ request?: boolean; /** The other one has not. */ waiting?: boolean; muted?: boolean }>('/messages?' + query.toString());
   },
   async sendMessage(user_id: string, body: string, extras?: MessageExtras) {
     return (await authenticatedRequest<{ message: Message }>('/messages', { user_id, body, ...extras })).message;
@@ -578,8 +628,9 @@ export const api = {
   },
   /** Posts from the student's own campus only. */
   async feed(author?: string, following = false, before?: string, view: PostView = 'posts', tag?: string,
-    category?: Category, state?: QuestionState): Promise<Timeline> {
+    category?: Category, state?: QuestionState, collection?: string): Promise<Timeline> {
     const query = new URLSearchParams();
+    if (collection) query.set('collection', collection);
     if (category) query.set('category', category);
     if (state) query.set('state', state);
     if (tag) query.set('tag', tag);
@@ -629,9 +680,6 @@ export const api = {
   async place(id: string, picture: boolean) {
     return (await authenticatedRequest<{ place: PlacePage }>('/place?id=' + encodeURIComponent(id) + (picture ? '&picture=1' : ''))).place;
   },
-  async addPlace(name: string, kind: string, campus = '') {
-    return (await authenticatedRequest<{ place: CampusPlace }>('/places', { name, kind, campus })).place;
-  },
   async mapPlaces(term: string, picture: boolean): Promise<MapResults> {
     return authenticatedRequest('/places/map?q=' + encodeURIComponent(term) + (picture ? '&picture=1' : ''));
   },
@@ -672,19 +720,21 @@ export const api = {
     if (before) query.set('before', before);
     return authenticatedRequest<{ people: Person[]; has_more: boolean }>('/people?' + query.toString());
   },
-  async replies(target: { author: string } | { post_id: string }, before?: string, sort: CommentSort = 'newest') {
+  /** The newest threads first, or with `under` the answers of one of them in the order they were written. */
+  async replies(target: CommentTarget, before?: string, under?: string) {
     const query = new URLSearchParams(target);
-    if (sort !== 'newest') query.set('sort', sort);
+    if (under) query.set('under', under);
+    else if (!('author' in target)) query.set('threads', '1');
     if (before) query.set('before', before);
     return authenticatedRequest<{ replies: Reply[]; has_more: boolean; next_cursor: string | null }>('/replies?' + query.toString());
   },
   /** One comment of a post, or nothing when it is no longer there. */
-  async comment(post_id: string, id: string): Promise<Reply | undefined> {
-    const { replies } = await authenticatedRequest<{ replies: Reply[] }>('/replies?' + new URLSearchParams({ post_id, only: id }).toString());
+  async comment(target: CommentTarget, id: string): Promise<Reply | undefined> {
+    const { replies } = await authenticatedRequest<{ replies: Reply[] }>('/replies?' + new URLSearchParams({ ...target, only: id, threads: '1' }).toString());
     return replies.find(reply => reply.id === id);
   },
-  async reply(post_id: string, body: string, parent_id?: string) {
-    return authenticatedRequest<{ id: string }>('/replies', { post_id, body, parent_id });
+  async reply(target: CommentTarget, body: string, parent_id?: string) {
+    return authenticatedRequest<{ id: string }>('/replies', { ...target, body, parent_id });
   },
   async likeComment(comment_id: string, liked: boolean) {
     await authenticatedRequest('/replies/like', { comment_id, liked });
@@ -762,8 +812,18 @@ export const api = {
     category?: Category; item_status?: ItemStatus; expires_in?: number; club_id?: string; members_only?: boolean }): Promise<void> {
     await authenticatedRequest('/posts', { body, images, ...options });
   },
-  async campusLife() {
-    return authenticatedRequest<{ activities: Activity[]; clubs?: Club[] }>('/activities');
+  /** `mine` leaves only the events the reader comes to or manages. Older servers ignore it and send all of them. */
+  async campusLife(mine = false) {
+    return authenticatedRequest<{ activities: Activity[]; clubs?: Club[] }>('/activities' + (mine ? '?mine=1' : ''));
+  },
+  /** Undefined when the event began, was cancelled, or is not for this student. */
+  async activity(id: string): Promise<Activity | undefined> {
+    return (await authenticatedRequest<{ activities: Activity[] }>('/activities?activity_id=' + encodeURIComponent(id))).activities[0];
+  },
+  async participants(activity_id: string, before?: string) {
+    const query = new URLSearchParams({ activity_id });
+    if (before) query.set('before', before);
+    return authenticatedRequest<{ people: Person[]; has_more: boolean }>('/activities/people?' + query.toString());
   },
   async createActivity(activity: ActivityDraft) {
     return authenticatedRequest<{ id: string }>('/activities', activity);

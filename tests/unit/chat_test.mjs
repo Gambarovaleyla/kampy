@@ -25,6 +25,8 @@ assert.ok(answered[1].removed && answered[1].image_key === null && answered[1].r
 assert.equal(summary(row(1, { image_key: 'a' })), 'm1');
 assert.equal(summary(row(1, { body: '', image_key: 'a' })), 'Fotoğraf');
 assert.equal(summary(row(1, { body: '', post_id: '3' })), 'Gönderi');
+assert.equal(summary(row(1, { body: '', activity_id: '3' })), 'Etkinlik');
+assert.equal(withRemoved([row(1, { activity_id: '3', event: { id: '3' } })], '1')[0].event, null);
 assert.equal(summary(row(1, { body: null, removed: true })), 'Mesaj silindi');
 assert.ok(seen([row(10, { mine: true })], '10') && seen([row(9, { mine: true })], '10'));
 assert.ok(!seen([row(10, { mine: true })], '9') && !seen([row(10)], '10') && !seen([row(10, { mine: true })]) && !seen([], '1'));

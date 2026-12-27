@@ -64,15 +64,22 @@ $db->exec("PRAGMA foreign_keys = ON;
     CREATE TABLE post_media(post_id INTEGER, storage_key TEXT, media_type TEXT, position INTEGER DEFAULT 0);
     CREATE TABLE post_likes(post_id INTEGER, user_id INTEGER, PRIMARY KEY(post_id, user_id));
     CREATE TABLE saved_posts(user_id INTEGER, post_id INTEGER);
+    CREATE TABLE post_collections(id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT);
+    CREATE TABLE post_collection_items(collection_id INTEGER, post_id INTEGER);
     CREATE TABLE post_tags(post_id INTEGER, tag TEXT);
     CREATE TABLE post_mentions(post_id INTEGER, user_id INTEGER, handle TEXT, PRIMARY KEY(post_id, user_id));
     CREATE TABLE post_watches(post_id INTEGER, user_id INTEGER, PRIMARY KEY(post_id, user_id));
     CREATE TABLE comments(id INTEGER PRIMARY KEY, post_id INTEGER, author_id INTEGER, body TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, removed_at TEXT,
-        parent_id INTEGER, edited_at TEXT);
+        parent_id INTEGER, edited_at TEXT, activity_id INTEGER, root_id INTEGER);
     CREATE TABLE comment_likes(comment_id INTEGER, user_id INTEGER, PRIMARY KEY(comment_id, user_id));
+    CREATE TABLE activity_categories(id INTEGER PRIMARY KEY,slug TEXT,name TEXT);
+    INSERT INTO activity_categories VALUES(1,'sports','Spor');
+    CREATE TABLE listings(id INTEGER PRIMARY KEY,author_id INTEGER,university_id INTEGER,category TEXT,title TEXT,description TEXT,
+        price_kurus INTEGER,item_condition TEXT,course_code TEXT,expires_at TEXT,status TEXT DEFAULT 'open',sold_at TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE listing_media(id INTEGER PRIMARY KEY,listing_id INTEGER,storage_key TEXT);
     CREATE TABLE activities(id INTEGER PRIMARY KEY,organizer_id INTEGER,university_id INTEGER,category_id INTEGER,title TEXT,description TEXT,
         location TEXT,starts_at TEXT,capacity INTEGER,club_id INTEGER,members_only INTEGER DEFAULT 0,created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-        status TEXT DEFAULT 'scheduled',join_mode TEXT DEFAULT 'open',last_queue_no INTEGER DEFAULT 0);
+        status TEXT DEFAULT 'scheduled',join_mode TEXT DEFAULT 'open',last_queue_no INTEGER DEFAULT 0,place_id INTEGER);
     CREATE TABLE activity_participants(activity_id INTEGER,user_id INTEGER,status TEXT,queue_no INTEGER,joined_at TEXT DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY(activity_id,user_id));
     CREATE TABLE notifications(id INTEGER PRIMARY KEY, user_id INTEGER, type TEXT, data TEXT, source_post_id INTEGER, source_comment_id INTEGER DEFAULT 0,
@@ -83,7 +90,7 @@ $db->exec("PRAGMA foreign_keys = ON;
     CREATE TABLE notification_settings(user_id INTEGER, kind TEXT, audience TEXT, PRIMARY KEY(user_id, kind));
     CREATE TABLE notification_push_jobs(notification_id INTEGER REFERENCES notifications(id) ON DELETE CASCADE, device_token_id INTEGER REFERENCES device_tokens(id) ON DELETE CASCADE, status TEXT DEFAULT 'queued',
         attempts INTEGER DEFAULT 0, ticket_id TEXT, next_attempt_at TEXT, revision INTEGER DEFAULT 0, PRIMARY KEY(notification_id, device_token_id));
-    CREATE TABLE conversation_members(conversation_id INTEGER, user_id INTEGER, last_read_id INTEGER DEFAULT 0, cleared_id INTEGER DEFAULT 0);
+    CREATE TABLE conversation_members(conversation_id INTEGER, user_id INTEGER, last_read_id INTEGER DEFAULT 0, cleared_id INTEGER DEFAULT 0, accepted INTEGER DEFAULT 0, muted_until TEXT);
     CREATE TABLE messages(id INTEGER PRIMARY KEY, conversation_id INTEGER, sender_id INTEGER, removed_at TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, image_key TEXT);
     CREATE TABLE message_push_jobs(conversation_id INTEGER, device_token_id INTEGER, message_id INTEGER, status TEXT DEFAULT 'queued', attempts INTEGER DEFAULT 0,
         ticket_id TEXT, next_attempt_at TEXT, PRIMARY KEY(conversation_id, device_token_id));

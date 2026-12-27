@@ -85,8 +85,35 @@ try {
     $event = request('/activities', 201, ['category'=>'sports','title'=>'Kampüs koşusu','location'=>'Kapı',
         'starts_at'=>gmdate('Y-m-d\\TH:i:s\\Z',time()+172800),'capacity'=>1,'university_id'=>$universities[1]], $changed)['data'];
     $seat = ['activity_id'=>$event['id'],'join'=>true];
+    request('/activities/participation',409,$seat,$changed);
+    check(array_column(request('/activities',200,null,$changed)['data']['activities'],'join_mode','id')[$event['id']]==='closed');
     check(request('/activities/participation',200,$seat,$second)['data']['participation']==='joined');
     check(request('/activities/participation',200,$seat,$muted)['data']['participation']==='waitlisted');
+    $coming = '/activities/people?activity_id=' . $event['id'];
+    check(array_column(request($coming,200,null,$changed)['data']['people'],'id')===[(string)$ids[1]]);
+    request($coming,404,null,$other);
+    request($coming,404,null,$blocked);
+    $own = fn(string $token): array => array_column(request('/activities?mine=1',200,null,$token)['data']['activities'],'id');
+    check($own($changed)===[$event['id']] && $own($second)===[$event['id']] && $own($muted)===[$event['id']] && $own($other)===[]);
+    $talk = '/replies?activity_id=' . $event['id'];
+    $question = request('/replies',201,['activity_id'=>$event['id'],'body'=>'Ne getirelim?'],$second)['data']['id'];
+    check(request('/notifications',200,null,$changed)['data']['notifications'][0]['type']==='event_comment');
+    $reply = request('/replies',201,['activity_id'=>$event['id'],'body'=>'Su','parent_id'=>$question],$changed)['data']['id'];
+    check(array_column(request($talk . '&threads=1',200,null,$second)['data']['replies'],'reply_count','id')===[$question=>1]);
+    check(array_column(request($talk . '&under=' . $question,200,null,$second)['data']['replies'],'is_post_author','id')===[$reply=>true]);
+    check(array_column(request('/activities',200,null,$second)['data']['activities'],'comment_count','id')[$event['id']]===2);
+    request($talk,404,null,$other);
+    check(array_column(request('/activities?activity_id=' . $event['id'],200,null,$second)['data']['activities'],'can_send','id')===[$event['id']=>true]);
+    $toMuted = ['user_id'=>(string)$ids[2]];
+    $sent = request('/messages',201,$toMuted+['activity_id'=>$event['id'],'body'=>'Gel'],$changed)['data']['message'];
+    check($sent['event']['id']===$event['id'] && $sent['activity_id']===$event['id']);
+    check(request('/messages?user_id=' . $ids[0],200,null,$muted)['data']['messages'][0]['event']['title']===$sent['event']['title']);
+    request('/messages',404,$toMuted+['activity_id'=>'999999999'],$changed);
+    request('/messages/delete',200,['message_id'=>$sent['id']],$changed);
+    request('/replies/delete',200,['comment_id'=>$question],$changed);
+    request('/replies/delete',200,['comment_id'=>$reply],$changed);
+    request('/notifications/read-all',200,[],$changed);
+    request('/notifications/read-all',200,[],$second);
     request('/activities/participation',404,$seat,$other);
     request('/activities/participation',404,$seat,$blocked);
     request('/activities/participation',200,['join'=>false]+$seat,$second);
@@ -96,6 +123,8 @@ try {
     $promoted = request('/notifications',200,null,$muted)['data']['notifications'][0];
     check($promoted['type']==='event_joined' && $promoted['names']==='Kampüs koşusu');
     $edit = ['activity_id'=>$event['id'],'category'=>'sports','title'=>'Kampüs koşusu','location'=>'Göl','starts_at'=>gmdate('Y-m-d\\TH:i:s\\Z',time()+259200),'capacity'=>1];
+    $shown = fn(string $part, string $id, string $accessToken): bool => in_array($id, array_map('strval', array_column(request('/feed', 200, null, $accessToken)['data'][$part], 'id')), true);
+    check($shown('events', (string) $event['id'], $muted) && !$shown('events', (string) $event['id'], $other));
     request('/activities/edit',403,$edit,$muted);
     request('/activities/edit',200,$edit,$changed);
     check(request('/notifications',200,null,$muted)['data']['notifications'][0]['type']==='event_changed');
@@ -104,8 +133,10 @@ try {
     $listing = request('/board',201,['kind'=>'study','title'=>'Çalışma','course_code'=>'MAT101','description'=>'Tekrar'],$changed)['data'];
     check(in_array($listing['id'],array_column(request('/board?kind=study',200,null,$second)['data']['items'],'id'),true));
     check(!in_array($listing['id'],array_column(request('/board?kind=study',200,null,$other)['data']['items'],'id'),true));
+    check($shown('listings', (string) $listing['id'], $second) && !$shown('listings', (string) $listing['id'], $other));
     request('/board/close',404,$listing,$second);
     request('/board/close',200,$listing,$changed);
+    check(!$shown('listings', (string) $listing['id'], $second) && !$shown('events', (string) $event['id'], $muted));
     $draft = ['name' => 'Kulüp ' . $suffix, 'description' => 'Test', 'note' => 'Test'];
     $clubEmail = "club-$suffix@example.invalid";
     $signUp = ['email' => $clubEmail, 'password' => $password, 'club' => $draft + ['university_id' => (int) $universities[0]]];
@@ -191,7 +222,15 @@ try {
     request('/save', 200, $target + ['saved'=>true], $second);
     check(request('/feed?view=saved', 200, null, $second)['data']['posts'][0]['id'] === $post['id']);
     check(!request('/feed?view=saved', 200, null, $changed)['data']['posts']);
+    $folder = request('/collections', 201, ['name'=>'Ders'], $second)['data']['id'];
+    request('/collections', 409, ['name'=>'DERS'], $second);
+    request('/collections/post', 404, $target + ['id'=>$folder, 'added'=>true], $changed);
+    foreach ([1, 2] as $again) request('/collections/post', 200, $target + ['id'=>$folder, 'added'=>true], $second);
+    check(array_column(request('/feed?view=saved&collection=' . $folder, 200, null, $second)['data']['posts'], 'id') === [$post['id']]);
+    check(request('/collections?post_id=' . $post['id'], 200, null, $second)['data']['collections'][0]['added'] === true);
     request('/save', 200, $target + ['saved'=>false], $second);
+    check(!request('/feed?view=saved&collection=' . $folder, 200, null, $second)['data']['posts']);
+    request('/collections/delete', 200, ['id'=>$folder], $second);
     request('/pin', 422, $target + ['pinned'=>true], $second);
     request('/pin', 200, $target + ['pinned'=>true], $changed);
     check(request($profilePath, 200, null, $changed)['data']['posts'][0]['pinned']);
@@ -224,6 +263,8 @@ try {
     $comment = ['comment_id'=>$commentId];
     $thread = '/replies?post_id=' . $post['id'];
     request('/replies/edit', 422, $comment + ['body'=>'Not mine'], $changed);
+    // One student sends more here in a minute than anyone would. rate_limit_test.php covers the limits themselves.
+    $db->exec('DELETE FROM api_rate_limits');
     request('/replies/edit', 200, $comment + ['body'=>'Updated reply'], $second);
     request('/replies/like', 200, $comment + ['liked'=>true], $changed);
     check(request('/likers?comment_id=' . $commentId, 200, null, $second)['data']['people'][0]['id'] === $ids[0]);
@@ -298,28 +339,43 @@ try {
     $choice = request('/preferences', 200, ['notifications' => ['likes' => 'following'], 'pause_hours' => 1, 'quiet_nights' => true], $second)['data']['preferences'];
     check($choice['notifications']['likes'] === 'following' && $choice['notifications']['follows'] === 'everyone' && $choice['paused_until'] !== null && $choice['quiet_nights']);
     check(request('/preferences', 200, ['notifications' => ['likes' => 'everyone'], 'pause_hours' => 0], $second)['data']['preferences']['paused_until'] === null);
-    $library = request('/places?q=KUTUPHANE', 200, null, $second)['data']['places'][0];
-    check($library['name'] === 'Kütüphane' && $library['listed']);
     $suggested = request('/places', 201, ['name' => 'Deneme Bahçesi', 'kind' => 'outdoor'], $second)['data']['place'];
     check(!$suggested['listed'] && request('/places', 201, ['name' => 'deneme bahcesi'], $changed)['data']['place']['id'] === $suggested['id']);
     request('/places', 422, ['name' => 'Oda 12'], $second);
+    // The starter list is no longer offered, but older posts still lead to its places.
+    check(request('/places?q=KUTUPHANE', 200, null, $second)['data']['places'] === []);
+    $library = $db->prepare("SELECT id FROM places WHERE name_key = 'kutuphane' AND map_key = '' AND university_id = (SELECT university_id FROM places WHERE id = ?)");
+    $library->execute([$suggested['id']]);
+    check(request('/place?id=' . $library->fetchColumn(), 200, null, $second)['data']['place']['name'] === 'Kütüphane');
     // The search itself asks an outside server, so only its limits are checked here.
     request('/places/map?q=a', 422, null, $second);
     request('/places/map', 422, ['token' => 'x.y'], $second);
     $placedId = request('/posts', 201, ['body' => 'Buradayım', 'place_id' => $suggested['id']], $second)['data']['id'];
     $placed = request('/post?post_id=' . $placedId, 200, null, $changed)['data']['post'];
     check($placed['location'] === 'Deneme Bahçesi' && $placed['place_id'] === $suggested['id']);
+    check(request('/places', 200, null, $second)['data']['recent'] === []);
+    $db->prepare("UPDATE places SET map_key = 'NTEST' WHERE id = ?")->execute([$suggested['id']]);
     check(request('/places', 200, null, $second)['data']['recent'][0]['id'] === $suggested['id']);
     check(request('/place?id=' . $suggested['id'], 200, null, $changed)['data']['place']['post_count'] === 1);
     foreach (['newest', 'popular'] as $order) {
         check(array_column(request('/feed?place=' . $suggested['id'] . '&order=' . $order, 200, null, $changed)['data']['posts'], 'id') === [$placedId]);
     }
+    $meeting = ['category' => 'sports', 'title' => 'Buluşma', 'location' => 'Bahçe', 'starts_at' => gmdate('Y-m-d\\TH:i:s\\Z', time() + 172800), 'capacity' => null];
+    $met = request('/activities', 201, ['place_id' => $suggested['id']] + $meeting, $second)['data']['id'];
+    $spot = fn(): array => array_column(request('/activities', 200, null, $changed)['data']['activities'], null, 'id')[$met];
+    check($spot()['location'] === 'Deneme Bahçesi' && $spot()['place_id'] === $suggested['id']);
+    request('/activities', 404, ['place_id' => $suggested['id']] + $meeting, $other);
     // A place of Apple whose details were emptied; there is no key here to ask again.
     $db->prepare("INSERT INTO places (university_id, name, name_key, map_key) SELECT university_id, '', '', 'A:ITEST' FROM places WHERE id = ?")->execute([$suggested['id']]);
     $appleId = $db->lastInsertId();
     $atApple = request('/posts', 201, ['body' => 'Buradayım', 'place_id' => $appleId], $second)['data']['id'];
     check(request('/post?post_id=' . $atApple, 200, null, $changed)['data']['post']['location'] === 'Haritadaki yer');
     check(request('/place?id=' . $appleId, 200, null, $changed)['data']['place']['map_id'] === 'ITEST');
+    request('/activities/participation', 200, ['activity_id' => $met, 'join' => true], $changed);
+    request('/activities/edit', 200, ['activity_id' => $met, 'place_id' => (string) $appleId] + $meeting, $second);
+    check($spot()['location'] === 'Haritadaki yer' && str_ends_with(request('/notifications', 200, null, $changed)['data']['notifications'][0]['action'], ', Haritadaki yer'));
+    request('/activities/cancel', 200, ['activity_id' => $met], $second);
+    request('/notifications/read-all', 200, [], $changed);
     request('/posts/delete', 200, ['post_id' => $atApple], $second);
     $db->prepare('DELETE FROM places WHERE id = ?')->execute([$appleId]);
     $db->prepare('UPDATE places SET hidden_at = UTC_TIMESTAMP() WHERE id = ?')->execute([$suggested['id']]);
@@ -365,7 +421,14 @@ try {
     check(!request('/messages?user_id=' . $ids[0], 200, null, $second)['data']['messages']);
     $message = request('/messages', 201, $toFirst + ['body'=>'Merhaba 👋'], $second)['data']['message'];
     check($message['mine'] && $message['body'] === 'Merhaba 👋');
-    check(request('/notifications/count', 200, null, $changed)['data']['unread_messages'] === 1);
+    check(request('/notifications/count', 200, null, $changed)['data']['unread_messages'] === 0);
+    check(!in_array($ids[1], array_column(array_column(request('/conversations', 200, null, $changed)['data']['conversations'], 'person'), 'id'), true));
+    check(array_column(array_column(request('/conversations?requests=1', 200, null, $changed)['data']['conversations'], 'person'), 'id') === [$ids[1]]);
+    request('/messages', 403, $toFirst + ['body'=>'', 'image'=>'x'], $second);
+    check(request('/messages/accept', 200, $toSecond, $changed)['data']['unread_messages'] === 1);
+    check(request('/messages/mute', 200, $toSecond + ['hours'=>null], $changed)['data'] === ['muted'=>true, 'unread_messages'=>0]);
+    request('/messages/mute', 422, $toSecond + ['hours'=>5], $changed);
+    check(request('/messages/mute', 200, $toSecond + ['hours'=>0], $changed)['data']['unread_messages'] === 1);
     // Twice, so that the second message replaces the waiting job on the real database.
     foreach ([1, 2] as $count) request('/messages', 201, $toSecond + ['body'=>'Bildirim ' . $count], $changed);
     $waiting = $db->prepare('SELECT COUNT(*) FROM message_push_jobs j JOIN device_tokens d ON d.id = j.device_token_id WHERE d.user_id = ? AND j.message_id = (SELECT MAX(id) FROM messages WHERE conversation_id = j.conversation_id)');
@@ -438,6 +501,7 @@ try {
     foreach ($ids as $id) {
         $db->prepare('UPDATE posts SET club_id = NULL WHERE club_id IN (SELECT id FROM campus_clubs WHERE owner_id = ?)')->execute([$id]);
         $db->prepare('DELETE FROM campus_clubs WHERE owner_id = ?')->execute([$id]);
+        $db->prepare('DELETE FROM activity_participants WHERE user_id=?')->execute([$id]);
         $db->prepare('DELETE FROM activities WHERE organizer_id=?')->execute([$id]);
         $db->prepare('DELETE FROM listings WHERE author_id=?')->execute([$id]);
         $db->prepare('DELETE FROM messages WHERE conversation_id IN (SELECT conversation_id FROM conversation_members WHERE user_id = ?)')->execute([$id]);

@@ -18,7 +18,7 @@ $to1 = ['user_id'=>'1'];
 $say = fn(array $from, array $to, string $text) => $service->sendMessage($from, $to + ['body'=>$text])['message'];
 $read = fn(array $who, array $with, array $params = []) => $service->messages($who, $with + $params);
 
-expectSocial($read($viewer, $to2) === ['messages'=>[], 'read_id'=>'0', 'has_more'=>false, 'can_message'=>true], 'empty chat');
+expectSocial($read($viewer, $to2) === ['messages'=>[], 'read_id'=>'0', 'request'=>false, 'waiting'=>true, 'muted'=>false, 'has_more'=>false, 'can_message'=>true], 'empty chat');
 expectSocial((int) $db->query('SELECT COUNT(*) FROM conversations')->fetchColumn() === 0, 'opening a chat stores nothing');
 foreach (['', '   ', str_repeat('a', 2001), null, 5] as $body) {
     denied(fn() => $service->sendMessage($viewer, $to2 + ['body'=>$body]), 422);
@@ -31,8 +31,41 @@ foreach (['3','4','5','6','7','99'] as $id) {
 
 $hello = $say($viewer, $to2, "  Merhaba\nnasılsın? ");
 expectSocial($hello['mine'] && $hello['body'] === "Merhaba\nnasılsın?" && !$hello['removed'] && str_ends_with($hello['created_at'], 'Z'), 'sent message');
+// The first message of a stranger is a request: apart from the other chats, silent, without photos, and nobody is told that it was read.
 $jobs = fn() => $db->query('SELECT device_token_id, message_id FROM message_push_jobs ORDER BY device_token_id')->fetchAll(PDO::FETCH_NUM);
+$asked = fn(array $who): array => array_column(array_column($service->conversations($who, ['requests'=>'1'])['conversations'], 'person'), 'id');
+expectSocial($jobs() === [] && $service->unreadChats($other) === 0 && !$service->conversations($other, [])['conversations'], 'a request stays silent');
+expectSocial($asked($other) === ['1'] && $asked($viewer) === [] && $service->conversations($other, [])['requests'] === 1 && $service->conversations($viewer, [])['requests'] === 0, 'request list');
+expectSocial($read($other, $to1)['request'] && !$read($viewer, $to2)['request'] && $read($viewer, $to2)['waiting'], 'both sides know');
+denied(fn() => $service->sendMessage($viewer, $to2 + ['body'=>'', 'image'=>'x']), 403);
+$service->readMessages($other, $to1 + ['message_id'=>$hello['id']]);
+expectSocial($read($viewer, $to2)['read_id'] === '0', 'reading a request is private');
+$db->exec('INSERT INTO follows(follower_id, following_id) VALUES (2,1)');
+expectSocial(!$asked($other) && !$read($other, $to1)['request'] && $read($viewer, $to2)['read_id'] === $hello['id'], 'no request from someone the reader follows');
+$db->exec('DELETE FROM follows');
+$service->clearChat($other, $to1);
+expectSocial(!$asked($other) && !$read($other, $to1)['request'], 'a removed request');
+$db->exec('UPDATE conversation_members SET cleared_id = 0, last_read_id = 0');
+denied(fn() => $service->acceptChat($other, ['user_id'=>'50']));
+expectSocial($service->acceptChat($other, $to1) === ['unread_messages'=>1] && !$asked($other), 'accepted');
+$db->exec("DELETE FROM messages");
+$hello = $say($viewer, $to2, "Merhaba\nnasılsın?");
 expectSocial($jobs() == [[901, $hello['id']]], 'the phone of the receiver is notified');
+
+// Muting: no phone, no number on the tab, and it ends by itself.
+foreach ([1, '8', 'x', true] as $hours) denied(fn() => $service->muteChat($other, $to1 + ['hours'=>$hours]), 422);
+denied(fn() => $service->muteChat($other, $to1), 422);
+denied(fn() => $service->muteChat($stranger, $to1 + ['hours'=>8]));
+expectSocial($service->muteChat($other, $to1 + ['hours'=>8]) === ['muted'=>true, 'unread_messages'=>0] && $jobs() === [], 'muting drops the waiting job');
+$hello = $say($viewer, $to2, "Merhaba\nnasılsın?");
+$row = $service->conversations($other, [])['conversations'][0];
+expectSocial($jobs() === [] && $row['muted'] && $row['unread_count'] === 2 && $read($other, $to1)['muted'] && !$read($viewer, $to2)['muted'], 'muted for one side');
+$db->exec("UPDATE conversation_members SET muted_until = '2020-01-01 00:00:00' WHERE user_id = 2");
+expectSocial($service->unreadChats($other) === 1 && !$read($other, $to1)['muted'], 'over by itself');
+foreach ([168, null] as $hours) expectSocial($service->muteChat($other, $to1 + ['hours'=>$hours])['muted'], 'longer');
+expectSocial($service->muteChat($other, $to1 + ['hours'=>0]) === ['muted'=>false, 'unread_messages'=>1], 'heard again');
+$db->exec("DELETE FROM messages");
+$hello = $say($viewer, $to2, "  Merhaba\nnasılsın? ");
 $answer = $say($other, $to1, 'İyiyim');
 expectSocial($jobs() == [[900, $answer['id']], [901, $hello['id']]], 'and of the other one for the answer');
 denied(fn() => $prefs->updatePreferences('2', ['message_notifications'=>'no']), 422);
@@ -107,7 +140,32 @@ expectSocial($shared['post']['body'] === 'Kampüste konser' && $shared['post']['
 $db->exec('UPDATE posts SET removed_at = UTC_TIMESTAMP() WHERE id = 700');
 $gone = $read($other, $to1)['messages'][0];
 expectSocial($gone['post_id'] === '700' && $gone['post'] === null, 'a post that is gone');
-$db->exec("DELETE FROM messages WHERE id > {$first['id']}; DELETE FROM posts WHERE id = 700");
+
+// The same with an event. Who may see it is asked for every reader.
+$db->exec("INSERT INTO activity_categories VALUES (70,'Spor');
+    INSERT INTO activities(id,organizer_id,category_id,university_id,title,status,starts_at,members_only) VALUES
+        (800,50,70,1,'Koşu','scheduled','2999-01-01 10:00:00',0), (801,50,70,1,'Eski','scheduled','2020-01-01 10:00:00',0), (802,3,70,2,'Uzak','scheduled','2999-01-01 10:00:00',0)");
+foreach (['801', '802', '999999'] as $id) denied(fn() => $service->sendMessage($viewer, $to2 + ['activity_id'=>$id]));
+denied(fn() => $service->sendMessage($viewer, $to2 + ['activity_id'=>'x']), 422);
+$db->exec('UPDATE posts SET removed_at = NULL WHERE id = 700');
+denied(fn() => $service->sendMessage($viewer, $to2 + ['activity_id'=>'800', 'post_id'=>'700']), 422);
+$shared = $service->sendMessage($viewer, $to2 + ['activity_id'=>'800'])['message'];
+expectSocial($shared['event'] === ['starts_at'=>'2999-01-01T10:00:00Z', 'id'=>'800', 'title'=>'Koşu', 'category'=>'Spor', 'organizer'=>'Ece']
+    && $shared['body'] === '' && $shared['post'] === null, 'shared event');
+$noted = $service->sendMessage($viewer, $to2 + ['activity_id'=>'800', 'body'=>'Gelir misin?'])['message'];
+expectSocial($noted['event']['id'] === '800' && $noted['body'] === 'Gelir misin?' && $say($viewer, $to2, 'Yalnızca yazı')['activity_id'] === null, 'event with a note');
+$service->deleteMessage($viewer, ['message_id'=>$noted['id']]);
+expectSocial($service->conversations($other, [])['conversations'][0]['last']['body'] === 'Yalnızca yazı' && $read($other, $to1)['messages'][1]['activity_id'] === null, 'deleted');
+$answer = $service->sendMessage($other, $to1 + ['body'=>'Olur', 'reply_to'=>$shared['id']])['message'];
+expectSocial($answer['reply_to']['activity_id'] === '800', 'an answer names the event');
+$event = fn(array $who, array $to): ?array => array_column($read($who, $to)['messages'], 'event', 'id')[$shared['id']];
+expectSocial($event($other, $to1)['title'] === 'Koşu', 'the other one sees it');
+$db->exec('INSERT INTO blocked_users(blocker_id, blocked_id) VALUES (2,50)');
+expectSocial($event($other, $to1) === null && $event($viewer, $to2) !== null, 'not for someone who blocked the organizer');
+$db->exec('DELETE FROM blocked_users WHERE blocker_id = 2 AND blocked_id = 50');
+$db->exec("UPDATE activities SET status = 'cancelled' WHERE id = 800");
+expectSocial($event($other, $to1) === null && array_column($read($other, $to1)['messages'], 'activity_id', 'id')[$shared['id']] === '800', 'an event that is gone');
+$db->exec("DELETE FROM messages WHERE id > {$first['id']}; DELETE FROM posts WHERE id = 700; DELETE FROM activities WHERE id IN (800,801,802)");
 
 // Paging has no gaps or repeats.
 foreach (range(1, 64) as $n) $say($other, $to1, "Satır $n");

@@ -17,10 +17,10 @@ export function photoLayout(slot: PhotoSlot, width: number, height: number) {
 /** `pinnedRepost`: the row is the viewer's own pinned repost of this post, which can be unpinned here. */
 /** `club` is set for an announcement: 'manage' when the viewer looks after the page of that club. */
 export function postActions(own: boolean, archived: boolean, pinnedRepost = false, club?: 'manage' | 'other') {
-  if (club && !archived) return own ? ['edit', 'comments', 'send', 'share', 'copy', 'archive', 'delete'] as const
-    : club === 'manage' ? ['send', 'share', 'copy', 'report', 'delete'] as const : ['send', 'share', 'copy', 'report'] as const;
-  if (!own) return archived ? [] as const : pinnedRepost ? ['pin', 'send', 'share', 'copy', 'report'] as const : ['send', 'share', 'copy', 'report'] as const;
-  return archived ? ['restore', 'edit', 'delete'] as const : ['edit', 'pin', 'comments', 'send', 'share', 'copy', 'archive', 'delete'] as const;
+  if (club && !archived) return own ? ['edit', 'comments', 'send', 'collect', 'share', 'copy', 'archive', 'delete'] as const
+    : club === 'manage' ? ['send', 'collect', 'share', 'copy', 'report', 'delete'] as const : ['send', 'collect', 'share', 'copy', 'report'] as const;
+  if (!own) return archived ? [] as const : pinnedRepost ? ['pin', 'send', 'collect', 'share', 'copy', 'report'] as const : ['send', 'collect', 'share', 'copy', 'report'] as const;
+  return archived ? ['restore', 'edit', 'delete'] as const : ['edit', 'pin', 'comments', 'send', 'collect', 'share', 'copy', 'archive', 'delete'] as const;
 }
 
 export function deleteButtons(confirm: () => void) {
@@ -30,11 +30,12 @@ export function deleteButtons(confirm: () => void) {
   ];
 }
 
-export function commentActions(own: boolean, postOwner: boolean, question = false) {
+/** Under an event nothing is pinned; its organizer can only remove a comment. */
+export function commentActions(own: boolean, postOwner: boolean, question = false, event = false) {
   const actions: ('accept' | 'edit' | 'delete' | 'pin' | 'report')[] = [];
   if (postOwner && question) actions.push('accept');
   if (own) actions.push('edit');
-  if (postOwner) actions.push('pin');
+  if (postOwner && !event) actions.push('pin');
   if (!own) actions.push('report');
   if (own || postOwner) actions.push('delete');
   return actions;
