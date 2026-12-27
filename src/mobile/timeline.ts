@@ -1,10 +1,11 @@
 import type { Post, PostView, Reply, SocialProfile, Timeline } from './api';
+import type { Category, QuestionState } from './categories';
 
 /** Something that happened to a post. Every mounted list applies it in place instead of reloading. */
 export type PostEvent =
   | { type: 'patch'; id: string; change: (post: Post) => Post; source?: { body: string | null }; leaves?: PostView }
-  /** `author` and `source` are set only while the post still counts towards their totals. */
-  | { type: 'remove'; id: string; author?: string; source?: string }
+  /** `author` and `source` are set only while the post still counts towards their totals. A `source` means it was a quote. */
+  | { type: 'remove'; id: string; author?: string; source?: string; /** Its time is over; the owner still has it in the archive. */ expired?: boolean }
   | { type: 'undo'; id: string; author: string }
   | { type: 'pin'; id: string; author: string; pinned: boolean }
   /** The reader followed or left someone. */
@@ -39,6 +40,12 @@ export function withRepost(post: Post, reposted: boolean): Post {
   return { ...post, reposted, repost_count: Math.max(0, post.repost_count + (reposted ? 1 : -1)) };
 }
 
+/** One quote more or fewer. Older servers send no separate number for quotes. */
+export function withQuote(post: Post, step: 1 | -1): Post {
+  return { ...post, repost_count: Math.max(0, post.repost_count + step),
+    ...(post.quote_count === undefined ? {} : { quote_count: Math.max(0, post.quote_count + step) }) };
+}
+
 /** Changes a row and the original it carries when it is a repost. */
 export function eachPost(row: Post, change: (post: Post) => Post): Post {
   const next = change(row);
@@ -60,9 +67,10 @@ export function applyPosts(posts: Post[], event: PostEvent, view: PostView = 'po
         return event.source && post.source?.id === event.id ? { ...post, source: { ...post.source, ...event.source } } : post;
       }));
     case 'remove':
-      return posts.filter(row => row.id !== event.id).map(row => eachPost(row, post =>
-        post.id === event.source ? { ...post, repost_count: Math.max(0, post.repost_count - 1) }
-          : post.source?.id === event.id ? { ...post, source: null, original: null } : post));
+      // A repost has nothing to show without its original.
+      return posts.filter(row => row.id !== event.id && !(row.is_repost && row.source?.id === event.id)).map(row => eachPost(row, post =>
+        post.id === event.source ? withQuote(post, -1)
+          : post.source?.id === event.id ? { ...post, source: null } : post));
     case 'undo':
       return posts.filter(post => !(post.is_repost && post.author_id === event.author && post.source?.id === event.id))
         .map(row => eachPost(row, post => post.id === event.id ? withRepost(post, false) : post));
@@ -102,12 +110,19 @@ export function applyProfile(profile: SocialProfile, event: PostEvent, me: strin
   return profile;
 }
 
+/** Whether a post still belongs in a filtered list after a change. */
+export function inCategory(post: Pick<Post, 'category' | 'solved'>, category?: Category | null, state?: QuestionState | null) {
+  return !category || (post.category === category && (!state || !!post.solved === (state === 'solved')));
+}
+
 export function applyTimeline(timeline: Timeline, event: PostEvent): Timeline {
-  const { profile } = timeline;
+  const { profile, category, state } = timeline;
+  const posts = applyPosts(timeline.posts, event, timeline.view);
   const fewer = (event.type === 'remove' || event.type === 'undo') && !!profile && event.author === profile.id;
   return {
     ...timeline,
-    posts: applyPosts(timeline.posts, event, timeline.view),
+    // A new category or an accepted answer can move a post out of a filtered list.
+    posts: category && event.type === 'patch' ? posts.filter(post => post.id !== event.id || inCategory(post, category, state)) : posts,
     profile: fewer ? { ...profile, post_count: Math.max(0, profile.post_count - 1) } : profile,
   };
 }

@@ -36,11 +36,18 @@ export function extended(old: InboxPage, next: InboxPage): InboxPage {
   return { ...next, rows: [...old.rows, ...next.rows.filter(row => !known.has(row.id))] };
 }
 
-export type Target = { to: 'post'; id: string; comment?: string } | { to: 'profile'; id?: string } | { to: 'feed' } | { to: 'chat'; id: string } | { to: 'inbox' };
+export type Target = { to: 'post'; id: string; comment?: string } | { to: 'profile'; id?: string } | { to: 'feed' } | { to: 'activities' } | { to: 'club'; id: string } | { to: 'chat'; id: string } | { to: 'inbox' };
+
+/** These lead to the page of the club. */
+const clubTypes = ['club_role', 'club_request', 'club_member'];
+
+const eventTypes = ['event_joined', 'event_changed', 'event_cancelled'];
 
 /** Where a row of the inbox leads. Several new followers lead to the own profile, which lists them. */
 export function rowTarget(item: CampusNotification): Target {
   if (item.type === 'follow') return { to: 'profile', id: item.total === 1 ? item.people?.[0]?.id : undefined };
+  if (clubTypes.includes(item.type) && item.club_id) return { to: 'club', id: item.club_id };
+  if (eventTypes.includes(item.type)) return { to: 'activities' };
   if (item.type === 'campus_post') return { to: 'feed' };
   return item.post_id ? { to: 'post', id: item.post_id, comment: item.comment_id ?? undefined } : { to: 'inbox' };
 }
@@ -55,7 +62,10 @@ export function pushTarget(data: unknown): Target {
   const post = id(values.post_id);
   if (type === 'message' && user) return { to: 'chat', id: user };
   if (type === 'campus_digest') return { to: 'feed' };
+  if (type === 'activity' || eventTypes.includes(String(type))) return { to: 'activities' };
   if (type === 'follow') return { to: 'profile', id: user };
+  const club = id(values.club_id);
+  if (club && clubTypes.includes(String(type))) return { to: 'club', id: club };
   return post ? { to: 'post', id: post, comment: id(values.comment_id) } : { to: 'inbox' };
 }
 

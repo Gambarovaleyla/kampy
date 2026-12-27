@@ -27,14 +27,30 @@ final class RateLimiter
     ];
 
     private const USER_LIMITS = [
+        'POST /api/v1/activities' => [10, 3600],
+        'POST /api/v1/activities/participation' => [30, 60],
+        'POST /api/v1/activities/edit' => [20, 3600],
+        'POST /api/v1/activities/cancel' => [20, 3600],
+        'POST /api/v1/board' => [15, 3600],
+        'POST /api/v1/clubs' => [5, 86400],
+        'POST /api/v1/clubs/edit' => [15, 60],
+        'POST /api/v1/clubs/team' => [40, 3600],
+        'POST /api/v1/clubs/follow' => [60, 60],
         'POST /api/v1/replies/like' => [120, 60],
         'POST /api/v1/replies/edit' => [30, 60],
         'POST /api/v1/replies/delete' => [30, 60],
         'POST /api/v1/replies/pin' => [30, 60],
+        'POST /api/v1/replies/accept' => [30, 60],
+        'POST /api/v1/posts/item' => [30, 60],
         'POST /api/v1/replies/report' => [10, 3600],
         'GET /api/v1/suggestions' => [120, 60],
         'GET /api/v1/search' => [120, 60],
         'GET /api/v1/search/posts' => [120, 60],
+        'GET /api/v1/places' => [120, 60],
+        'POST /api/v1/places' => [5, 3600],
+        // The map server is shared with others, so typing must not flood it.
+        'GET /api/v1/places/map' => [40, 60],
+        'POST /api/v1/places/map' => [30, 3600],
         'POST /api/v1/messages' => [30, 60],
         'POST /api/v1/messages/report' => [10, 3600],
         'POST /api/v1/posts/watch' => [120, 60],
@@ -62,6 +78,9 @@ final class RateLimiter
         'POST /api/v1/notifications/device' => [60, 3600],
     ];
 
+    /** One screen of posts asks for many photos, so they do not use up the limit of the other requests. */
+    private const PHOTO_ROUTES = ['GET /api/v1/photo', 'GET /api/v1/image'];
+
     public function __construct(private readonly PDO $db, private readonly string $secret)
     {
     }
@@ -76,10 +95,14 @@ final class RateLimiter
         return inet_ntop(substr($packed, 0, 8) . str_repeat("\0", 8)) . '/64';
     }
 
-    public function checkIp(string $route, mixed $address): void
+    /**
+     * A whole campus or dormitory can share one address, so a signed-in student is counted by account (checkUser)
+     * and does not use up the general limit of the network.
+     */
+    public function checkIp(string $route, mixed $address, bool $signedIn = false): void
     {
         $ip = self::clientAddress($address);
-        $this->consume('api:ip', $ip, 300, 60);
+        if (!$signedIn) $this->consume('api:ip', $ip, 300, 60);
         if (isset(self::IP_LIMITS[$route])) {
             [$maximum, $window] = self::IP_LIMITS[$route];
             $this->consume('ip:' . $route, $ip, $maximum, $window);
@@ -106,6 +129,10 @@ final class RateLimiter
 
     public function checkUser(string $route, string $userId): void
     {
+        if (in_array($route, self::PHOTO_ROUTES, true)) {
+            $this->consume('user:photo', $userId, 600, 60);
+            return;
+        }
         $this->consume('api:user', $userId, 120, 60);
         if (isset(self::USER_LIMITS[$route])) {
             [$maximum, $window] = self::USER_LIMITS[$route];

@@ -52,7 +52,7 @@ export function ForgotPasswordScreen({ initialEmail, onAuthenticated, onBack }: 
     return (
       <Screen onBack={onBack}>
         <Hero icon="key-outline" title="Şifreni mi unuttun?"
-          description="Kodu doğrulanmış yedek e-postana, yoksa öğrenci adresine göndereceğiz." />
+          description="Kodu doğrulanmış yedek e-postana, yoksa hesabının e-postasına göndereceğiz." />
         <View style={styles.form}>
           <TextField label="E-posta" icon="mail-outline" value={email} onChangeText={value => { setEmail(value); setError(null); }}
             placeholder="Öğrenci veya yedek e-postan" keyboardType="email-address" autoCapitalize="none" autoCorrect={false}

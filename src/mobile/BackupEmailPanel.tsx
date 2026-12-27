@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { api, errorMessage, retryDelay, User } from './api';
+import { isClub } from './campusLife';
 import { Button, Card, Chip, CodeInput, ErrorMessage, Hero, Notice, ResendLink, TextField, useCountdown } from './components';
 import { colors, spacing, type } from './theme';
 import { emailPattern } from './validation';
@@ -82,7 +83,7 @@ export function BackupEmailPanel({ user, onUpdated, autoSend, onDone }: Props) {
   return (
     <View style={styles.page}>
       <Hero icon="shield-half-outline" title="Yedek e-posta"
-        description="Giriş yapmak ve şifreni sıfırlamak için ikinci bir adres ekleyebilirsin. Yıllık öğrenci doğrulaması için okul adresin gerekir." />
+        description={'Giriş yapmak ve şifreni sıfırlamak için ikinci bir adres ekleyebilirsin.' + (isClub(user) ? '' : ' Yıllık öğrenci doğrulaması için okul adresin gerekir.')} />
 
       {done && <Notice tone="success">Yedek e-postan doğrulandı.</Notice>}
 

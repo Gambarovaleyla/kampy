@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { api, CommentSort, errorMessage, LikeTarget, PeopleList, Person, Post, Reply, User } from './api';
 import { MenuModal, MenuPanel, Option } from './BottomSheet';
 import { BackButton, Button, ErrorMessage } from './components';
+import { useReconnect } from './ConnectionBar';
 import { Photo } from './Photos';
 import { PostBody, PostInput } from './PostText';
 import { colors, type } from './theme';
@@ -29,7 +30,9 @@ export function SheetPage({ title, close, children }: { title: string; close: ()
   </SafeAreaView>;
 }
 
-export function Pages<T extends { id: string }>({ apply, place: given, visible = true, added = [], fetchPage, onRefresh, render, empty, header, bottomSpace = 20, revision = 0 }: {
+export function Pages<T extends { id: string }>({ lead, apply, place: given, visible = true, added = [], fetchPage, onRefresh, render, empty, header, bottomSpace = 20, revision = 0 }: {
+  /** The row someone came for. It stays first and is scrolled into view. */
+  lead?: T;
   /** Rows made here, shown first until the server returns them. A new one is scrolled into view. */
   added?: T[];
   /** Keeps the rows up to date with changes made elsewhere in the app. */
@@ -62,6 +65,12 @@ export function Pages<T extends { id: string }>({ apply, place: given, visible =
     } finally { if (request.current === id) setLoading(false); }
   }
   useEffect(() => { void load(); }, [revision]);
+  useReconnect(() => {
+    if (!error) return;
+    // Rows that are already shown keep their place; the button for more of them returns.
+    if (rows.length) setError(null);
+    else void load();
+  });
   const list = useRef<FlatList<T>>(null);
   const { place, minHeight, onHeader, props } = useListPlace(given, list);
   const change = useRef(apply);
@@ -72,8 +81,11 @@ export function Pages<T extends { id: string }>({ apply, place: given, visible =
     if (added.length > count.current) list.current?.scrollToOffset({ offset: Math.max(0, place.header - 90), animated: true });
     count.current = added.length;
   }, [added.length]);
+  useEffect(() => {
+    if (lead) list.current?.scrollToOffset({ offset: Math.max(0, place.header - 90), animated: true });
+  }, [lead?.id]);
   return <FlatList ref={list} {...props} scrollsToTop={visible} style={s.list} contentContainerStyle={{ paddingBottom: bottomSpace, minHeight }}
-    data={[...added.filter(item => !rows.some(row => row.id === item.id)), ...rows]} keyExtractor={item => item.id}
+    data={[...lead ? [lead] : [], ...[...added.filter(item => !rows.some(row => row.id === item.id)), ...rows].filter(row => row.id !== lead?.id)]} keyExtractor={item => item.id}
     ListHeaderComponent={header && <View onLayout={onHeader}>{header}</View>}
     refreshing={loading && !!rows.length} onRefresh={() => { onRefresh?.(); void load(); }}
     renderItem={({ item }) => render(item)} keyboardShouldPersistTaps="handled"
@@ -136,8 +148,18 @@ export function People({ author, list, onProfile, bottomSpace, target, empty = '
 
 const sorts = { newest: 'En yeni', oldest: 'En eski', popular: 'En çok beğenilen' } as const;
 
-function CommentMenu({ item, own, owner, close, changed }: {
-  item: Reply; own: boolean; owner: boolean; close: () => void; changed: (action: 'edit' | 'delete' | 'pin') => void;
+type CommentChange = 'accept' | 'edit' | 'delete' | 'pin';
+
+/** The label changes at once in every list; which comment was chosen before comes with the next load. */
+async function acceptAnswer(item: Reply) {
+  const accepted = !item.accepted;
+  await api.acceptComment(item.id, accepted);
+  publish({ type: 'comment', id: item.id, change: reply => ({ ...reply, accepted }) });
+  publish({ type: 'patch', id: item.post_id, change: post => ({ ...post, solved: accepted }) });
+}
+
+function CommentMenu({ item, own, owner, question, close, changed }: {
+  item: Reply; own: boolean; owner: boolean; question: boolean; close: () => void; changed: (action: CommentChange) => void;
 }) {
   const [mode, setMode] = useState<'menu' | 'edit' | 'report'>('menu');
   const [body, setBody] = useState(item.body);
@@ -145,12 +167,18 @@ function CommentMenu({ item, own, owner, close, changed }: {
   const [error, setError] = useState<string | null>(null);
   const labels = {
     edit: 'Yorumu düzenle', report: 'Yorumu şikâyet et', delete: 'Yorumu sil',
+    accept: item.accepted ? 'Doğru cevap seçimini kaldır' : 'Doğru cevap seç',
     pin: item.pinned ? 'Sabitlemeyi kaldır' : 'Yorumu sabitle',
   };
-  async function apply(action: 'edit' | 'delete' | 'pin') {
+  async function apply(action: CommentChange) {
     setBusy(true);
     setError(null);
     try {
+      if (action === 'accept') {
+        await acceptAnswer(item);
+        changed(action);
+        return;
+      }
       if (action === 'edit') await api.editComment(item.id, body.trim());
       else if (action === 'pin') await api.pinComment(item.id, !item.pinned);
       else await api.deleteComment(item.id);
@@ -164,11 +192,11 @@ function CommentMenu({ item, own, owner, close, changed }: {
   const dismiss = () => { if (!busy) close(); };
   if (mode === 'menu') return <MenuModal close={dismiss}>
     <MenuPanel close={dismiss}>
-      {commentActions(own, owner).map(action => <Option key={action} icon={commentIcons[action]} label={labels[action]} disabled={busy}
+      {commentActions(own, owner, question).map(action => <Option key={action} icon={commentIcons[action]} label={labels[action]} disabled={busy}
         danger={action === 'delete' || action === 'report'} onPress={() => {
           if (action === 'delete') Alert.alert('Yorumu sil?', 'Yorum kaldırılacak. Altındaki yanıtlar kalacak.',
             deleteButtons(() => void apply('delete')));
-          else if (action === 'pin') void apply('pin');
+          else if (action === 'pin' || action === 'accept') void apply(action);
           else setMode(action);
         }} />)}
       <ErrorMessage message={error} />
@@ -187,17 +215,19 @@ function CommentMenu({ item, own, owner, close, changed }: {
   </MenuModal>;
 }
 
-const commentIcons = { edit: 'create-outline', pin: 'pin-outline', report: 'flag-outline', delete: 'trash-outline' } as const;
+const commentIcons = { accept: 'checkmark-circle-outline', edit: 'create-outline', pin: 'pin-outline', report: 'flag-outline', delete: 'trash-outline' } as const;
 
 const SENDING = 'sending';
 
-export function Replies({ target, post, me, write = false, answer, onAnswer, place, visible = true, onOpen, onCountChange, onRefresh, header, onProfile, onThread, bottomSpace }: {
+export function Replies({ target, post, me, write = false, answer, focus, onAnswer, place, visible = true, onOpen, onCountChange, onRefresh, header, onProfile, onThread, bottomSpace }: {
   onCountChange?: () => void; onRefresh?: () => void; post?: Post; me?: User; target: { author: string } | { post_id: string };
   header?: ReactElement; bottomSpace?: number; onProfile: (id: string) => void; onThread?: (id: string) => void;
   /** The comment to answer: `answer` is where the field starts, `onAnswer` is for lists without a field. */
   answer?: Reply; onAnswer?: (reply: Reply) => void; place?: Place; visible?: boolean;
   /** Opens the keyboard as soon as the comment field is there. */
   write?: boolean; onOpen: (id: string) => void;
+  /** The comment a notification is about, shown above the others. */
+  focus?: string;
 }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -208,8 +238,17 @@ export function Replies({ target, post, me, write = false, answer, onAnswer, pla
   const [menu, setMenu] = useState<Reply>();
   const [tag, setTag] = useState<string>();
   const [added, setAdded] = useState<Reply[]>([]);
+  const [focused, setFocused] = useState<Reply | 'gone'>();
   const author = 'author' in target ? target.author : undefined;
+  useEffect(() => {
+    if (!focus || !post) return;
+    let active = true;
+    // Without the comment the thread is still useful, so a failed request is not reported.
+    api.comment(post.id, focus).then(found => { if (active) setFocused(found ? withPendingLike(found) : 'gone'); }).catch(() => {});
+    return () => { active = false; };
+  }, [focus, post?.id]);
   useEffect(() => subscribe(event => {
+    setFocused(old => old && old !== 'gone' ? applyReplies([old], event)[0] : old);
     setAdded(old => old.length ? applyReplies(old, event) : old);
     if (author && event.type === 'stale') setRevision(v => v + 1);
   }), [author]);
@@ -228,6 +267,21 @@ export function Replies({ target, post, me, write = false, answer, onAnswer, pla
     return () => clearTimeout(timer);
   }, [write, writable]);
 
+  function reload() {
+    onCountChange?.();
+    setAdded([]);
+    setRevision(v => v + 1);
+  }
+
+  async function accept(item: Reply) {
+    if (busy) return;
+    setBusy(true);
+    try { await acceptAnswer(item); reload(); }
+    catch (err) { Alert.alert('Cevap seçilemedi', errorMessage(err, 'Tekrar dene.')); }
+    finally { setBusy(false); }
+  }
+  const choosing = post?.category === 'question' && !post.solved && !post.archived && me?.id === post.author_id;
+
   async function send() {
     const body = text.trim();
     if (!post || !me || !writable || busy || !body) return;
@@ -237,7 +291,7 @@ export function Replies({ target, post, me, write = false, answer, onAnswer, pla
     setParent(undefined);
     const draft: Reply = {
       id: SENDING, post_id: post.id, author_id: me.id, display_name: me.display_name, username: me.username, avatar_key: me.avatar_key,
-      body, original: post.body ?? '', created_at: new Date().toISOString(), edited_at: null, is_post_author: post.author_id === me.id,
+      body, original: post.body ?? '', created_at: new Date().toISOString(), edited_at: null, is_post_author: !post.club && post.author_id === me.id,
       pinned: false, liked: false, like_count: 0,
       parent: answered ? { id: answered.id, display_name: answered.display_name, body: answered.body } : null,
       post_author: { id: post.author_id, display_name: post.display_name, username: post.username },
@@ -274,6 +328,7 @@ export function Replies({ target, post, me, write = false, answer, onAnswer, pla
           : 'Yalnızca etiketlenen kişiler yorum yapabilir.'}
       </Text>}
       {post.comments_closed && <Text style={type.bodyMuted}>Bu gönderi yeni yorumlara kapalı.</Text>}
+      {focused === 'gone' && <Text style={type.bodyMuted}>Bildirimdeki yorum artık görüntülenemiyor.</Text>}
     </View>
   </> : header;
 
@@ -281,21 +336,19 @@ export function Replies({ target, post, me, write = false, answer, onAnswer, pla
     {tag && <TagSheet tag={tag} close={() => setTag(undefined)} open={onOpen} />}
     {likers && <Likers target={{ comment_id: likers }} close={() => setLikers(undefined)} onProfile={onProfile} />}
     {menu && <CommentMenu item={menu} own={me?.id === menu.author_id} owner={!!me && me.id === (post?.author_id ?? menu.post_author?.id)}
-      close={() => setMenu(undefined)} changed={action => {
+      question={post?.category === 'question'} close={() => setMenu(undefined)} changed={action => {
         if (!post) {
           // Everything on screen is already updated, so the list keeps its place.
           setMenu(undefined);
           if (action === 'delete') publish({ type: 'patch', id: menu.post_id,
-            change: old => ({ ...old, comment_count: Math.max(0, old.comment_count - 1) }) });
+            change: old => ({ ...old, comment_count: Math.max(0, old.comment_count - 1), solved: menu.accepted ? false : old.solved }) });
           return;
         }
-        onCountChange?.();
-        if (parent?.id === menu.id) setParent(undefined);
+        if (action === 'delete' && parent?.id === menu.id) setParent(undefined);
         setMenu(undefined);
-        setAdded([]);
-        setRevision(v => v + 1);
+        reload();
       }} />}
-    <Pages<Reply> key={sort} added={added} onRefresh={onRefresh} bottomSpace={bottomSpace} header={top} revision={revision} place={place} visible={visible}
+    <Pages<Reply> key={sort} lead={focused === 'gone' ? undefined : focused} added={added} onRefresh={onRefresh} bottomSpace={bottomSpace} header={top} revision={revision} place={place} visible={visible}
       apply={(rows, event) => applyReplies(rows, event, author)}
       empty={!author ? 'Henüz yorum yok.' : author === me?.id ? 'Yazdığın yorumlar burada görünür.' : 'Bu öğrenci henüz yorum yapmadı.'}
       fetchPage={async before => {
@@ -306,18 +359,19 @@ export function Replies({ target, post, me, write = false, answer, onAnswer, pla
         const sending = item.id === SENDING;
         const locked = sending || !!post?.archived;
         const mine = !!me && item.post_author?.id === me.id;
-        return <View style={[s.row, { alignItems: 'flex-start' }, sending && { opacity: 0.6 }]}>
+        return <View style={[s.row, { alignItems: 'flex-start' }, sending && { opacity: 0.6 }, item.id === focus && s.focused]}>
         <Pressable onPress={() => onProfile(item.author_id)}><Photo name={item.display_name} imageKey={item.avatar_key} /></Pressable>
-        <View style={s.flex}>
+        <View style={s.content}>
           {onThread && <Pressable accessibilityRole="button" accessibilityHint="Gönderiyi açar" onPress={() => onThread(item.post_id)} style={s.quote}>
             {item.post_author && <Text style={[type.small, s.blue]} numberOfLines={1}>
               {mine ? 'Senin gönderin' : item.post_author.display_name + (item.post_author.username ? ' @' + item.post_author.username : '')}
             </Text>}
             <Text style={type.small} numberOfLines={2}>{item.original || 'Fotoğraflı gönderi'}</Text>
           </Pressable>}
+          {item.accepted && <Text style={[type.small, s.accepted]}><Ionicons name="checkmark-circle" /> Doğru cevap</Text>}
           {item.pinned && <Text style={[type.small, s.blue]}><Ionicons name="pin" /> Sabitlenmiş yorum</Text>}
           <View style={s.actions}>
-            <Pressable style={s.flex} onPress={() => onProfile(item.author_id)}>
+            <Pressable style={s.content} onPress={() => onProfile(item.author_id)}>
               <Text style={type.label}>{item.display_name}
                 <Text style={[type.small, s.plain]}>  {sending ? 'Gönderiliyor…' : relativeTime(item.created_at)}{item.edited_at ? ' · düzenlendi' : ''}</Text>
               </Text>
@@ -348,6 +402,9 @@ export function Replies({ target, post, me, write = false, answer, onAnswer, pla
               setParent(item);
               input.current?.focus();
             }}><Text style={[type.small, s.answer]}>Yanıtla</Text></Pressable>}
+            {choosing && <Pressable style={s.tool} disabled={busy} accessibilityRole="button" onPress={() => void accept(item)}>
+              <Text style={[type.small, s.blue]}>Doğru cevap seç</Text>
+            </Pressable>}
           </View>}
         </View>
       </View>;
@@ -399,6 +456,8 @@ const s = StyleSheet.create({
   flex: { flex: 1, backgroundColor: colors.surface },
   list: { flex: 1, backgroundColor: colors.surface, width: '100%', maxWidth: 680, alignSelf: 'center' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderBottomColor: colors.hairline, borderBottomWidth: 1 },
+  content: { flex: 1 },
+  focused: { backgroundColor: colors.background },
   pad: { padding: 18, gap: 12 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
   sort: { paddingHorizontal: 10, paddingVertical: 11, borderRadius: 16 },
@@ -406,6 +465,7 @@ const s = StyleSheet.create({
   tool: { flexDirection: 'row', gap: 5, alignItems: 'center', minWidth: 44, minHeight: 44, justifyContent: 'center' },
   quote: { borderRadius: 12, padding: 14, backgroundColor: colors.background, borderLeftWidth: 3, borderLeftColor: colors.primary, marginBottom: 8 },
   tagged: { padding: 18, gap: 8, borderBottomColor: colors.hairline, borderBottomWidth: 1 },
+  accepted: { color: colors.success, fontWeight: '700' },
   plain: { fontWeight: '400' },
   more: { width: 40, height: 28, alignItems: 'flex-end', justifyContent: 'center' },
   like: { minWidth: 28, minHeight: 40, justifyContent: 'center' },

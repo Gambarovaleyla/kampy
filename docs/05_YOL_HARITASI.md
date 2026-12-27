@@ -51,26 +51,25 @@ Bu yüzden Aşama 9'un güvenlik çekirdeği sona bırakılmıyor, ilk gerçek k
 
 ## 3. Uygulama sırası
 
-Aşama numaraları korunuyor, yapım sırası bağımlılığa göre. Büyüklük: K küçük, O orta, B büyük.
+Aşama ve paket numaraları korunuyor, yapım sırası bağımlılığa ve önceliğe göre. **Etkinlikler Kampy'nin öne çıkan özelliği:** ilk iki bölümü Keşfet'ten önce yapılır. Büyüklük: K küçük, O orta, B büyük.
 
 | Sıra | Paket | Aşama | Büyüklük | Neden bu sırada |
 |---|---|---|---|---|
-| 0 | Temel: fotoğraf, bağlantı, ölçüm | 10'dan öne | O | Sonraki her ekran bunun üstüne kurulur |
-| 1 | Kategoriler ve Çözüldü | 3 | O | Kampy'nin ana farkı |
-| 2 | Sosyal bildirimler | 5 | B | Çözüldü, beğeni ve takip ancak bununla geri dönüş getirir |
-| 3 | Süreli gönderiler | 3 | K | Küçük ve bağımsız |
-| 4 | Kampüs mekânları | 3 | O | Keşfet'teki "Yerler" bunu ister |
-| 5 | Keşfet | 4 | O | Kategori ve mekân hazır olunca |
-| 6 | Güvenlik çekirdeği | 9 | B | Kapalı denemeden önce zorunlu |
-| – | **Kapalı deneme: tek kampüs** | 10 | – | Gerçek kullanımı görmeden devam edilmez |
-| 7 | Mesajlaşma, ikinci sürüm | 7 | B | Temeli hazır, eksikleri tamamlanır |
-| 8 | Sessize alma, koleksiyon, profil | 6 | O | Kullanım arttıkça gerekli olur |
-| 9 | Etkinlikler | 8 | B | Bildirim ve mekân altyapısını kullanır |
-| 10 | Kulüpler, ilanlar, ders arkadaşı | 8 | B | Etkinliklerden sonra |
-| 11 | İstatistikler ve yönetimin kalanı | 6, 9 | O | Veri birikince anlamlı |
-| 12 | Mağaza yayını | 10 | O | – |
+| Yapıldı | 0–4: temel, kategoriler, bildirimler, süreli gönderiler, mekânlar | 3, 5, 10 | – | Kodun birleştirilmesi 1. sırada |
+| 1 | Kod birleştirme | – | O | Eksik bağlantılar tamamlanmadan yeni özellik eklenmez |
+| 2 | Paket 9A ve 9B: etkinliklerin temeli ve sosyal yanı | 8 | B | Kampy'nin ana farkı. Bildirim ve mekân altyapısını kullanır |
+| 3 | Paket 5: Keşfet | 4 | O | Gündem, etkinlik ve mekânları birlikte gösterir |
+| 4 | Paket 6: güvenlik çekirdeği | 9 | B | Kapalı denemeden önce zorunlu |
+| 5 | **Kapalı deneme: tek kampüs** | 10 | – | Gerçek kullanımı görmeden devam edilmez |
+| 6 | Paket 9C ve 10: düzenleyen araçları, kulüpler, ilanlar, ders arkadaşı | 8 | B | Denemede görülen ihtiyaca göre |
+| 7 | Paket 7: mesajlaşma, ikinci sürüm | 7 | B | Temeli hazır, eksikleri tamamlanır |
+| 8 | Paket 8: sessize alma, koleksiyon, profil | 6 | O | Kullanım arttıkça gerekli olur |
+| 9 | Paket 11: istatistikler ve yönetimin kalanı | 6, 9 | O | Veri birikince anlamlı |
+| 10 | Paket 12: mağaza yayını | 10 | O | – |
 
-Her paket şu şekilde biter: yeni numaralı göç (`022`'den başlar), otomatik testler, `AGENTS.md` kontrolleri, telefonda deneme, **senin onayınla** canlıya yükleme. Veritabanı güncellemesi PHP dosyalarından önce uygulanır, eski uygulama sürümü çalışmaya devam eder.
+**Kod birleştirme:** `5bb50c4` commit'ine yeni dosyalar girdi, var olan dosyalardaki değişikliklerin çoğu girmedi. Mekân seçici, kategori ve süreli gönderi ekranları bu yüzden çalışma klasöründe uygulamaya bağlı değil. Tam sürüm ile sonradan yazılan etkinlik ve kampüs yaşamı kodu birleştirilir. **Bitti sayılır:** Paket 0–4 ekranları yeniden bağlı, etkinlik kodu korunmuş ve bütün testler geçiyor.
+
+Her paket şu şekilde biter: yeni numaralı göç (sıradaki `033`), otomatik testler, `AGENTS.md` kontrolleri, telefonda deneme, **senin onayınla** canlıya yükleme. Veritabanı güncellemesi PHP dosyalarından önce uygulanır, eski uygulama sürümü çalışmaya devam eder.
 
 ---
 
@@ -216,7 +215,8 @@ Mevcut ekran baştan yazılmaz, üstüne kurulur. Arama kutusu, Türkçe harf e�
 |---|---|---|
 | Kullanıcı, gönderi, hashtag arama | Var | Tam eşleşme ve takip edilen önce |
 | Konum arama | Yok | "Yerler" sekmesi |
-| Kategori süzme | Yok | Sonuçların üstünde kategori sırası |
+| Kategori süzme | Yok | Sade bir süzme menüsü, hap satırı yok |
+| Etkinlikler | Ayrı listede | "Bu hafta kampüste" bölümü |
 | Kampüs gündemi | Son 30 günün etiketleri | Son 24–72 saatteki **artışa** göre sıralama |
 | Popüler gönderiler | Yok | Etkileşim ve yaşa göre puan |
 | Tanıyor olabileceğin kişiler | Bölüm ve takipçiye göre | Ortak takip, nedeni yazılır: "3 ortak takip" |
@@ -258,7 +258,9 @@ Hesap silinince gönderi, fotoğraf ve beğeniler gider. Karşı tarafa yazılm�
 
 ### Kapalı deneme
 
-Tek üniversite, 30–100 öğrenci, en az 14 gün. Bakılacaklar: ertesi gün ve yedinci gün geri dönme oranı, cevap alan soru oranı ve süresi, çökme, şikâyet sayısı. Sonuçlara göre Paket 7–11'in sırası değişebilir.
+Tek üniversite, 30–100 öğrenci, en az 14 gün. Bakılacaklar: ertesi gün ve yedinci gün geri dönme oranı, cevap alan soru oranı ve süresi, çökme, şikâyet sayısı. Sonuçlara göre denemeden sonraki paketlerin sırası değişebilir.
+
+Başlamadan önce: en az bir Android ve bir iPhone'da deneme, Firebase ve Apple bildirim anahtarları, yedekten geri dönme denemesi. Etkinlik tarafında ayrıca açılan etkinlik sayısı, etkinlik başına katılan ve sonradan vazgeçen oranı izlenir.
 
 ### Paket 7 — Mesajlaşma, ikinci sürüm (Aşama 7)
 
@@ -267,12 +269,12 @@ Tek üniversite, 30–100 öğrenci, en az 14 gün. Bakılacaklar: ertesi gün v
 | Birebir sohbet, liste, engelleme, şikâyet | Var | – |
 | Mesaj bildirimi | Kod hazır | Firebase ve Apple anahtarı |
 | Mesajı geri alma | Var, iki taraftan silinir | – |
-| Okundu bilgisi | Sunucuda tutuluyor, gösterilmiyor | "Görüldü" ve iki yönlü kapatma ayarı |
+| Okundu bilgisi | "Görüldü" sunucusu canlıda, telefonda denenecek | Kapatma ayarı (isteğe bağlı) |
 | Mesaj istekleri | Yok | Takip etmediğin kişinin ilk mesajı ayrı kutuya düşer, kabul edilene kadar "Görüldü" ve fotoğraf yok |
 | Sohbeti sessize alma | Yok | 8 saat, 1 hafta, süresiz |
-| Mesaja yanıt | Yok | Sağa kaydırma, alıntıya dokununca mesaja gitme |
-| Gönderiyi mesajla paylaşma | Yok | Paylaş düğmesinde son sohbetler, sohbette gönderi kartı |
-| Fotoğraf gönderme | Yok | Yalnızca iki kişinin açabildiği adres |
+| Mesaja yanıt | Sunucusu canlıda (göç `032`), telefonda denenecek | Basılı tutup Yanıtla. Kaydırma ve mesaja gitme isteğe bağlı |
+| Gönderiyi mesajla paylaşma | Sunucusu canlıda (göç `032`), telefonda denenecek | – |
+| Fotoğraf gönderme | Sunucusu canlıda (göç `032`), telefonda denenecek | – |
 | Yazıyor göstergesi | Yok | En son, aşağıdaki karara bağlı |
 
 - Kötü bağlantıda mesaj "Gönderiliyor", "Gönderilemedi, tekrar dene" durumlarını gösterir ve aynı mesaj iki kez gitmez.
@@ -289,20 +291,51 @@ Tek üniversite, 30–100 öğrenci, en az 14 gün. Bakılacaklar: ertesi gün v
 
 ### Paket 9 — Etkinlikler (Aşama 8)
 
-**Hazır olan:** etkinlik listesi ve veritabanında katılımcı tablosu.
+Üç bölümde yapılır. 9A ve 9B Keşfet'ten önce, 9C kapalı denemeden sonra. Her bölüm tek başına yayınlanabilir.
 
-- Oluşturma: ad, kategori, tarih ve saat, mekân (Paket 4) veya çevrim içi, kontenjan, açıklama, kapak.
-- Detay: düzenleyen, tanıdığın katılımcılar, "Katıl" ve "Vazgeç", "Takvime ekle", paylaş.
-- Liste: "Yaklaşan", "Bu hafta" ve "Katıldıklarım".
-- Kontenjan dolunca bekleme listesi. Yer açılınca sıradaki kişi kendiliğinden alınır ve bildirim gider. Aynı anda iki kişi son yeri alamaz.
-- Katılımcı listesini düzenleyen kapatabilir. Kişi adını gizleyerek katılabilir, düzenleyen yine görür.
-- Hatırlatma: 1 gün ve 1 saat önce. Saat, yer değişikliği ve iptal hemen bildirilir.
-- Yeni hesap günde en fazla 2 etkinlik açabilir.
-- Gönderi üzerinden katılımcı toplama ve hedef kitle seçimi, istediğin gibi beklemede.
+**Kodu yazıldı ve birleştirildi (`027`):** oluşturma, katılma ve vazgeçme, kontenjan, sıralı bekleme listesi, yer açılınca "katıldın" bildirimi (`030`), 1 gün ve 1 saat önce hatırlatma, kulüp adına etkinlik, "Yaklaşan", "Bu hafta" ve "Katıldıklarım" süzmesi. Yeni hesap günde en fazla 2 etkinlik açabilir.
+
+**Düzeltilecek:** tarih elle yazılıyor, takvimden seçilecek. Bölüm ve kategorilerdeki hap satırlarının yerine sade menü gelecek. Mavi yalnızca düğme, bağlantı ve seçili sekmede kullanılacak.
+
+#### 9A — Temel
+
+| Parça | Ayrıntı |
+|---|---|
+| Oluşturma | Ad, kategori, kapak, başlangıç ve bitiş saati, açıklama, kontenjan. Yer, gönderideki gibi uygulama içi haritadan seçilir veya çevrim içi bağlantı girilir |
+| Detay sayfası | Kapak, saat, harita, düzenleyen, katılan tanıdıklar, "Katıl" ve "Vazgeç" |
+| Düzenleme ve iptal (**canlıda**) | Yalnızca düzenleyen; kulüp etkinliğinde kulüp hesabı ve ekibi. Saat, yer değişikliği ve iptal katılanlara ve bekleyenlere hemen bildirilir |
+| Hatırlatma | Saat değişince hatırlatma da yeni saate taşınır, iptalde silinir |
+| Kontenjan | Düşürülünce katılmış kimse çıkarılmaz. Artırılınca bekleyenler sırayla alınır |
+| Paylaşma | Takvime ekleme ve `https://` bağlantısı. Uygulaması olmayan yalnızca tanıtım sayfasını görür |
+| Şikâyet | Etkinlik şikâyet edilebilir. İnceleme ekranı Paket 6'da gelir, bu yüzden gerçek kullanıcıdan önce o paket biter |
+
+**Bitti sayılır:** iki telefonda etkinlik açılıyor, son yere aynı anda basan iki kişiden yalnızca biri alınıyor, saat değişince katılana bildirim gidiyor ve iptal edilen etkinlik için hatırlatma gelmiyor.
+
+#### 9B — Sosyal
+
+- **Akışta etkinlik kartı:** gönderiye etkinlik eklenir, karttan katılınır.
+- **Davet:** aynı kampüsteki kişiler davet edilir. Kişi başına günlük sınır vardır, engelleyen kişiye davet gitmez.
+- **"İlgileniyorum":** kontenjandan yer almaz, kişi isterse hatırlatma alır.
+- **Sorular:** etkinlik sayfasında soru ve cevap. Yorum altyapısı kullanılır, ikinci bir sistem kurulmaz.
+- **Onaylı katılım:** düzenleyen istekleri kabul veya reddeder.
+- **Gizlilik:** katılımcı listesini düzenleyen kapatabilir. Kişi adını gizleyerek katılabilir, düzenleyen yine görür ve bu katılırken söylenir.
+- **Listeler:** "Bugün", "Bu hafta", "Arkadaşların gidiyor", "Katıldıklarım" ve "Düzenlediklerim".
+
+**Bitti sayılır:** akıştaki karttan katılınıyor, onay bekleyen kişi sonucunu bildirimle öğreniyor ve adını gizleyen kişi diğer katılımcılara görünmüyor.
+
+#### 9C — Düzenleyen araçları
+
+- QR ile giriş: kod kişiye özeldir ve bir kez geçer.
+- Yardımcı düzenleyen ve katılımcılara duyuru. Duyuruya günlük sınır konur.
+- Haftalık tekrarlayan etkinlik; tek bir haftası iptal edilebilir.
+- Etkinlik sonrası fotoğraflar ve yalnızca katılanların yapabildiği kısa değerlendirme.
+- Düzenleyene özet: katılan, gelen, vazgeçen sayısı.
+
+**Bitti sayılır:** aynı QR ikinci kez kabul edilmiyor ve tekrarlayan etkinliğin bir haftası iptal edilince diğerleri kalıyor.
 
 ### Paket 10 — Kampüs yaşamı (Aşama 8)
 
-- **Kulüpler:** yönetimin onayladığı kulüp sayfası, kulüp adına gönderi ve etkinlik, takip, onaylı duyuru rozeti.
+- **Kulüpler:** yönetimin onayladığı kulüp sayfası, kulüp adına gönderi ve etkinlik, takip. **Sunucu tarafı 26 Aralık 2026'da canlıya yüklendi (`028`–`031`), telefonda henüz denenmedi:** kayıtta Öğrenci/Kulüp seçimi, kulübün ayrı hesabı, onay bekleme ekranı, kulüp sayfası, yönetici ve editör rolleri, "Yönet" ekranı, akışta kulüp adıyla duyuru, takipçilere bildirim, `bin/clubs.php` ile onay. Aynı telefonda beş hesaba kadar geçiş de yazıldı. **Sırada:** aynı telefonda birden çok hesabın bildirimleri.
 - **İkinci el:** fotoğraf, fiyat, durum, "Satıldı", 30 gün sonra kendiliğinden kapanma, satıcıya mesaj. Uygulama içinde ödeme yok. Yasaklı ürün listesi ve güvenli buluşma uyarısı var.
 - **Ders arkadaşı:** ders kodu ve amaç, isteyenler mesajla ulaşır. Listede görünmek isteğe bağlı.
 - **Kayıp eşya bölümü:** Paket 1'deki gönderilerin ayrı görünümü. İkinci bir sistem kurulmaz.
@@ -347,6 +380,7 @@ Tek üniversite, 30–100 öğrenci, en az 14 gün. Bakılacaklar: ertesi gün v
 | Paket 0 | Paylaşım bağlantıları için alan adı | Kısa ve kalıcı bir adres |
 | Paket 2 | Zamanlamanın sıklaştırılması, Firebase ve Apple anahtarları | Hesapları sen açarsın, ayarları birlikte yaparız |
 | Paket 4 | Canlı GPS | Yapılmasın |
+| Paket 9A | Hatırlatmanın dakikliği | Sunucu zamanlaması 15 dakikada bir. Hatırlatma o kadar gecikebilir, 5 dakikaya indirilmesi iyi olur |
 | Paket 6 | Şikâyetlere kim bakacak | En az iki kişi |
 | Paket 6 | Hukukî metinler | Taslak benden, onay hukukçudan |
 | Deneme | İlk kampüs | Tanıdığın ve ekibinin olduğu üniversite |
@@ -357,7 +391,8 @@ Tek üniversite, 30–100 öğrenci, en az 14 gün. Bakılacaklar: ertesi gün v
 - **Video, hikâye, canlı yayın:** depolama, işleme ve denetleme yükü bugünkü altyapıya fazla.
 - **Yapay zekâ ile kişiye özel akış:** yeterli kullanım verisi yok. Zaman sırası ve açıklanabilir popüler puanı yeterli.
 - **Kampüsler arası akış:** uygulamanın temel sözü yalnızca kendi kampüsün.
-- **Grup sohbeti:** etkinliklerden sonra ihtiyaç görülürse.
+- **Grup sohbeti:** etkinliklerden sonra ihtiyaç görülürse. O zamana kadar etkinlikte soru-cevap ve duyuru kullanılır.
+- **Biletli etkinlik ve ödeme:** ödeme, iade ve vergi yükümlülüğü ayrı bir iş.
 
 ## 8. Başlıca riskler
 
@@ -365,6 +400,7 @@ Tek üniversite, 30–100 öğrenci, en az 14 gün. Bakılacaklar: ertesi gün v
 |---|---|
 | Boş kampüs: az kullanıcı, az içerik | Kampüs kampüs açılış, ilk hafta soru ve duyuruyla başlama |
 | Bildirim yorgunluğu | Gruplama, düşük varsayılanlar, sessiz saat |
+| Sahte veya güvensiz etkinlik | Yeni hesap sınırı, şikâyet, Paket 6'da kaldırma ve düzenleyeni askıya alma |
 | Taciz ve sahte ilan | Paket 6 olmadan gerçek kullanıcı alınmaz |
 | Paylaşımlı sunucunun yetmemesi | Paket 0'da ölçüm, sınıra yaklaşınca taşıma |
 | Paketlerin büyümesi | Her paket tek başına yayınlanabilir, yarım özellik canlıya çıkmaz |

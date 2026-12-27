@@ -17,8 +17,11 @@ const kinds: Record<NotificationKind, { icon: IconName; title: string }> = {
   mentions: { icon: 'at-outline', title: 'Benden bahsedenler' },
   follows: { icon: 'person-add-outline', title: 'Yeni takipçiler' },
   shares: { icon: 'repeat-outline', title: 'Yeniden paylaşım ve alıntılar' },
+  clubs: { icon: 'megaphone-outline', title: 'Takip ettiğim kulüplerin duyuruları' },
 };
 const audiences: Record<NotificationAudience, string> = { everyone: 'Herkesten', following: 'Takip ettiklerimden', off: 'Kapalı' };
+// A club is either followed or not, so there is nobody to choose between.
+const switched: Partial<Record<NotificationAudience, string>> = { everyone: 'Açık', following: 'Açık', off: 'Kapalı' };
 const pauses = { 1: '1 saat', 8: '8 saat', 24: '1 gün', 0: 'Bildirimleri şimdi aç' };
 
 const pushMessages: Record<PushStatus, string> = {
@@ -29,7 +32,10 @@ const pushMessages: Record<PushStatus, string> = {
   error: 'Telefon bildirimleri açılamadı. Yenilikleri uygulamada görürsün.',
 };
 
-export function NotificationSettings({ bottomSpace, onError }: { bottomSpace: number; onError: (error: unknown) => void }) {
+/** These never reach the account of a club. */
+const studentKinds: NotificationKind[] = ['follows', 'clubs'];
+
+export function NotificationSettings({ club, bottomSpace, onError }: { club: boolean; bottomSpace: number; onError: (error: unknown) => void }) {
   const [preferences, setPreferences] = useState<Preferences | null>(null);
   const [asking, setAsking] = useState<NotificationKind | 'pause'>();
   const [pushStatus, setPushStatus] = useState<PushStatus>('disabled');
@@ -99,7 +105,8 @@ export function NotificationSettings({ bottomSpace, onError }: { bottomSpace: nu
       <MenuPanel title={asking === 'pause' ? 'Telefonuna ne kadar bildirim gelmesin?' : kinds[asking].title} close={close}>
         {asking === 'pause' ? <AudienceOptions options={paused ? ['1', '8', '24', '0'] : ['1', '8', '24']} labels={pauses}
           onChange={value => { close(); void change({ pause_hours: Number(value) as 0 | 1 | 8 | 24 }); }} />
-          : <AudienceOptions options={['everyone', 'following', 'off'] as const} labels={audiences} value={chosen?.[asking]}
+          : <AudienceOptions<NotificationAudience> options={asking === 'clubs' ? ['everyone', 'off'] : ['everyone', 'following', 'off']}
+            labels={asking === 'clubs' ? switched : audiences} value={chosen?.[asking]}
             onChange={value => { close(); if (value !== chosen?.[asking]) void change({ notifications: { [asking]: value } }); }} />}
       </MenuPanel>
     </MenuModal>}
@@ -107,9 +114,9 @@ export function NotificationSettings({ bottomSpace, onError }: { bottomSpace: nu
     {chosen && <>
       <SectionLabel>Neler bildirilsin?</SectionLabel>
       <Card style={s.list}>
-        {(Object.keys(kinds) as NotificationKind[]).filter(kind => chosen[kind]).map((kind, index) => <View key={kind}>
+        {(Object.keys(kinds) as NotificationKind[]).filter(kind => chosen[kind] && !(club && studentKinds.includes(kind))).map((kind, index) => <View key={kind}>
           {index > 0 && <View style={s.divider} />}
-          <ListRow icon={kinds[kind].icon} title={kinds[kind].title} value={audiences[chosen[kind]]} onPress={busy ? undefined : () => setAsking(kind)} />
+          <ListRow icon={kinds[kind].icon} title={kinds[kind].title} value={(kind === 'clubs' ? switched : audiences)[chosen[kind]]} onPress={busy ? undefined : () => setAsking(kind)} />
         </View>)}
       </Card>
       <Text style={type.small}>Kapattığın tür, uygulamadaki bildirim listesine de eklenmez.</Text>
@@ -117,11 +124,11 @@ export function NotificationSettings({ bottomSpace, onError }: { bottomSpace: nu
 
     <SectionLabel>Telefonuma gönder</SectionLabel>
     <Card>
-      {chosen ? toggle('campus_notifications', 'Beğeni, yorum ve takipler', 'Kapalıyken bunları yalnızca uygulamada görürsün.')
+      {chosen ? toggle('campus_notifications', 'Sosyal bildirimler ve etkinlikler', 'Kapatırsan etkinlik hatırlatmaları gelmez. Sosyal bildirimleri uygulamada görmeye devam edersin.')
         : toggle('campus_notifications', 'Kampüs bildirimleri', 'Yeni paylaşım, etiketleme ve yorumlarda bildir.')}
       {!chosen && toggle('watch_own_posts', 'Gönderi bildirimleri', preferences.campus_notifications ? 'Yeni gönderilerime yorum yapıldığında bildir.'
         : 'Bildirim almak için kampüs bildirimlerini aç.')}
-      {preferences.message_notifications !== undefined && toggle('message_notifications', 'Mesajlar', 'Biri yazınca adını göster. Mesajın kendisi bildirimde görünmez.')}
+      {!club && preferences.message_notifications !== undefined && toggle('message_notifications', 'Mesajlar', 'Biri yazınca adını göster. Mesajın kendisi bildirimde görünmez.')}
       {preferences.campus_digest !== undefined && toggle('campus_digest', 'Günlük kampüs özeti',
         'Akşamları kampüsünde kaç yeni gönderi olduğunu tek bildirimle öğren.', !preferences.campus_notifications)}
     </Card>

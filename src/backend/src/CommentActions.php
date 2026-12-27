@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Kampy;
 
-use PDOException;
 use Throwable;
 
 trait CommentActions
@@ -16,20 +15,21 @@ trait CommentActions
     }
 
     // Applies to the profile tab as well as the thread and individual actions.
-    private function visibleComments(): string
+    private function visibleComments(array $viewer): string
     {
         return ' FROM comments c JOIN posts p ON p.id = c.post_id
             JOIN profiles a ON a.user_id = c.author_id JOIN profiles pa ON pa.user_id = p.author_id
+            LEFT JOIN campus_clubs cl ON cl.id = p.club_id
             JOIN student_memberships m ON m.user_id = c.author_id AND m.university_id = p.university_id'
-            . self::VISIBLE_MEMBER . ' AND c.removed_at IS NULL AND p.removed_at IS NULL
+            . self::VISIBLE_MEMBER . ' AND c.removed_at IS NULL AND p.removed_at IS NULL' . $this->readable($viewer) . '
             AND p.author_id IN (SELECT m.user_id FROM student_memberships m' . self::VISIBLE_MEMBER . ')';
     }
 
     private function comment(array $viewer, array $input): array
     {
         $id = $this->id($input['comment_id'] ?? null);
-        $query = $this->db->prepare('SELECT c.id, c.author_id, c.post_id, p.author_id AS owner_id'
-            . $this->visibleComments() . ' AND p.archived_at IS NULL AND c.id = ?');
+        $query = $this->db->prepare('SELECT c.id, c.author_id, c.post_id, p.author_id AS owner_id, p.category'
+            . $this->visibleComments($viewer) . ' AND ' . self::LIVE . ' AND c.id = ?');
         $query->execute([...$this->scope($viewer), ...$this->scope($viewer), $id]);
         $row = $query->fetch();
         if (!$row) throw new ApiError(404, 'comment_missing', 'Yorum bulunamadı.');
@@ -40,26 +40,23 @@ trait CommentActions
     {
         $id = $this->id($input['post_id'] ?? null);
         $body = $this->commentBody($input);
-        $this->postOwner($viewer, $id);
+        $owner = $this->postOwner($viewer, $id);
         $parent = $input['parent_id'] ?? null;
+        $answered = null;
         if ($parent !== null) {
             $row = $this->comment($viewer, ['comment_id' => $parent]);
             if ((string) $row['post_id'] !== $id) throw new ApiError(404, 'comment_missing', 'Yorum bulunamadı.');
+            $answered = (string) $row['author_id'];
         }
-        $this->db->beginTransaction();
-        try {
-            $q = $this->db->prepare('INSERT INTO comments (post_id, author_id, body, parent_id)
-                SELECT p.id, ?, ?, ? FROM posts p WHERE p.id = ? AND archived_at IS NULL AND removed_at IS NULL AND ' . self::CAN_REPLY);
-            $q->execute([$viewer['id'], $body, $parent, $id, ...array_fill(0, 4, $viewer['id'])]);
-            if (!$q->rowCount()) throw new ApiError(409, 'comments_closed', 'Bu gönderiye yorum yapamazsın.');
-            $commentId = $this->db->lastInsertId();
-            (new NotificationService($this->db))->postReply($viewer, $id, $commentId);
-            $this->db->commit();
-            return ['id' => $commentId];
-        } catch (Throwable $error) {
-            $this->db->rollBack();
-            throw $error;
-        }
+        $rows = [['id' => 'new', 'author_id' => (string) $viewer['id'], 'body' => $body]];
+        $this->commentMentions($viewer, $rows);
+        $q = $this->db->prepare('INSERT INTO comments (post_id, author_id, body, parent_id)
+            SELECT p.id, ?, ?, ? FROM posts p WHERE p.id = ? AND ' . self::LIVE . ' AND p.removed_at IS NULL AND ' . self::CAN_REPLY);
+        $q->execute([$viewer['id'], $body, $parent, $id, ...array_fill(0, 4, $viewer['id'])]);
+        if (!$q->rowCount()) throw new ApiError(409, 'comments_closed', 'Bu gönderiye yorum yapamazsın.');
+        $commentId = $this->db->lastInsertId();
+        (new NotificationService($this->db))->commented($viewer, $owner, $id, $commentId, $answered, array_values($rows[0]['mentions']));
+        return ['id' => $commentId];
     }
 
     public function replies(array $viewer, array $params): array
@@ -74,15 +71,21 @@ trait CommentActions
         if ($thread) {
             $id = $this->id($params['post_id'] ?? null);
             $this->postOwner($viewer, $id, true);
-            $filter = ' AND (p.archived_at IS NULL OR p.author_id = ?) AND p.id = ?';
+            $filter = ' AND (' . self::LIVE . ' OR p.author_id = ?)';
             $args[] = $viewer['id'];
+            // A notification leads to one comment, which can be anywhere in a long thread.
+            if (isset($params['only'])) {
+                $filter .= ' AND c.id = ?';
+                $args[] = $this->id($params['only']);
+            }
+            $filter .= ' AND p.id = ?';
         } else {
             $id = $this->id($params['author']);
             $this->profile($viewer, $id);
-            $filter = ' AND p.archived_at IS NULL AND c.author_id = ?';
+            $filter = ' AND ' . self::LIVE . ' AND c.author_id = ?';
         }
         $args[] = $id;
-        $order = $thread ? 'pinned DESC, ' : '';
+        $order = $thread ? 'accepted DESC, pinned DESC, ' : '';
         $order .= match ($sort) {
             'popular' => 'like_count DESC, seq DESC',
             'oldest' => 'seq ASC',
@@ -90,7 +93,8 @@ trait CommentActions
         };
         $after = '';
         if (isset($params['before'])) {
-            if ($thread) $filter .= ' AND (p.pinned_comment_id IS NULL OR p.pinned_comment_id <> c.id)';
+            if ($thread) $filter .= ' AND (p.pinned_comment_id IS NULL OR p.pinned_comment_id <> c.id)
+                AND (p.accepted_comment_id IS NULL OR p.accepted_comment_id <> c.id)';
             $before = $params['before'];
             if ($sort === 'popular') {
                 if (!is_string($before) || !preg_match('/^([0-9]{1,20}):([1-9][0-9]{0,19})$/D', $before, $parts)) {
@@ -105,14 +109,16 @@ trait CommentActions
         }
         $q = $this->db->prepare('SELECT * FROM (SELECT c.id AS seq, CAST(c.id AS CHAR) AS id,
             CAST(c.author_id AS CHAR) AS author_id, CAST(c.post_id AS CHAR) AS post_id,
-            c.parent_id, c.author_id = p.author_id AS is_post_author, p.body AS original,
-            CAST(p.author_id AS CHAR) AS owner_id, pa.display_name AS owner_name, pa.username AS owner_username,
+            c.parent_id, (p.club_id IS NULL AND c.author_id = p.author_id) AS is_post_author, p.body AS original,
+            CASE WHEN cl.id IS NULL THEN CAST(p.author_id AS CHAR) ELSE \'0\' END AS owner_id, COALESCE(cl.name, pa.display_name) AS owner_name,
+            CASE WHEN cl.id IS NULL THEN pa.username END AS owner_username,
             a.display_name, a.username, a.avatar_key, c.body, c.created_at, c.edited_at,
             CASE WHEN p.pinned_comment_id = c.id THEN 1 ELSE 0 END AS pinned,
+            CASE WHEN p.accepted_comment_id = c.id THEN 1 ELSE 0 END AS accepted,
             (SELECT COUNT(*) FROM comment_likes l JOIN student_memberships m ON m.user_id = l.user_id'
                 . self::VISIBLE_MEMBER . ' AND l.comment_id = c.id) AS like_count,
             EXISTS (SELECT 1 FROM comment_likes l WHERE l.comment_id = c.id AND l.user_id = ?) AS liked'
-            . $this->visibleComments() . $filter . ") page_rows $after ORDER BY $order LIMIT 31");
+            . $this->visibleComments($viewer) . $filter . ") page_rows $after ORDER BY $order LIMIT 31");
         $q->execute($args);
         $rows = $q->fetchAll();
         $more = count($rows) > 30;
@@ -124,7 +130,7 @@ trait CommentActions
         if ($parents) {
             $marks = implode(',', array_fill(0, count($parents), '?'));
             $q = $this->db->prepare('SELECT c.id, c.post_id, a.display_name, c.body'
-                . $this->visibleComments() . " AND (p.archived_at IS NULL OR p.author_id = ?) AND c.id IN ($marks)");
+                . $this->visibleComments($viewer) . ' AND (' . self::LIVE . " OR p.author_id = ?) AND c.id IN ($marks)");
             $q->execute([...$scope, ...$scope, $viewer['id'], ...array_values($parents)]);
             foreach ($q->fetchAll() as $quote) $quotes[$quote['id']] = $quote;
         }
@@ -137,7 +143,7 @@ trait CommentActions
             foreach (['created_at', 'edited_at'] as $key) {
                 if ($row[$key] !== null) $row[$key] = str_replace(' ', 'T', $row[$key]) . 'Z';
             }
-            foreach (['pinned', 'liked', 'is_post_author'] as $key) $row[$key] = (bool) $row[$key];
+            foreach (['pinned', 'accepted', 'liked', 'is_post_author'] as $key) $row[$key] = (bool) $row[$key];
             $row['like_count'] = (int) $row['like_count'];
         }
         unset($row);
@@ -205,14 +211,10 @@ trait CommentActions
         $comment = $this->comment($viewer, $input);
         if (!is_bool($input['liked'] ?? null)) throw new ApiError(422, 'invalid_like', 'Geçersiz beğeni.');
         $args = [$comment['id'], $viewer['id']];
-        if ($input['liked']) {
-            try {
-                $this->db->prepare('INSERT INTO comment_likes (comment_id, user_id) VALUES (?, ?)')->execute($args);
-            } catch (PDOException $e) {
-                if (!in_array($e->errorInfo[1] ?? null, [1062, 19], true)) throw $e;
-            }
-        } else {
+        if (!$input['liked']) {
             $this->db->prepare('DELETE FROM comment_likes WHERE comment_id = ? AND user_id = ?')->execute($args);
+        } elseif ($this->added('INSERT INTO comment_likes (comment_id, user_id) VALUES (?, ?)', $args)) {
+            (new NotificationService($this->db))->commentLiked($viewer, (string) $comment['author_id'], (string) $comment['post_id'], (string) $comment['id']);
         }
         return ['liked' => $input['liked']];
     }
@@ -238,6 +240,8 @@ trait CommentActions
         try {
             $this->db->prepare('UPDATE comments SET removed_at = UTC_TIMESTAMP() WHERE id = ?')->execute([$comment['id']]);
             $this->db->prepare('UPDATE posts SET pinned_comment_id = NULL WHERE id = ? AND pinned_comment_id = ?')
+                ->execute([$comment['post_id'], $comment['id']]);
+            $this->db->prepare('UPDATE posts SET accepted_comment_id = NULL WHERE id = ? AND accepted_comment_id = ?')
                 ->execute([$comment['post_id'], $comment['id']]);
             $this->db->commit();
         } catch (Throwable $error) {

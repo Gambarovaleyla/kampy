@@ -38,6 +38,14 @@ assert.deepEqual(rowTarget(row(1, now, { type: 'follow', total: 1, people: [pers
 assert.deepEqual(rowTarget(row(1, now, { type: 'follow', total: 2, people: [person('3'), person('4')] })), { to: 'profile', id: undefined });
 assert.deepEqual(rowTarget(row(1, now, { type: 'campus_post', post_id: '7' })), { to: 'feed' });
 assert.deepEqual(rowTarget(row(1)), { to: 'inbox' });
+assert.equal(rowTarget(row(1, now, { type: 'club_post', club_id: '6', post_id: '7' })).to, 'post');
+assert.deepEqual(rowTarget(row(1, now, { type: 'club_role', club_id: '6' })), { to: 'club', id: '6' });
+assert.deepEqual(pushTarget({ type: 'club_role', club_id: '6' }), { to: 'club', id: '6' });
+for (const type of ['club_request', 'club_member']) {
+  assert.deepEqual(rowTarget(row(1, now, { type, club_id: '6' })), { to: 'club', id: '6' });
+  assert.deepEqual(pushTarget({ type, club_id: '6' }), { to: 'club', id: '6' });
+}
+assert.equal(pushTarget({ type: 'club_post', club_id: '6', post_id: '7' }).to, 'post');
 
 const big = '18446744073709551615';
 assert.deepEqual(pushTarget({ type: 'message', user_id: big }), { to: 'chat', id: big });
@@ -45,6 +53,11 @@ assert.deepEqual(pushTarget({ type: 'post_reply', post_id: '7', comment_id: '9',
 assert.deepEqual(pushTarget({ type: 'follow', user_id: '3' }), { to: 'profile', id: '3' });
 assert.deepEqual(pushTarget({ type: 'follow' }), { to: 'profile', id: undefined });
 assert.deepEqual(pushTarget({ type: 'campus_digest' }), { to: 'feed' });
+assert.deepEqual(pushTarget({ type: 'activity', activity_id: '4' }), { to: 'activities' });
+assert.deepEqual(pushTarget({ type: 'event_joined', activity_id: '4', notification_id: '1' }), { to: 'activities' });
+assert.deepEqual(rowTarget(row(1, now, { type: 'event_joined', club_id: '6' })), { to: 'activities' });
+assert.deepEqual(rowTarget(row(1, now, { type: 'event_cancelled' })), { to: 'activities' });
+assert.deepEqual(pushTarget({ type: 'event_changed', activity_id: '4', notification_id: '1' }), { to: 'activities' });
 for (const data of [undefined, null, 'message', {}, { type: 'mention', user_id: '1' }, { type: 'message' }, { type: 'message', user_id: 1 },
   { type: 'message', user_id: '0' }, { type: 'message', user_id: '1 or 1' }, { type: 'mention', post_id: '../1' }]) {
   assert.deepEqual(pushTarget(data), { to: 'inbox' });

@@ -1,23 +1,37 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { memo, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Animated, FlatList, Pressable, Share, StyleSheet, Text, View } from 'react-native';
-import { api, ApiError, errorMessage, PeopleList, Person, Post, PostView, Reply, SocialProfile, Timeline, User } from './api';
+import React, { ReactElement, memo, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Animated, FlatList, Modal, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { Activity, api, ApiError, ClubPage, errorMessage, PeopleList, Person, PlacePage, Post, PostView, Reply, serverNow, SocialProfile, Timeline, User } from './api';
+import { isClub } from './campusLife';
 import { PostBody } from './PostText';
 import { RepostSheet } from './RepostSheet';
 import { PostMenu } from './PostMenu';
 import { CampusArt } from './CampusArt';
-import { COVER_RATIO, doubleTapAction, heartFrames, heartScale, postLink, profileLink, relativeTime, tabOffset } from './profileTools';
+import { COVER_RATIO, doubleTapAction, heartFrames, heartScale, relativeTime, tabOffset } from './profileTools';
+import { postLink, profileLink } from './links';
+import { useOnline, useReconnect } from './ConnectionBar';
+import { save, saved } from './device';
 import { Gallery, Photo } from './Photos';
+import { PostSkeleton } from './Skeleton';
 import { moveTo, newPlace, Place, useListPlace } from './place';
 import { useTap } from './ZoomPhoto';
-import { Likers, People, Replies, Report, Sheet, TagSheet } from './ProfileLists';
+import { Likers, People, Replies, Report, Sheet, SheetPage, TagSheet } from './ProfileLists';
+import { CategoryLabel, CategorySheet, FilterBar } from './CategoryControls';
+import { EventCard, sections, Shortcut, shortcuts } from './CampusBoard';
+import { ClubManage } from './ClubManage';
+import { TimeLeft } from './DurationControls';
+import { isOver } from './expiry';
+import { kindOf, placeLabel } from './campusPlaces';
+import { MapPreview, needsPicture } from './MapPreview';
+import { openMap } from './openMap';
+import type { Category, QuestionState } from './categories';
 import { Button, Chip, EmptyState, ErrorMessage, IconName } from './components';
 import { react, repost, withPending } from './postStore';
 import { colors, type } from './theme';
 import { applyPosts, applyProfile, applyTimeline, publish, subscribe, tracked, unwrap } from './timeline';
 
 /** `post` lets the page open with what is already on screen, `write` also opens the keyboard, to `answer` a comment. */
-export type OpenPost = (id: string, options?: { post?: Post; write?: boolean; answer?: Reply }) => void;
+export type OpenPost = (id: string, options?: { post?: Post; write?: boolean; answer?: Reply; focus?: string }) => void;
 
 type Props = {
   /** A hidden feed stays mounted so that coming back finds the same place. */
@@ -28,6 +42,8 @@ type Props = {
   onFilter: (following: boolean) => void; onProfile: (id: string) => void;
   /** Opens the search, offered while the reader follows nobody. */
   onExplore?: () => void;
+  /** Opens a section of the campus page from the filter of the feed. */
+  onSection?: (section: Shortcut) => void;
   onMessage?: (person: Person) => void; onCreate: () => void; onEdit: () => void; onSessionChanged: () => void;
 };
 
@@ -36,8 +52,10 @@ const slop = { top: 4, bottom: 4, left: 8, right: 8 };
 type ProfileTab = 'posts' | 'replies';
 const tabs = { posts: 'Gönderiler', replies: 'Yanıtlar' } as const;
 
-function ProfileHeader({ profile, university, own, busy, tab, onTab, onTabs, onEdit, onFollow, onMessage, onPeople, onOptions }: {
+function ProfileHeader({ profile, university, own, viewer, busy, tab, onTab, onTabs, onEdit, onFollow, onMessage, onPeople, onOptions }: {
   profile: SocialProfile; university: string; own: boolean; busy: boolean; tab: ProfileTab;
+  /** A club neither follows nor writes to students. */
+  viewer: User;
   onTab: (tab: ProfileTab) => void; onEdit: () => void; onFollow: () => void; onMessage?: (person: Person) => void;
   onPeople: (list: PeopleList) => void; onOptions: () => void; onTabs: (height: number) => void;
 }) {
@@ -75,9 +93,9 @@ function ProfileHeader({ profile, university, own, busy, tab, onTab, onTabs, onE
       </View>
       {profile.bio ? <Text style={type.body}>{profile.bio}</Text> : null}
       <View style={s.profileActions}>
-        <ProfileButton label={own ? 'Profili düzenle' : profile.following ? 'Takibi bırak' : 'Takip et'}
-          primary={!own && !profile.following} disabled={busy} onPress={own ? onEdit : onFollow} />
-        {!own && onMessage ? <>
+        {!isClub(viewer) && <ProfileButton label={own ? 'Profili düzenle' : profile.following ? 'Takibi bırak' : 'Takip et'}
+          primary={!own && !profile.following} disabled={busy} onPress={own ? onEdit : onFollow} />}
+        {!own && onMessage && !isClub(viewer) ? <>
           <ProfileButton label="Mesaj" name="Mesaj gönder" onPress={() => onMessage(profile)} />
           <ProfileButton icon="share-outline" label="Profili paylaş" onPress={share} />
         </> : <ProfileButton label="Paylaş" name="Profili paylaş" onPress={share} />}
@@ -104,21 +122,29 @@ function ProfileButton({ label, icon, name = label, primary = false, disabled = 
   </Pressable>;
 }
 
-function PostRow({ open, me, post, sharer, onComment, onRepost, visit, onProfile, onLike, visible = true, onSave, onThread, onMenu, showPin }: {
+function PostRow({ open, user, post, sharer, onComment, onRepost, visit, onProfile, onLike, visible = true, onSave, onThread, onMenu, onSessionChanged, showPin, here, clubHere }: {
   /** The repost that brought this original here. */
   sharer?: Post; onComment?: () => void; onRepost: () => void;
-  open: (id: string) => void; me: string; post: Post; visit: (id: string) => void; onProfile?: () => void; onLike: () => void; visible?: boolean;
+  open: (id: string) => void; user: User; onSessionChanged: () => void; post: Post; visit: (id: string) => void; onProfile?: () => void; onLike: () => void; visible?: boolean;
   onSave: () => void; onThread?: () => void; onMenu: () => void; showPin: boolean;
+  /** The place or club whose page this row is on. */
+  here?: string; clubHere?: string;
 }) {
   const [tag, setTag] = useState<string>();
   const [sharing, setSharing] = useState(false);
   const [likers, setLikers] = useState(false);
+  const [quotes, setQuotes] = useState(false);
+  const [atPlace, setAtPlace] = useState(false);
+  const [atClub, setAtClub] = useState(false);
   const pulse = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     if (visible) return;
     setTag(undefined);
     setSharing(false);
     setLikers(false);
+    setQuotes(false);
+    setAtPlace(false);
+    setAtClub(false);
   }, [visible]);
   function likeOnly() {
     const action = doubleTapAction(post.liked, post.archived);
@@ -135,6 +161,15 @@ function PostRow({ open, me, post, sharer, onComment, onRepost, visit, onProfile
   // The post's own page uses the full width; in a list the text lines up beside the photo of its author.
   const page = !onThread;
   const indent = !page && s.indent;
+  const { club } = post;
+  // An announcement leads to its club, never to the student who wrote it.
+  const openAuthor = club ? club.id === clubHere ? undefined : () => setAtClub(true) : onProfile;
+  function closeQuotes() {
+    setQuotes(false);
+    setSharing(false);
+  }
+  const quotesPage = <Quotes id={post.id} user={user} close={closeQuotes} onSessionChanged={onSessionChanged}
+    visit={id => { closeQuotes(); visit(id); }} />;
   const content = <>
     {(!!post.body || post.has_source || images.length > 0) && <View style={s.content}>
       {!!post.body && <Pressable accessibilityRole="button" onPress={tap}>
@@ -145,7 +180,7 @@ function PostRow({ open, me, post, sharer, onComment, onRepost, visit, onProfile
         {post.source ? <Pressable accessibilityRole="button" accessibilityHint="Özgün gönderiyi açar" style={s.source} onPress={() => open(post.source!.id)}>
           <Text style={type.label} numberOfLines={1}>{post.source.display_name} {post.source.username && <Text style={s.meta}>@{post.source.username}</Text>}</Text>
           {!!post.source.body && <Text numberOfLines={6} style={type.body}>{post.source.body}</Text>}
-          {!!post.source.image_key && <Photo label="Özgün gönderi fotoğrafı" imageKey={post.source.image_key} style={{ width: '100%', height: 170, borderRadius: 12 }} />}
+          {!!post.source.image_key && <Photo label="Özgün gönderi fotoğrafı" imageKey={post.source.image_key} width={260} style={{ width: '100%', height: 170, borderRadius: 12 }} />}
         </Pressable> : <Text style={type.bodyMuted}>Özgün gönderiye erişilemiyor.</Text>}
       </>}
       {images.length > 0 && <Gallery images={images} onDoubleTap={post.archived ? undefined : likeOnly} />}
@@ -160,6 +195,12 @@ function PostRow({ open, me, post, sharer, onComment, onRepost, visit, onProfile
       {new Date(post.created_at).toLocaleString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
       {post.edited_at ? ' · Düzenlendi' : ''}
     </Text>}
+    {page && !!post.quote_count && <Pressable accessibilityRole="button" accessibilityLabel={'Alıntıları görüntüle, ' + post.quote_count + ' alıntı'}
+      onPress={() => setQuotes(true)} style={({ pressed }) => [s.quotes, pressed && s.faded]}>
+      <Text style={[type.label, s.main]}>Alıntıları görüntüle</Text>
+      <Text style={type.small}>{post.quote_count}</Text>
+      <Ionicons name="chevron-forward" size={17} color={colors.muted} />
+    </Pressable>}
     {!empty && <View style={s.actions}>
       <View style={s.control}>
         <Pressable accessibilityRole="button" accessibilityLabel={post.liked ? 'Beğeniyi kaldır' : 'Beğen'} hitSlop={slop}
@@ -176,7 +217,7 @@ function PostRow({ open, me, post, sharer, onComment, onRepost, visit, onProfile
         <Ionicons name="chatbubble-outline" size={18} color={colors.muted} />
         {post.comment_count > 0 && <Text style={type.small}>{post.comment_count}</Text>}
       </Pressable>}
-      {!post.archived && !post.is_repost && <Pressable style={s.control} hitSlop={slop} disabled={!post.reposted && post.can_repost === false && post.can_quote === false} accessibilityRole="button"
+      {!post.archived && !post.is_repost && <Pressable style={s.control} hitSlop={slop} disabled={!post.reposted && post.can_repost === false && post.can_quote === false && !post.quote_count} accessibilityRole="button"
         accessibilityLabel={post.repost_count + ' yeniden paylaşım, paylaşım seçenekleri'} onPress={() => setSharing(true)}>
         <Ionicons name="repeat" size={21} color={post.reposted ? colors.primary : colors.muted} />
         {post.repost_count > 0 && <Text style={[type.small, post.reposted && { color: colors.primary }]}>{post.repost_count}</Text>}
@@ -185,28 +226,38 @@ function PostRow({ open, me, post, sharer, onComment, onRepost, visit, onProfile
         onPress={() => void Share.share({ message: postLink(post.id) }).catch(() => Alert.alert('Paylaşılamadı'))}>
         <Ionicons name="share-outline" size={20} color={colors.muted} />
       </Pressable>}
-      {!post.archived && <Pressable style={s.icon} hitSlop={slop} accessibilityRole="button" accessibilityState={{ selected: post.saved }}
+      {!post.archived && <Pressable style={[s.icon, s.save]} hitSlop={slop} accessibilityRole="button" accessibilityState={{ selected: post.saved }}
         accessibilityLabel={post.saved ? 'Kaydedilenlerden kaldır' : 'Kaydet'} onPress={onSave}>
         <Ionicons name={post.saved ? 'bookmark' : 'bookmark-outline'} size={19} color={post.saved ? colors.primary : colors.muted} />
       </Pressable>}
     </View>}
   </>;
   return <View style={s.post}>
-    {sharing && <RepostSheet post={post} onRepost={onRepost} close={() => setSharing(false)} />}
+    {sharing && <RepostSheet post={post} quotes={quotesPage} onRepost={onRepost} close={() => setSharing(false)} />}
+    {quotes && <Modal visible animationType="slide" onRequestClose={closeQuotes}>{quotesPage}</Modal>}
+    {atPlace && !!post.place_id && <Modal visible animationType="slide" onRequestClose={() => setAtPlace(false)}>
+      <PlaceScreen id={post.place_id} name={post.location ?? 'Mekân'} user={user} close={() => setAtPlace(false)} onSessionChanged={onSessionChanged}
+        visit={id => { setAtPlace(false); visit(id); }} />
+    </Modal>}
+    {atClub && club && <Modal visible animationType="slide" onRequestClose={() => setAtClub(false)}>
+      <ClubScreen id={club.id} name={post.display_name} user={user} close={() => setAtClub(false)} onSessionChanged={onSessionChanged}
+        visit={id => { setAtClub(false); visit(id); }} />
+    </Modal>}
     {tag && <TagSheet tag={tag} close={() => setTag(undefined)} open={open} />}
     {likers && <Likers target={{ post_id: post.id }} close={() => setLikers(false)} onProfile={visit} />}
     {showPin && pinned && <Text style={[s.context, indent]}><Ionicons name="pin" /> Sabitlenmiş gönderi</Text>}
     {sharer && <Pressable accessibilityRole="button" hitSlop={8} onPress={() => visit(sharer.author_id)}>
-      <Text numberOfLines={1} style={[s.context, indent]}><Ionicons name="repeat" /> {sharer.author_id === me ? 'Yeniden paylaştın' : sharer.display_name + ' yeniden paylaştı'}</Text>
+      <Text numberOfLines={1} style={[s.context, indent]}><Ionicons name="repeat" /> {sharer.author_id === user.id ? 'Yeniden paylaştın' : sharer.display_name + ' yeniden paylaştı'}</Text>
     </Pressable>}
     <View style={s.columns}>
-      <Pressable disabled={!onProfile} onPress={onProfile} accessibilityRole="button" accessibilityLabel={post.display_name + ' profili'}>
+      <Pressable disabled={!openAuthor} onPress={openAuthor} accessibilityRole="button" accessibilityLabel={post.display_name + (club ? ' sayfası' : ' profili')}>
         <Photo name={post.display_name} imageKey={post.avatar_key} size={40} />
       </Pressable>
       <View style={s.main}>
         <View style={s.author}>
-          <Pressable disabled={!onProfile} onPress={onProfile} style={[s.author, s.main]}>
+          <Pressable disabled={!openAuthor} onPress={openAuthor} style={[s.author, s.main]}>
             <Text numberOfLines={1} style={s.byline}>{post.display_name}</Text>
+            {!!club && <Ionicons name="people" size={14} color={colors.muted} accessibilityLabel="Kulüp" />}
             {!page && <Text style={s.meta}>{relativeTime(post.created_at)}{post.edited_at ? ' · düzenlendi' : ''}</Text>}
           </Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="Gönderi seçenekleri" hitSlop={8} onPress={onMenu} style={s.menu}>
@@ -214,7 +265,14 @@ function PostRow({ open, me, post, sharer, onComment, onRepost, visit, onProfile
           </Pressable>
         </View>
         {page && post.username && <Text style={s.meta}>@{post.username}</Text>}
-        {!!post.location && <Text style={s.meta} numberOfLines={1}><Ionicons name="location-outline" size={13} /> {post.location}</Text>}
+        {!!club?.by && <Text style={s.meta}>{club.by} paylaştı · Yalnızca ekip görür</Text>}
+        {/* One line under the name; it wraps only when it has to. */}
+        {(!!post.category || !!post.expires_at || !!post.location || !!post.members_only) && <View style={s.facts}>{!!post.members_only && <Text style={s.meta}><Ionicons name="lock-closed-outline" size={13} /> Üyelere özel</Text>}<CategoryLabel post={post} />
+        <TimeLeft post={post} />
+        {!!post.location && (post.place_id && post.place_id !== here ? <Pressable accessibilityRole="button" accessibilityLabel={post.location + ' mekânını aç'} hitSlop={8}
+          onPress={() => setAtPlace(true)} style={({ pressed }) => [s.location, pressed && s.faded]}>
+          <Text style={[s.meta, s.link]} numberOfLines={1}><Ionicons name="location-outline" size={13} /> {post.location}</Text>
+        </Pressable> : <Text style={[s.meta, s.location]} numberOfLines={1}><Ionicons name="location-outline" size={13} /> {post.location}</Text>)}</View>}
         {post.archived && <Text style={s.context}>Arşivde · Yalnızca sen</Text>}
         {!page && content}
       </View>
@@ -223,8 +281,8 @@ function PostRow({ open, me, post, sharer, onComment, onRepost, visit, onProfile
   </View>;
 }
 
-export function PostDetail({ open, id, initial, write, answer, user, close, onProfile, onSessionChanged }: {
-  initial?: Post; write?: boolean; answer?: Reply; open: OpenPost; id: string; user: User; close: () => void;
+export function PostDetail({ open, id, initial, write, answer, focus, user, close, onProfile, onSessionChanged }: {
+  initial?: Post; write?: boolean; answer?: Reply; focus?: string; open: OpenPost; id: string; user: User; close: () => void;
   onProfile: (id: string) => void; onSessionChanged: () => void;
 }) {
   const [post, setPost] = useState(initial);
@@ -232,6 +290,7 @@ export function PostDetail({ open, id, initial, write, answer, user, close, onPr
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [gone, setGone] = useState<'gone' | 'archive'>();
   const shown = useRef(initial);
   const request = useRef(0);
 
@@ -248,7 +307,7 @@ export function PostDetail({ open, id, initial, write, answer, user, close, onPr
       const [fresh] = await tracked<Post[]>(async () => [withPending(await api.post(id))], (posts, event) => applyPosts(posts, event));
       if (request.current !== current || !fresh) return;
       const original = unwrap(fresh).post;
-      if (original.id !== id) { open(original.id, { post: original, write, answer }); return; }
+      if (original.id !== id) { open(original.id, { post: original, write, answer, focus }); return; }
       show(fresh);
       publish({ type: 'patch', id, change: () => fresh });
     } catch (e) {
@@ -257,6 +316,8 @@ export function PostDetail({ open, id, initial, write, answer, user, close, onPr
       if (e instanceof ApiError && e.status === 404) {
         show(undefined);
         publish({ type: 'remove', id });
+        setGone('gone');
+        return;
       }
       setError(errorMessage(e, 'Gönderi yüklenemedi.'));
     } finally { if (request.current === current) setBusy(false); }
@@ -266,38 +327,245 @@ export function PostDetail({ open, id, initial, write, answer, user, close, onPr
       if (!shown.current) return;
       const [next] = applyPosts([shown.current], event);
       if (next === shown.current) return;
+      const own = shown.current.author_id === user.id;
       show(next);
-      if (!next) close();
+      if (next) return;
+      if (event.type === 'remove' && event.expired) { request.current++; setMenu(false); setGone(own ? 'archive' : 'gone'); }
+      else close();
     });
     void load();
     return () => { stop(); request.current++; };
   }, [id]);
+  useReconnect(() => { if (error) void load(); });
   const retry = error ? <View style={s.notice}><ErrorMessage message={error} />
     <Button label="Yenile" onPress={() => void load()} /></View> : null;
   return <Sheet title="Gönderi" close={close}>
     {post ? <>
-      {menu && <PostMenu post={post} own={post.author_id === user.id} close={() => setMenu(false)} />}
-      <Replies me={user} write={write} answer={answer} onOpen={open} post={post} onCountChange={() => void load()} target={{ post_id: id }} onRefresh={() => { if (!busy) void load(); }} onProfile={onProfile} header={<>
+      {menu && <PostMenu me={user} post={post} own={post.author_id === user.id} close={() => setMenu(false)} />}
+      <Replies me={user} write={write} answer={answer} focus={focus} onOpen={open} post={post} onCountChange={() => void load()} target={{ post_id: id }} onRefresh={() => { if (!busy) void load(); }} onProfile={onProfile} header={<>
         {retry}
-        <PostRow open={open} me={user.id} visit={onProfile} post={post} onProfile={() => onProfile(post.author_id)} showPin
+        <PostRow open={open} user={user} onSessionChanged={onSessionChanged} visit={onProfile} post={post} onProfile={() => onProfile(post.author_id)} showPin
           onMenu={() => setMenu(true)}
           onLike={() => react(post, 'like', onSessionChanged)} onSave={() => react(post, 'save', onSessionChanged)}
           onRepost={() => repost(post, user.id, onSessionChanged)} />
       </>} />
-    </> : retry ?? <ActivityIndicator style={s.notice} color={colors.primary} />}
+    </> : gone ? <EmptyState icon="eye-off-outline" title={gone === 'archive' ? 'Gönderinin süresi doldu' : 'Bu gönderi artık görüntülenemiyor'}
+      description={gone === 'archive' ? 'Artık yalnızca sen görebilirsin. Gönderi arşivinde duruyor.' : 'Silinmiş, gizlenmiş veya süresi dolmuş olabilir.'} />
+      : retry ?? <ActivityIndicator style={s.notice} color={colors.primary} />}
   </Sheet>;
 }
 
 // While hidden, the feed skips its parent's renders, for example on every letter typed in the composer.
-/** One list of posts: a feed, a collection, search results, or the posts of a profile. */
-export function Posts({ visible, user, author, following, collection, find, view, place: given, header, bottomSpace, onLoaded, onPost, onFilter, onExplore, onCreate, visit, onSessionChanged }:
+/** The posts that quote one post. A post opened here closes back to this list. */
+function Quotes({ id, user, visit, close, onSessionChanged }: {
+  id: string; user: User; visit: (id: string) => void; close: () => void; onSessionChanged: () => void;
+}) {
+  const [detail, setDetail] = useState<{ id: string } & Parameters<OpenPost>[1]>();
+  const open: OpenPost = (next, options) => setDetail({ id: next, ...options });
+  return <SheetPage title="Alıntılar" close={close}>
+    {detail && <PostDetail key={detail.id} open={open} id={detail.id} initial={detail.post} write={detail.write} answer={detail.answer} user={user}
+      close={() => setDetail(undefined)} onProfile={visit} onSessionChanged={onSessionChanged} />}
+    <Posts quotes={id} visible view="posts" user={user} following={false} header={null} bottomSpace={20} onLoaded={() => {}}
+      onPost={open} onFilter={() => {}} onCreate={() => {}} visit={visit} onSessionChanged={onSessionChanged} />
+  </SheetPage>;
+}
+
+/** What was posted at one campus place, and the way to it. */
+function PlaceScreen({ id, name, user, visit, close, onSessionChanged }: {
+  id: string; name: string; user: User; visit: (id: string) => void; close: () => void; onSessionChanged: () => void;
+}) {
+  const [place, setPlace] = useState<PlacePage>();
+  const [gone, setGone] = useState(false);
+  const [popular, setPopular] = useState(false);
+  const [detail, setDetail] = useState<{ id: string } & Parameters<OpenPost>[1]>();
+  const open: OpenPost = (next, options) => setDetail({ id: next, ...options });
+  const active = useRef(true);
+
+  async function load() {
+    try {
+      const next = await api.place(id, needsPicture());
+      if (active.current) setPlace(next);
+    } catch (e) {
+      // The list below shows every other problem and offers to try again.
+      if (active.current && e instanceof ApiError && e.status === 404) setGone(true);
+    }
+  }
+  useEffect(() => {
+    active.current = true;
+    void load();
+    return () => { active.current = false; };
+  }, [id]);
+
+  if (gone) return <SheetPage title="Mekân" close={close}>
+    <EmptyState icon="location-outline" title="Bu mekân artık görüntülenemiyor" description="Kaldırılmış veya başka bir mekânla birleştirilmiş olabilir." />
+  </SheetPage>;
+  const [kind, icon] = kindOf(place?.kind ?? 'other');
+  return <SheetPage title="Mekân" close={close}>
+    {detail && <PostDetail key={detail.id} open={open} id={detail.id} initial={detail.post} write={detail.write} answer={detail.answer} user={user}
+      close={() => setDetail(undefined)} onProfile={visit} onSessionChanged={onSessionChanged} />}
+    <Posts key={popular ? 'popular' : 'newest'} at={{ id, popular }} visible view="posts" user={user} following={false} bottomSpace={20}
+      onLoaded={() => { if (!place) void load(); }} onPost={open} onFilter={() => {}} onCreate={() => {}} visit={visit} onSessionChanged={onSessionChanged} header={<>
+        <View style={s.placeHead}>
+          <View style={s.placeIcon}><Ionicons name={icon} size={24} color={colors.navy} /></View>
+          <View style={s.main}>
+            <Text style={type.heading} accessibilityRole="header">{place ? placeLabel(place) : name}</Text>
+            {!!place?.address && <Text style={type.small} numberOfLines={2}>{place.address}</Text>}
+            <Text style={type.small}>{place ? (kind === place.name ? '' : kind + ' · ') + place.post_count + ' gönderi' : ' '}</Text>
+          </View>
+        </View>
+        {place && <View style={s.placeMap}>
+          {place.latitude !== null && place.longitude !== null && <Pressable accessibilityRole="button" accessibilityLabel="Haritayı aç" onPress={() => void openMap(place, user.university_name)}>
+            <MapPreview latitude={place.latitude} longitude={place.longitude} map_id={place.map_id} map_image={place.map_image} height={150}><Ionicons name={icon} size={24} color={colors.navy} /></MapPreview>
+          </Pressable>}
+          <Button label="Haritada aç" icon="map-outline" variant="secondary" onPress={() => void openMap(place, user.university_name)} />
+          {place.latitude === null && !place.map_id && <Text style={type.small}>Konumu henüz eklenmedi, haritada adıyla aranır.</Text>}
+        </View>}
+        <View style={s.tabs} accessibilityRole="tablist">{[false, true].map(value => <Pressable key={String(value)} style={s.placeTab} accessibilityRole="tab"
+          accessibilityState={{ selected: popular === value }} onPress={() => setPopular(value)}>
+          <Text style={[s.tab, popular === value && s.active]}>{value ? 'Popüler' : 'Son gönderiler'}</Text>
+          {popular === value && <View style={s.underline} />}
+        </Pressable>)}</View>
+      </>} />
+  </SheetPage>;
+}
+
+/** The page of a club: what it is, its events and what it announced. The team manages it from here. */
+export function ClubScreen({ id, name, user, visit, close, onSessionChanged, embedded = false, visible = true, bottomSpace = 20, managing: opened, onManaging }: {
+  id: string; name: string; user: User; visit: (id: string) => void; close?: () => void; onSessionChanged: () => void;
+  /** Inside a screen that has its own header. */
+  embedded?: boolean; visible?: boolean; bottomSpace?: number;
+  /** For a caller that opens "Yönet" itself. */
+  managing?: boolean; onManaging?: (open: boolean) => void;
+}) {
+  const [club, setClub] = useState<ClubPage>();
+  const [events, setEvents] = useState<Activity[]>([]);
+  const [gone, setGone] = useState(false);
+  const [manage, setManage] = useState(false);
+  const managing = opened ?? manage;
+  const setManaging = onManaging ?? setManage;
+  const [busy, setBusy] = useState(false);
+  const [detail, setDetail] = useState<{ id: string } & Parameters<OpenPost>[1]>();
+  const open: OpenPost = (next, options) => setDetail({ id: next, ...options });
+  const active = useRef(true);
+
+  async function load() {
+    try {
+      const next = await api.club(id);
+      if (!active.current) return;
+      setClub(next.club);
+      setEvents(next.activities);
+    } catch (e) {
+      // The list below shows every other problem and offers to try again.
+      if (active.current && e instanceof ApiError && e.status === 404) setGone(true);
+    }
+  }
+  useEffect(() => {
+    active.current = true;
+    void load();
+    return () => { active.current = false; };
+  }, [id]);
+
+  async function run(work: () => Promise<unknown>) {
+    if (busy) return;
+    setBusy(true);
+    try { await work(); }
+    catch (e) { Alert.alert('İşlem tamamlanamadı', errorMessage(e, 'Tekrar dene.')); }
+    finally { setBusy(false); }
+  }
+  function follow(following: boolean) {
+    void run(async () => {
+      await api.followClub(id, following);
+      setClub(old => old && { ...old, following, followers: Math.max(0, old.followers + (following ? 1 : -1)) });
+      publish({ type: 'stale' });
+    });
+  }
+
+  function join(member: boolean) {
+    void run(async () => {
+      const membership = await api.joinClub(id, member);
+      setClub(old => old && { ...old, membership });
+      if (member) return;
+      // What was only for the members leaves the lists.
+      publish({ type: 'stale' });
+      await load();
+    });
+  }
+  function leave() {
+    const waiting = club?.membership === 'pending';
+    Alert.alert(waiting ? 'İsteği geri al?' : 'Üyelikten ayrıl?', waiting ? 'Kulüp isteğini artık görmez.' : 'Üyelere özel duyuru ve etkinlikleri artık göremezsin.', [
+      { text: 'Vazgeç', style: 'cancel' }, { text: waiting ? 'Geri al' : 'Ayrıl', style: 'destructive', onPress: () => join(false) },
+    ]);
+  }
+
+  const framed = (content: ReactElement) => embedded ? content : <SheetPage title="Kulüp" close={close ?? (() => {})}>{content}</SheetPage>;
+  if (gone) return framed(<EmptyState icon="people-outline" title="Bu kulüp artık görüntülenemiyor" description="Sayfası kapatılmış olabilir." />);
+  return framed(<>
+    {managing && club && <Modal visible animationType="slide" onRequestClose={() => setManaging(false)}>
+      <ClubManage club={club} me={user.id} close={() => setManaging(false)} changed={next => {
+        setClub(next);
+        // The logo is also the picture of the account.
+        if (isClub(user)) onSessionChanged();
+      }} left={() => { setManaging(false); void load(); publish({ type: 'new' }); }}
+        published={what => {
+          setManaging(false);
+          if (what === 'post') publish({ type: 'new' });
+          else void load();
+        }} />
+    </Modal>}
+    {detail && <PostDetail key={detail.id} open={open} id={detail.id} initial={detail.post} write={detail.write} answer={detail.answer} user={user}
+      close={() => setDetail(undefined)} onProfile={visit} onSessionChanged={onSessionChanged} />}
+    <Posts club={id} visible={visible} view="posts" user={user} following={false} bottomSpace={bottomSpace} onLoaded={() => { if (!club) void load(); }} onPost={open}
+      onFilter={() => {}} onCreate={() => {}} visit={visit} onSessionChanged={onSessionChanged} header={<>
+        <View style={s.placeHead}>
+          <Photo name={club?.name ?? name} imageKey={club?.logo_key} size={64} />
+          <View style={s.main}>
+            <Text style={type.heading} accessibilityRole="header">{club?.name ?? name}</Text>
+            <Text style={type.small}>{club ? club.followers + ' takipçi' : ' '}</Text>
+          </View>
+        </View>
+        {club && <View style={s.clubInfo}>
+          <Text style={type.body}>{club.description}</Text>
+          <View style={s.profileActions}>
+            {!isClub(user) && <ProfileButton label={club.following ? 'Takibi bırak' : 'Takip et'} primary={!club.following && !club.role} disabled={busy} onPress={() => follow(!club.following)} />}
+            {!isClub(user) && !club.role && club.membership !== undefined && (club.membership === null ? <ProfileButton label="Üye ol" disabled={busy} onPress={() => join(true)} />
+              : <ProfileButton label={club.membership === 'member' ? 'Üyesin' : 'İstek gönderildi'} disabled={busy} onPress={leave} />)}
+            {!!club.role && <ProfileButton label="Yönet" primary onPress={() => setManaging(true)} />}
+          </View>
+        </View>}
+        {events.length > 0 && <View>
+          <View style={s.clubInfo}><Text style={type.heading} accessibilityRole="header">Yaklaşan etkinlikler</Text></View>
+          {events.map(event => <EventCard key={event.id} event={event} busy={busy} changed={() => void load()} toggle={join => void run(async () => { await api.participate(event.id, join); await load(); })} />)}
+        </View>}
+        <View style={s.clubPosts}><Text style={type.heading} accessibilityRole="header">Duyurular</Text></View>
+      </>} />
+  </>);
+}
+
+/** One list of posts: a feed, a collection, search results, the quotes of a post, or the posts of a profile. */
+export function Posts({ visible, user, author, following, collection, find, quotes, at, club, category, state, view, place: given, header, bottomSpace, onLoaded, onPost, onFilter, onExplore, onCreate, visit, onSessionChanged }:
   Pick<Props, 'user' | 'author' | 'following' | 'collection' | 'bottomSpace' | 'onPost' | 'onFilter' | 'onExplore' | 'onCreate' | 'onSessionChanged'> & {
     /** Shows the posts that contain these words. */
     find?: string;
+    /** Shows the posts that quote this one. */
+    quotes?: string;
+    /** Shows the posts at this campus place. */
+    at?: { id: string; popular: boolean };
+    /** Shows what this club announced. */
+    club?: string;
+    category?: Category; state?: QuestionState;
     visible: boolean; view: PostView; place?: Place; header: React.ReactNode; visit: (id: string) => void;
     onLoaded: (profile: SocialProfile | null) => void;
   }) {
-  const [data, setData] = useState<Timeline | null>(null);
+  // The campus feed opens with the posts from the last visit and is renewed behind them, also without a connection.
+  const campus = !author && !following && !collection && !find && !quotes && !at && !club && !category;
+  const [data, setData] = useState<Timeline | null>(() => {
+    const last = campus ? saved<{ user: string; page: Timeline }>('feed') : undefined;
+    if (last?.user !== user.id) return null;
+    const live = last.page.posts.filter(row => !isOver(unwrap(row).post, serverNow()));
+    return { ...last.page, posts: live.map(withPending) };
+  });
+  const online = useOnline();
+  const wasOnline = useRef(online);
   const [menu, setMenu] = useState<{ post: Post; pinnedRepost?: Post }>();
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<'refresh' | 'more' | 'quiet' | null>(null);
@@ -325,7 +593,7 @@ export function Posts({ visible, user, author, following, collection, find, view
     try {
       const page = await tracked(async () => {
         const before = more ? data?.posts[data.posts.length - 1]?.id : undefined;
-        const result = await (find ? api.searchPosts(find, before) : api.feed(author, following, before, view));
+        const result = await (club ? api.clubPosts(club, before) : at ? api.placePosts(at.id, at.popular, before) : quotes ? api.quotes(quotes, before) : find ? api.searchPosts(find, before) : api.feed(author, following, before, view, undefined, category, state));
         return { ...result, posts: result.posts.map(withPending) };
       }, applyTimeline);
       if (request.current !== current) return;
@@ -346,12 +614,12 @@ export function Posts({ visible, user, author, following, collection, find, view
 
   // The parent remounts this list when the author or feed filter changes.
   useEffect(() => {
-    void load();
+    void load(data ? 'quiet' : 'refresh');
     const stop = subscribe(event => {
       if (event.type === 'stale') stale.current = true;
       else if (event.type === 'follow') stale.current = stale.current || following;
       else if (event.type === 'new') {
-        if (collection || find || (author ? !own : event.only === 'profile')) return;
+        if (collection || find || quotes || at || (author ? !own : event.only === 'profile')) return;
         // New posts belong at the top; anyone reading further down keeps their place.
         if (place.offset < NEAR_TOP) void reload.current('quiet');
         else waiting.current = true;
@@ -370,11 +638,29 @@ export function Posts({ visible, user, author, following, collection, find, view
     else if (stale.current || (place.offset < NEAR_TOP && (waiting.current || Date.now() - loadedAt.current > 30000))) void load('quiet');
   }, [visible]);
 
-  const retry = <View style={s.notice}><ErrorMessage message={error} />
+  useEffect(() => {
+    if (!campus || !data) return;
+    const timer = setTimeout(() => save('feed', { user: user.id, page: {
+      ...data, posts: data.posts.slice(0, 30), has_more: data.has_more || data.posts.length > 30 } }), 1000);
+    return () => clearTimeout(timer);
+  }, [data]);
+
+  useEffect(() => {
+    if (online === wasOnline.current) return;
+    wasOnline.current = online;
+    if (!online) return;
+    if (!visible) stale.current = true;
+    else if (!data || place.offset < NEAR_TOP) void load('quiet');
+    else { setError(null); waiting.current = true; }
+  }, [online]);
+
+  // The bar at the top already says that there is no connection.
+  const failure = error && (online || !data) ? error : null;
+  const retry = <View style={s.notice}><ErrorMessage message={failure} />
     <Button label="Yenile" onPress={() => void load()} /></View>;
 
   return <>
-    {menu && <PostMenu post={menu.post} pinnedRepost={menu.pinnedRepost} own={menu.post.author_id === user.id} close={() => setMenu(undefined)} />}
+    {menu && <PostMenu me={user} post={menu.post} pinnedRepost={menu.pinnedRepost} own={menu.post.author_id === user.id} close={() => setMenu(undefined)} />}
     <FlatList ref={list} {...props} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" style={s.list} contentContainerStyle={{ paddingBottom: bottomSpace, minHeight }}
       data={data?.posts ?? []} keyExtractor={post => post.id}
       scrollsToTop={visible} onScroll={event => {
@@ -383,37 +669,42 @@ export function Posts({ visible, user, author, following, collection, find, view
       }}
       refreshing={loading === 'refresh' && !!data} onRefresh={() => void load()}
       onEndReached={() => { if (data?.has_more && !loading && !error && !menu) void load('more'); }} onEndReachedThreshold={0.5}
-      ListHeaderComponent={<View onLayout={onHeader}>{error && retry}{header}</View>}
+      ListHeaderComponent={<View onLayout={onHeader}>{failure && retry}{header}</View>}
       renderItem={({ item }) => {
         // Saved and liked lists hold the row itself, so it must stay the one that can be removed.
         const { post, sharer } = collection ? { post: item, sharer: undefined } : unwrap(item);
-        return <PostRow open={onPost} me={user.id} visit={visit} post={post} sharer={sharer} visible={visible}
+        return <PostRow open={onPost} user={user} onSessionChanged={onSessionChanged} visit={visit} post={post} sharer={sharer} visible={visible}
           onLike={() => react(post, 'like', onSessionChanged)} onSave={() => react(post, 'save', onSessionChanged)}
           onRepost={() => repost(post, user.id, onSessionChanged)} onMenu={() => setMenu({ post, pinnedRepost: own && sharer?.pinned ? sharer : undefined })}
           onThread={() => onPost(post.id, { post })} onComment={() => onPost(post.id, { post, write: true })}
-          showPin={pins}
+          showPin={pins} here={at?.id} clubHere={club}
           onProfile={post.author_id === author ? undefined : () => visit(post.author_id)} />;
       }}
       ListEmptyComponent={data && !error ? find ? <EmptyState icon="search-outline" title="Gönderi bulunamadı" description="Daha kısa veya farklı bir kelime dene." />
+        : at ? <EmptyState icon="location-outline" title={at.popular ? 'Popüler gönderi yok' : 'Burada gönderi yok'}
+          description={at.popular ? 'Son 90 günde bu mekânda gönderi paylaşılmamış.' : 'Gönderi oluştururken bu mekânı seçebilirsin.'} />
+        : club ? <EmptyState icon="megaphone-outline" title="Henüz duyuru yok" description="Kulübün duyuruları burada görünür." />
+        : quotes ? <EmptyState icon="chatbox-ellipses-outline" title="Alıntı yok" description="Alıntılar silinmiş veya gizlenmiş olabilir." />
         : collection ? <EmptyState icon="albums-outline"
         title={collection === 'archive' ? 'Arşivin boş' : collection === 'liked' ? 'Beğendiğin gönderi yok' : 'Kaydedilen gönderi yok'}
         description={collection === 'archive' ? 'Arşivlediğin gönderileri yalnızca sen görebilirsin.' : 'Gönderilerdeki kalp ve yer imi düğmelerini kullanabilirsin.'} />
         : <EmptyState icon="chatbubbles-outline"
-        title={own ? 'İlk gönderini paylaş' : following ? 'Takip akışın boş' : 'Henüz gönderi yok'}
-        description={following ? 'Kampüsündeki öğrencileri bulup takip edebilirsin.' :
+        title={own ? 'İlk gönderini paylaş' : state === 'open' ? 'Cevap bekleyen soru yok' : state === 'solved' ? 'Çözülmüş soru yok'
+          : category ? 'Bu kategoride gönderi yok' : following ? 'Takip akışın boş' : 'Henüz gönderi yok'}
+        description={category ? 'Yeni bir gönderiyle başlatabilirsin.' : following ? 'Kampüsündeki öğrencileri bulup takip edebilirsin.' :
           author && !own ? 'Bu öğrenci henüz paylaşım yapmadı.' : 'Kampüsünden bir an paylaş veya bir soru sor.'}>
-        {following ? <Button label="Kampüsü keşfet" onPress={onExplore ?? (() => onFilter(false))} /> :
+        {following && !category ? <Button label="Kampüsü keşfet" onPress={onExplore ?? (() => onFilter(false))} /> :
           (!author || own) && <Button label="Gönderi oluştur" onPress={onCreate} />}
       </EmptyState> : undefined}
-      ListFooterComponent={error ? (data?.posts.length ? retry : undefined) :
-        loading === 'more' || !data ? <ActivityIndicator style={s.notice} color={colors.primary} /> : undefined} />
+      ListFooterComponent={error ? (failure && data?.posts.length ? retry : undefined) :
+        !data ? <PostSkeleton profile={!!author} /> : loading === 'more' ? <ActivityIndicator style={s.notice} color={colors.primary} /> : undefined} />
   </>;
 }
 
 // While hidden, the feed skips its parent's renders, for example on every letter typed in the composer.
 export const SocialScreen = memo(function SocialScreen(screen: Props) {
   const { visible = true, user, onPost, bottomSpace, author, following, notice, backupPrompt, collection, onBlocked, onFilter, onProfile, onEdit,
-    onMessage, onExplore, onCreate, onSessionChanged } = screen;
+    onMessage, onExplore, onSection, onCreate, onSessionChanged } = screen;
   const [tab, setTab] = useState<ProfileTab>('posts');
   // Tabs stay mounted after the first visit, so each one keeps its rows and its place.
   const [opened, setOpened] = useState<ProfileTab[]>(['posts']);
@@ -432,7 +723,19 @@ export const SocialScreen = memo(function SocialScreen(screen: Props) {
     if (visible) return;
     setPeople(undefined);
     setReport(false);
+    setFiltering(false);
   }, [visible]);
+
+  const [category, setCategory] = useState<Category>();
+  const [state, setState] = useState<QuestionState>();
+  const [filtering, setFiltering] = useState(false);
+  // Shown once the server is known to have categories; the feed kept on the device tells it before the first answer.
+  const [categorized, setCategorized] = useState(() => api.hasCategories()
+    || (!author && !collection && saved<{ page: Timeline }>('feed')?.page.category !== undefined));
+  function filter(next?: Category, questions?: QuestionState) {
+    setCategory(next);
+    setState(questions);
+  }
 
   async function run(work: () => Promise<void>) {
     if (busy) return;
@@ -480,7 +783,7 @@ export const SocialScreen = memo(function SocialScreen(screen: Props) {
       {backupPrompt && <View style={s.notice}>{backupPrompt}</View>}
       {!author && !collection && <>
         <View accessibilityRole="tablist" style={s.tabs}>
-          {['Kampüs', 'Takip'].map((label, i) => {
+          {(isClub(user) ? ['Kampüs'] : ['Kampüs', 'Takip']).map((label, i) => {
             const active = following === Boolean(i);
             return <Pressable key={label} accessibilityRole="tab" accessibilityState={{ selected: active }}
               style={s.stat} onPress={() => onFilter(Boolean(i))}>
@@ -488,9 +791,14 @@ export const SocialScreen = memo(function SocialScreen(screen: Props) {
               {active && <View style={s.underline} />}
             </Pressable>;
           })}
+          {categorized && <Pressable accessibilityRole="button" accessibilityLabel="Kategoriye göre süz" accessibilityState={{ selected: !!category }}
+            onPress={() => setFiltering(true)} style={({ pressed }) => [s.filter, pressed && s.faded]}>
+            <Ionicons name="options-outline" size={21} color={category ? colors.primary : colors.muted} />
+          </Pressable>}
         </View>
+        {category && <View style={s.categories}><FilterBar value={category} state={state} onChange={filter} /></View>}
       </>}
-      {author && profile && <ProfileHeader profile={profile} university={user.university_name} own={own}
+      {author && profile && <ProfileHeader profile={profile} university={user.university_name} own={own} viewer={user}
         tab={tab} onTab={selectTab} onTabs={height => { tabsHeight.current = height; }} onPeople={setPeople} onOptions={options} onMessage={onMessage}
         onEdit={onEdit} busy={busy} onFollow={() => void run(async () => {
           const updated = await api.follow(profile.id, !profile.following);
@@ -500,12 +808,20 @@ export const SocialScreen = memo(function SocialScreen(screen: Props) {
     </>;
   const shared = { user, author, following, collection, header, bottomSpace, onLoaded: setProfile, onPost, onFilter, onExplore, onCreate, visit, onSessionChanged };
 
+  // The name of a club above a comment leads to its page. A student account has none.
+  if (author && profile?.club_id) return <ClubScreen embedded visible={visible} bottomSpace={bottomSpace} id={profile.club_id} name={profile.display_name} user={user}
+    visit={onProfile} onSessionChanged={onSessionChanged} />;
   return <>
+    {filtering && <CategorySheet filter value={category}
+      // Lost items are posts, so the feed itself can show them.
+      places={onSection && shortcuts.filter(({ id }) => id !== 'lost_found').map(({ id, icon }) => ({ key: 'campus-' + id, icon, label: sections[id], onPress: () => { setFiltering(false); onSection(id); } }))}
+      onChange={next => filter(next)} close={() => setFiltering(false)} />}
     {people && author && <Sheet title={people === 'followers' ? 'Takipçiler' : 'Takip edilenler'} close={() => setPeople(undefined)}>
       <People list={people} author={author} onProfile={visit} />
     </Sheet>}
     {report && author && <Report id={author} close={() => setReport(false)} />}
-    {!author ? <Posts {...shared} visible={visible} view={collection ?? 'posts'} /> : <View style={s.main}>
+    {!author ? <Posts {...shared} key={category + ':' + state} category={category} state={state} visible={visible} view={collection ?? 'posts'}
+      onLoaded={() => setCategorized(api.hasCategories())} /> : <View style={s.main}>
       {opened.map(key => {
         const active = tab === key;
         return <View key={key} style={[StyleSheet.absoluteFill, !active && s.hidden]} pointerEvents={active ? 'auto' : 'none'}
@@ -546,6 +862,8 @@ const s = StyleSheet.create({
   heart: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   count: { minHeight: 40, minWidth: 24, marginLeft: -7, justifyContent: 'center' },
   tabs: { flexDirection: 'row', paddingHorizontal: 10, ...line },
+  categories: line,
+  filter: { width: 44, alignItems: 'center', justifyContent: 'center' },
   tab: { paddingVertical: 13, color: colors.muted, fontSize: 15, fontWeight: '600' },
   active: { color: colors.ink, fontWeight: '700' },
   underline: { position: 'absolute', bottom: 0, width: 44, height: 3, borderRadius: 2, backgroundColor: colors.primary },
@@ -556,10 +874,22 @@ const s = StyleSheet.create({
   author: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   meta: { ...type.small, fontWeight: '400' },
   date: { marginTop: 4 },
+  quotes: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4,
+    borderTopWidth: 1, borderBottomWidth: 1, borderColor: colors.hairline },
+  facts: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 },
+  location: { flexShrink: 1 },
+  link: { color: colors.primary },
+  clubInfo: { paddingHorizontal: 16, paddingTop: 12, gap: 10 },
+  clubPosts: { paddingHorizontal: 16, paddingTop: 18, paddingBottom: 8, ...line },
+  placeHead: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingTop: 10 },
+  placeIcon: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background },
+  placeMap: { paddingHorizontal: 16, paddingTop: 12, gap: 6 },
+  placeTab: { flex: 1, alignItems: 'center' },
   menu: { width: 40, height: 28, alignItems: 'flex-end', justifyContent: 'center' },
-  actions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  actions: { flexDirection: 'row', alignItems: 'center' },
+  save: { marginLeft: 'auto', alignItems: 'flex-end' },
   icon: { minHeight: 40, minWidth: 28, justifyContent: 'center' },
-  control: { minHeight: 40, minWidth: 44, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  control: { minHeight: 40, minWidth: 74, flexDirection: 'row', alignItems: 'center', gap: 5 },
   main: { flex: 1 },
   context: { ...type.small, fontWeight: '600' },
   byline: { fontWeight: '700', fontSize: 15, lineHeight: 20, color: colors.ink, letterSpacing: -0.2, flexShrink: 1 },

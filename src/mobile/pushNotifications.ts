@@ -2,7 +2,8 @@ import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { api, currentSessionVersion } from './api';
-import { messageSender, openChat, wantsPush } from './push';
+import { pushedRow, pushTarget, Target } from './notifications';
+import { openChat, wantsPush } from './push';
 
 const tokenKey = 'kampy.push-token.v1';
 const askedKey = 'kampy.push-asked.v1';
@@ -55,16 +56,26 @@ export async function askForPushOnce(): Promise<void> {
   } catch { /* Messages work without notifications. */ }
 }
 
+/** The sender of a message notification, or nothing for every other kind. */
+function sender(data: unknown): string | undefined {
+  const target = pushTarget(data);
+  return target.to === 'chat' ? target.id : undefined;
+}
+
 /** What was read in the app does not stay in the notification list of the phone. */
-export async function dismissChatNotifications(userId: string): Promise<void> {
+async function dismiss(matches: (data: unknown) => boolean): Promise<void> {
   if (!isNativeBuild()) return;
   try {
     const Notifications = await import('expo-notifications');
     for (const { request } of await Notifications.getPresentedNotificationsAsync()) {
-      if (messageSender(request.content.data) === userId) await Notifications.dismissNotificationAsync(request.identifier);
+      if (matches(request.content.data)) await Notifications.dismissNotificationAsync(request.identifier);
     }
   } catch { /* The user can still swipe it away. */ }
 }
+
+export const dismissChatNotifications = (userId: string) => dismiss(data => sender(data) === userId);
+/** One notification of the inbox, or all of them. */
+export const dismissInboxNotifications = (id?: string) => dismiss(data => id ? pushedRow(data) === id : pushedRow(data) !== undefined);
 
 export async function unregisterPushDevice(): Promise<void> {
   const version = currentSessionVersion();
@@ -84,20 +95,21 @@ export async function clearDeviceNotifications(): Promise<void> {
   await Notifications.clearLastNotificationResponseAsync();
 }
 
-/** `onOpened` gets the sender when a message notification was tapped. */
-export async function subscribeToPush(onReceived: () => void, onOpened: (sender?: string) => void): Promise<() => void> {
+/** `onOpened` gets where the tapped notification leads and its row in the inbox. */
+export async function subscribeToPush(onReceived: () => void, onOpened: (target: Target, row?: string) => void): Promise<() => void> {
   if (!isNativeBuild()) return () => {};
   const Notifications = await import('expo-notifications');
+  const open = (data: unknown) => onOpened(pushTarget(data), pushedRow(data));
   Notifications.setNotificationHandler({ handleNotification: async ({ request }) => {
-    const show = !openChat.id || messageSender(request.content.data) !== openChat.id;
+    const show = !openChat.id || sender(request.content.data) !== openChat.id;
     return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
   } });
   const received = Notifications.addNotificationReceivedListener(onReceived);
-  const opened = Notifications.addNotificationResponseReceivedListener(({ notification }) => { onOpened(messageSender(notification.request.content.data)); void Notifications.clearLastNotificationResponseAsync(); });
+  const opened = Notifications.addNotificationResponseReceivedListener(({ notification }) => { open(notification.request.content.data); void Notifications.clearLastNotificationResponseAsync(); });
   const tokenChanged = Notifications.addPushTokenListener(() => { void api.preferences().then(preferences => {
     if (wantsPush(preferences)) void syncPushRegistration();
   }).catch(() => {}); });
   const last = await Notifications.getLastNotificationResponseAsync();
-  if (last) { onOpened(messageSender(last.notification.request.content.data)); await Notifications.clearLastNotificationResponseAsync(); }
+  if (last) { open(last.notification.request.content.data); await Notifications.clearLastNotificationResponseAsync(); }
   return () => { received.remove(); opened.remove(); tokenChanged.remove(); };
 }

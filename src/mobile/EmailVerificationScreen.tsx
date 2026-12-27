@@ -4,13 +4,13 @@ import { api, CodeDelivery, errorMessage, retryDelay, User } from './api';
 import { Button, CodeInput, ErrorMessage, Hero, Notice, ResendLink, Screen, useCountdown } from './components';
 import { colors, spacing, type } from './theme';
 
-type Props = { user: User; delivery?: CodeDelivery; onVerified: (user: User) => void; onLogout: () => void };
+type Props = { user: User; delivery?: CodeDelivery; onVerified: (user: User) => void; onLogout: () => void; onAccounts?: () => void };
 
 /**
- * Student e-mail code. The sign-up already sends the first code; when the screen is reached any other way
+ * The code for the student or club e-mail. The sign-up already sends the first code; when the screen is reached any other way
  * (sign-in to an unverified account, yearly renewal, a failed first send) it requests one by itself.
  */
-export function EmailVerificationScreen({ user, delivery, onVerified, onLogout }: Props) {
+export function EmailVerificationScreen({ user, delivery, onVerified, onLogout, onAccounts }: Props) {
   const renewing = user.email_verified && user.verification_status !== 'verified';
   const [code, setCode] = useState('');
   const [status, setStatus] = useState<'sending' | 'sent' | 'idle'>(delivery?.sent ? 'sent' : 'idle');
@@ -58,7 +58,7 @@ export function EmailVerificationScreen({ user, delivery, onVerified, onLogout }
   }
 
   return (
-    <Screen onBack={onLogout} backLabel="Çıkış yap">
+    <Screen onBack={onAccounts ?? onLogout} backLabel={onAccounts ? 'Hesap değiştir' : 'Çıkış yap'}>
       <Hero icon={renewing ? 'refresh-circle-outline' : 'mail-unread-outline'}
         title={renewing ? 'Öğrenciliğini yenile' : 'E-postanı kontrol et'}
         description={<>
@@ -81,8 +81,9 @@ export function EmailVerificationScreen({ user, delivery, onVerified, onLogout }
       </View>
 
       <View style={styles.footer}>
-        <Text style={[type.small, styles.center]}>Yanlış adres mi yazdın?</Text>
-        <Button label="Farklı bir adresle kaydol" variant="ghost" onPress={onLogout} />
+        <Text style={[type.small, styles.center]}>{onAccounts ? 'Diğer hesabın açık duruyor.' : 'Yanlış adres mi yazdın?'}</Text>
+        <Button label={onAccounts ? 'Hesap değiştir' : 'Farklı bir adresle kaydol'} variant="ghost" onPress={onAccounts ?? onLogout} />
+        {onAccounts && <Button label="Çıkış yap" variant="ghost" onPress={onLogout} />}
       </View>
     </Screen>
   );

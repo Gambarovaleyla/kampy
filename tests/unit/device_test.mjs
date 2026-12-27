@@ -85,4 +85,21 @@ second.save('draft-photos', ['jpeg']);
 second.clearDevice();
 assert.deepEqual(stored(), []);
 second.clearDevice();
+
+// Two accounts on one phone: each finds its own draft and photos again, and signing out empties one of them.
+const both = open();
+both.save('draft', { body: 'Öğrenci' });
+await both.photos.load(0, 'ab-small.jpg', async () => new Uint8Array(5));
+both.openDevice(1, 1);
+assert.equal(both.saved('draft'), undefined);
+assert.equal(both.photos.peek(1, 'ab-small.jpg'), undefined);
+both.save('draft', { body: 'Kulüp' });
+await both.photos.load(1, 'cd-small.jpg', async () => new Uint8Array(5));
+both.openDevice(0, 2);
+assert.equal(both.saved('draft').body, 'Öğrenci');
+assert.equal(both.photos.peek(2, 'ab-small.jpg'), 'file:///cache/kampy/photos/ab-small.jpg');
+assert.equal(both.photos.peek(2, 'cd-small.jpg'), undefined);
+both.openDevice(1, 3);
+both.clearDevice();
+assert.deepEqual(stored(), ['photos/ab-small.jpg', 'saved/draft.json']);
 console.log('Device storage checks passed.');

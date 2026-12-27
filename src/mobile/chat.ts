@@ -5,6 +5,23 @@ export function newerId(a: string, b: string) {
   return a.length === b.length ? a > b : a.length > b.length;
 }
 
+const emptied = <T extends Omit<Message, 'post' | 'reply_to'>>(row: T): T => ({ ...row, body: null, image_key: null, post_id: null, post: null, removed: true });
+
+/** A deleted message is also emptied where someone answered it. */
+export function withRemoved(rows: Message[], id: string): Message[] {
+  return rows.map(row => row.id === id ? { ...emptied(row), reply_to: null } : row.reply_to?.id === id ? { ...row, reply_to: emptied(row.reply_to) } : row);
+}
+
+/** One line about a message, for the list of chats and for answers. */
+export function summary(row: Pick<Message, 'body' | 'removed' | 'image_key' | 'post_id'>) {
+  return row.removed ? 'Mesaj silindi' : row.body || (row.image_key ? 'Fotoğraf' : row.post_id ? 'Gönderi' : '');
+}
+
+/** Only the newest message can say it: an answer already shows that everything before was read. */
+export function seen(rows: Message[], readId?: string) {
+  return !!readId && !!rows[0]?.mine && !rows[0].removed && !newerId(rows[0].id, readId);
+}
+
 /**
  * Puts the newest page into the rows on screen, newest first. A message sent while the page was on its way stays,
  * and so does a deletion. When the page does not reach the old rows, they are dropped so that no gap can hide messages.
@@ -14,7 +31,7 @@ export function mergeMessages(old: Message[], page: Message[], more: boolean): M
   const first = page[0].id;
   const last = page[page.length - 1].id;
   const removed = new Set(old.filter(row => row.removed).map(row => row.id));
-  const fresh = page.map(row => removed.has(row.id) ? { ...row, body: null, removed: true } : row);
+  const fresh = page.map(row => removed.has(row.id) ? emptied(row) : row);
   const sent = old.filter(row => newerId(row.id, first));
   if (more && !old.some(row => !newerId(last, row.id))) return fresh;
   return [...sent, ...fresh, ...old.filter(row => newerId(last, row.id))];

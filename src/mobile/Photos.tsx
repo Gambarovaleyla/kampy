@@ -2,53 +2,69 @@ import { Ionicons } from '@expo/vector-icons';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { launchImageLibraryAsync } from 'expo-image-picker';
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Image, ScrollView, Pressable, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import { ActivityIndicator, Alert, Image, PixelRatio, ScrollView, Pressable, StyleProp, StyleSheet, Text, useWindowDimensions, View, ViewStyle } from 'react-native';
 import { api, currentSessionVersion } from './api';
 import { Avatar } from './components';
-import { createPhotoCache } from './photoCache';
+import { useOnline } from './ConnectionBar';
+import { photos } from './device';
 import { colors, type } from './theme';
 
 import { CampusArt } from './CampusArt';
 import { ZoomPhoto, useTap } from './ZoomPhoto';
-import { COVER_RATIO, MAX_PHOTOS, photoLayout, PhotoSlot } from './profileTools';
+import { COVER_RATIO, MAX_PHOTOS, photoLayout, photoSize, PhotoSize, PhotoSlot } from './profileTools';
 
-// About 24 MB. Private photos stay in memory and are never written to a persistent cache.
-const photos = createPhotoCache(24_000_000);
-function usePhoto(key?: string | null) {
-  const [photo, setPhoto] = useState<{ key: string; uri: string }>();
+function usePhoto(key: string | null | undefined, size: PhotoSize) {
+  const name = key ? `${key}-${size}.jpg` : undefined;
+  const [photo, setPhoto] = useState<{ name: string; uri: string }>();
+  // A photo that could not be loaded is tried again when the connection is back.
+  const online = useOnline();
   useEffect(() => {
-    if (!key) return;
+    if (!key || !name) return;
     let active = true;
-    photos.load(currentSessionVersion(), key, async () => 'data:image/jpeg;base64,' + await api.image(key))
-      .then(uri => { if (active) setPhoto({ key, uri }); })
+    photos.load(currentSessionVersion(), name, () => api.photo(key, size))
+      .then(uri => { if (active) setPhoto({ name, uri }); })
       .catch(() => { if (active) setPhoto(undefined); });
     return () => { active = false; };
-  }, [key]);
-  if (photo && photo.key === key) return photo.uri;
+  }, [name, online]);
+  if (photo && photo.name === name) return photo.uri;
   // A photo seen before appears in the first frame.
-  return key ? photos.peek(currentSessionVersion(), key) : undefined;
+  return name ? photos.peek(currentSessionVersion(), name) : undefined;
 }
 
-export function Photo({ imageKey, preview, name, size = 42, style, label, onDoubleTap }: {
-  onDoubleTap?: () => void;
+export function Photo({ imageKey, preview, name, size = 42, width, style, label, onDoubleTap, onLongPress }: {
+  onDoubleTap?: () => void; onLongPress?: () => void;
   imageKey?: string | null; preview?: string | null; name?: string; size?: number;
+  /** How wide it is shown, when that is less than the screen. Avatars use `size`. */
+  width?: number;
   style?: StyleProp<ViewStyle>; label?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
   const tap = useTap(() => setExpanded(true), onDoubleTap);
-  const loaded = usePhoto(preview === undefined ? imageKey : null);
+  const screen = useWindowDimensions();
+  const avatar = name !== undefined;
+  const key = preview === undefined ? imageKey : null;
+  const loaded = usePhoto(key, photoSize(avatar ? size : width ?? Math.min(screen.width, 680), PixelRatio.get(), avatar));
+  const full = usePhoto(expanded ? key : null, 'large');
   const uri = preview ? 'data:image/jpeg;base64,' + preview : loaded;
-  if (name !== undefined && !uri) return <Avatar name={name} size={size} />;
+  if (avatar && !uri) return <Avatar name={name} size={size} />;
   return <View style={[{ overflow: 'hidden', backgroundColor: colors.tint },
-    name !== undefined && { width: size, height: size, borderRadius: size / 2 }, style]}>
-    {uri && name !== undefined && <Image accessibilityLabel={name} source={{ uri }} style={StyleSheet.absoluteFill} />}
-    {uri && name === undefined && <>
+    avatar && { width: size, height: size, borderRadius: size / 2 }, style]}>
+    {uri && avatar && <Image accessibilityLabel={name} source={{ uri }} style={StyleSheet.absoluteFill} />}
+    {uri && !avatar && <>
       <Pressable style={StyleSheet.absoluteFill} accessibilityRole="button" accessibilityLabel={label + ' görüntüle'}
-        onPress={tap}>
+        onPress={tap} onLongPress={onLongPress} delayLongPress={300}>
         <Image source={{ uri }} style={StyleSheet.absoluteFill} />
       </Pressable>
-      {expanded && <ZoomPhoto uri={uri} close={() => setExpanded(false)} />}
+      {expanded && <ZoomPhoto uri={full ?? uri} close={() => setExpanded(false)} />}
     </>}
+  </View>;
+}
+
+/** A small picture beside a text. It is part of the row and does not open by itself. */
+export function Thumbnail({ imageKey, size = 46 }: { imageKey: string; size?: number }) {
+  const uri = usePhoto(imageKey, 'small');
+  return <View style={{ width: size, height: size, borderRadius: 8, overflow: 'hidden', backgroundColor: colors.tint }}>
+    {uri && <Image source={{ uri }} style={StyleSheet.absoluteFill} />}
   </View>;
 }
 
@@ -73,13 +89,13 @@ async function preparePhoto(slot: PhotoSlot, uri: string) {
   } finally { ctx.release(); }
 }
 
-export function PhotoPicker({ slot, imageKey, value, onChange, name, disabled }: {
+export function PhotoPicker({ slot, imageKey, value, onChange, name, disabled, style, title = slot === 'avatar' ? 'Profil fotoğrafı' : 'Kapak fotoğrafı' }: {
+  title?: string; style?: StyleProp<ViewStyle>;
   slot: Exclude<PhotoSlot, 'post'>; imageKey?: string | null; value?: string | null;
   onChange: (value: string | null) => void; name?: string; disabled: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const hasPhoto = value === undefined ? !!imageKey : !!value;
-  const title = slot === 'avatar' ? 'Profil fotoğrafı' : 'Kapak fotoğrafı';
   async function pick() {
     setBusy(true);
     try {
@@ -99,7 +115,7 @@ export function PhotoPicker({ slot, imageKey, value, onChange, name, disabled }:
   }
 
   const avatar = slot === 'avatar';
-  return <View style={avatar ? styles.avatar : styles.cover}>
+  return <View style={[avatar ? styles.avatar : styles.cover, style]}>
     {avatar ? <Photo imageKey={imageKey} preview={value} name={name ?? ''} size={94} />
       : hasPhoto ? <Photo imageKey={imageKey} preview={value} label={title} style={StyleSheet.absoluteFill} />
       : <CampusArt />}
@@ -113,8 +129,8 @@ export function PhotoPicker({ slot, imageKey, value, onChange, name, disabled }:
 }
 
 /** Returns the old photos with the chosen ones behind them, or nothing when none was chosen. */
-export async function pickPhotos(value: string[]) {
-  const remaining = MAX_PHOTOS - value.length;
+export async function pickPhotos(value: string[], limit = MAX_PHOTOS) {
+  const remaining = limit - value.length;
   if (remaining <= 0) return;
   try {
     const result = await launchImageLibraryAsync({ mediaTypes: ['images'], allowsMultipleSelection: true,

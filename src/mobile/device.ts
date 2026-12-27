@@ -5,8 +5,11 @@ import { createPhotoStore, PhotoDisk } from './photoStore';
 // Private to the app. The system may empty this folder when the device runs out of space, and signing out always does.
 const web = Platform.OS === 'web';
 
+/** Every account on this phone has its own folders. The first one keeps the names from before there were several. */
+let slot = 0;
+
 function folder(name: string) {
-  const directory = new Directory(Paths.cache, 'kampy', name);
+  const directory = new Directory(Paths.cache, 'kampy', slot ? `${name}-${slot}` : name);
   directory.create({ intermediates: true, idempotent: true });
   return directory;
 }
@@ -67,7 +70,13 @@ export function saved<T>(name: SavedName): T | undefined {
   } catch { return; }
 }
 
-/** Removes everything that belongs to the account from this device. */
+/** From here on everything is read from and saved to the folders of this account. */
+export function openDevice(next: number, session: number) {
+  if (web) photos.clear();
+  if (next !== slot) photos.open(session, () => { slot = next; });
+}
+
+/** Removes everything that belongs to the open account from this device. */
 export function clearDevice() {
   photos.clear();
   for (const name of ['account', 'feed', 'draft', 'draft-photos'] as const) save(name, undefined);

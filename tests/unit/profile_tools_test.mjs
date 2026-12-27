@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { backTab, pageSpace } from '../../src/mobile/navigation.ts';
-import { canPublish, doubleTapAction, heartFrames, heartScale, zoomTransform, commentActions, deleteButtons, linkedPost, postLink, postActions, relativeTime, tabOffset, linkedProfile, photoLayout, profileLink } from '../../src/mobile/profileTools.ts';
+import { canPublish, doubleTapAction, heartFrames, heartScale, zoomTransform, commentActions, deleteButtons, postActions, relativeTime, tabOffset, photoLayout, photoSize } from '../../src/mobile/profileTools.ts';
+import { linkedPost, linkedProfile, postLink, profileLink } from '../../src/mobile/links.ts';
 
 const id = '9007199254740993';
 assert.equal(tabOffset(120, 900, 400), 120);
@@ -23,20 +24,29 @@ assert.deepEqual(commentActions(true, false), ['edit', 'delete']);
 assert.deepEqual(commentActions(true, true), ['edit', 'pin', 'delete']);
 assert.deepEqual(commentActions(false, true), ['pin', 'report', 'delete']);
 assert.deepEqual(commentActions(false, false), ['report']);
-assert.equal(postLink(id), 'kampy://post/' + id);
+assert.deepEqual(commentActions(false, true, true), ['accept', 'pin', 'report', 'delete']);
+assert.deepEqual(commentActions(false, false, true), ['report']);
+assert.equal(postLink(id), 'https://lulusolutions.com.tr/backend/kampy/p/' + id);
+assert.equal(profileLink(id), 'https://lulusolutions.com.tr/backend/kampy/u/' + id);
+assert.equal(linkedPost('kampy://post/' + id), id);
+assert.equal(linkedProfile('kampy://profile/' + id), id);
 assert.equal(linkedPost(postLink(id)), id);
-for (const invalid of [null, undefined, profileLink(id), 'kampy://post/0', 'kampy://post/1?author=2', 'kampy://post/1/2', 'https://example.org/post/2']) {
+for (const invalid of [null, undefined, profileLink(id), 'kampy://post/0', 'kampy://post/1?author=2', 'kampy://post/1/2', postLink('0'), postLink('1/2'), 'https://example.org/backend/kampy/p/2']) {
   assert.equal(linkedPost(invalid), undefined);
 }
-assert.deepEqual(postActions(true, false), ['edit', 'pin', 'comments', 'share', 'copy', 'archive', 'delete']);
+assert.deepEqual(postActions(true, false), ['edit', 'pin', 'comments', 'send', 'share', 'copy', 'archive', 'delete']);
 assert.deepEqual(postActions(true, true), ['restore', 'edit', 'delete']);
-assert.deepEqual(postActions(false, false), ['share', 'copy', 'report']);
+assert.ok(!postActions(true, false, false, 'manage').includes('pin'));
+assert.ok(postActions(false, false, false, 'manage').includes('delete') && !postActions(false, false, false, 'other').includes('delete'));
+assert.deepEqual(postActions(false, false), ['send', 'share', 'copy', 'report']);
 assert.deepEqual(postActions(false, true), []);
-assert.deepEqual(postActions(false, false, true), ['pin', 'share', 'copy', 'report']);
+assert.deepEqual(postActions(false, false, true), ['pin', 'send', 'share', 'copy', 'report']);
 assert.equal(linkedProfile(profileLink(id)), id);
 for (const invalid of [null, undefined, 'kampy://profile/0', 'kampy://profile/-1', 'kampy://profile/1?author=2', 'https://example.org/profile/2']) {
   assert.equal(linkedProfile(invalid), undefined);
 }
+assert.deepEqual([[40, 3, true], [94, 3, true], [200, 3, true], [260, 3, false], [390, 2, false], [390, 3, false]].map(size => photoSize(...size)),
+  ['small', 'small', 'large', 'medium', 'medium', 'large']);
 assert.deepEqual(photoLayout('avatar', 2000, 3000), {
   crop: { width: 2000, height: 2000, originX: 0, originY: 500 }, resize: { width: 512 },
 });

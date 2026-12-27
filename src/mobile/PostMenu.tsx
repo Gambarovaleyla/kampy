@@ -1,30 +1,38 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import React, { useState } from 'react';
-import { Alert, ScrollView, Share, StyleSheet, Text } from 'react-native';
+import { Alert, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { AudienceOptions, MenuModal, MenuPanel, Option } from './BottomSheet';
 import { PostInput } from './PostText';
-import { api, Audience, errorMessage, Post } from './api';
+import { api, Audience, errorMessage, Post, User } from './api';
+import { CategoryButton } from './CategoryControls';
+import { categoryReady, losesAnswer } from './categories';
 import { Button, ErrorMessage } from './components';
 import { ReportForm, SheetPage } from './ProfileLists';
-import { deleteButtons, postActions, postLink } from './profileTools';
+import { postLink } from './links';
+import { isClub, managesPage } from './campusLife';
+import { SendPost } from './SendPost';
+import { deleteButtons, postActions } from './profileTools';
 import { colors, type } from './theme';
 import { publish } from './timeline';
 
 type Action = ReturnType<typeof postActions>[number];
 
-export function PostMenu({ post, own, pinnedRepost, close }: {
-  post: Post; own: boolean; close: () => void;
+export function PostMenu({ post, me, own, pinnedRepost, close }: {
+  post: Post; me: User; own: boolean; close: () => void;
   /** The viewer's own pinned repost that brought this post here. */
   pinnedRepost?: Post;
 }) {
   const pinTarget = pinnedRepost ?? post;
-  const [mode, setMode] = useState<'menu' | 'edit' | 'report' | 'comments'>('menu');
+  const [mode, setMode] = useState<'menu' | 'edit' | 'report' | 'comments' | 'send'>('menu');
   const [body, setBody] = useState(post.body ?? '');
+  const [category, setCategory] = useState(post.category);
+  const [itemStatus, setItemStatus] = useState(post.item_status);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const options: Record<Action, [React.ComponentProps<typeof Ionicons>['name'], string]> = {
     edit: ['create-outline', 'Gönderiyi düzenle'],
+    send: ['paper-plane-outline', 'Mesajla gönder'],
     share: ['share-outline', 'Bağlantıyı paylaş'],
     copy: ['link-outline', 'Bağlantıyı kopyala'],
     comments: ['chatbubbles-outline', 'Kimler yorum yapabilir?'],
@@ -41,10 +49,10 @@ export function PostMenu({ post, own, pinnedRepost, close }: {
 
   function gone() {
     if (post.is_repost && post.source) publish({ type: 'undo', id: post.source.id, author: post.author_id });
-    else publish({ type: 'remove', id: post.id, ...(post.archived ? {} : { author: post.author_id, source: post.source?.id }) });
+    else publish({ type: 'remove', id: post.id, ...(post.archived ? {} : { author: post.club ? undefined : post.author_id, source: post.source?.id }) });
   }
 
-  async function apply(action: Action | 'watch', audience: Audience = post.audience) {
+  async function apply(action: Action | 'watch' | 'returned' | 'keep', audience: Audience = post.audience) {
     setBusy(true);
     setError(null);
     try {
@@ -59,8 +67,9 @@ export function PostMenu({ post, own, pinnedRepost, close }: {
           Alert.alert('Bağlantı kopyalandı');
           return;
         case 'edit': {
-          const { body: text, mentions, edited_at } = await api.editPost(post.id, body.trim());
-          patch({ body: text, mentions, edited_at }, { body: text });
+          const { body: text, mentions, edited_at, category: saved, item_status, solved } = await api.editPost(post.id, body.trim(),
+            post.club ? undefined : post.category && { category, item_status: category === 'lost_found' ? itemStatus : undefined });
+          patch({ body: text, mentions, edited_at, category: saved, item_status, solved }, { body: text });
           break;
         }
         case 'delete': await api.deletePost(post.id); gone(); break;
@@ -70,6 +79,9 @@ export function PostMenu({ post, own, pinnedRepost, close }: {
           gone();
           publish({ type: 'stale' });
           break;
+        // Out of the archive, where it would otherwise move by itself.
+        case 'keep': await api.archivePost(post.id, false); patch({ expires_at: null }); break;
+        case 'returned': patch(await api.setItemStatus(post.id, 'returned')); break;
         case 'watch': patch(await api.watch(post.id, !post.watching)); break;
         case 'comments': patch(await api.audience(post.id, audience)); break;
         case 'pin': {
@@ -85,39 +97,57 @@ export function PostMenu({ post, own, pinnedRepost, close }: {
 
   function choose(action: Action) {
     setError(null);
-    if (action === 'comments' || action === 'edit' || action === 'report') return setMode(action);
+    if (action === 'comments' || action === 'edit' || action === 'report' || action === 'send') return setMode(action);
     if (action === 'delete') {
-      Alert.alert('Gönderiyi sil?', 'Gönderin ve yanıtları artık görünmeyecek. Bu işlem geri alınamaz.',
+      Alert.alert('Gönderiyi sil?', (own ? 'Gönderin' : 'Kulübünün duyurusu') + ' ve yanıtları artık görünmeyecek. Bu işlem geri alınamaz.',
         deleteButtons(() => void apply('delete')));
       return;
     }
     void apply(action);
   }
 
+  function saveEdit() {
+    if (!losesAnswer(post, category)) return void apply('edit');
+    Alert.alert('Kategori değişsin mi?', 'Bu soru çözüldü. Başka bir kategoriye alırsan doğru cevap seçimi kaldırılır.', [
+      { text: 'Vazgeç', style: 'cancel' },
+      { text: 'Değiştir', onPress: () => void apply('edit') },
+    ]);
+  }
+
+  const relabelled = category !== post.category || (category === 'lost_found' && itemStatus !== post.item_status);
   const dismiss = () => { if (!busy) close(); };
   if (mode === 'menu' || mode === 'comments') return <MenuModal close={dismiss}>
     <MenuPanel title={mode === 'comments' ? options.comments[1] : undefined} close={dismiss}>
-      {mode === 'comments' ? <AudienceOptions options={audiences} value={post.audience} disabled={busy} onChange={value => void apply('comments', value)} /> : <>
-        {!post.archived && <Option icon={post.watching ? 'notifications-off-outline' : 'notifications-outline'} disabled={busy}
+      {mode === 'comments' ? <AudienceOptions<Audience> options={post.club ? clubAudiences : audiences} value={post.audience} disabled={busy} onChange={value => void apply('comments', value)} /> : <>
+        {own && !post.archived && post.category === 'lost_found' && post.item_status !== 'returned' && <Option icon="checkmark-circle-outline"
+          label="Sahibine ulaştı" disabled={busy} onPress={() => void apply('returned')} />}
+        {own && !post.archived && !!post.expires_at && <Option icon="infinite-outline" label="Süreyi kaldır" note="Gönderi kalıcı olur. Sonradan yeniden süre eklenemez."
+          disabled={busy} onPress={() => void apply('keep')} />}
+        {!own && !post.archived && <Option icon={post.watching ? 'notifications-off-outline' : 'notifications-outline'} disabled={busy}
           label={'Yorum bildirimlerini ' + (post.watching ? 'kapat' : 'aç')} onPress={() => void apply('watch')} />}
-        {postActions(own, post.archived, !!pinnedRepost).map(action => {
+        {postActions(own, post.archived, !!pinnedRepost, post.club ? managesPage(post.club.role) ? 'manage' : 'other' : undefined).map(action => {
           if (post.is_repost && (action === 'edit' || action === 'archive')) return null;
+          // Clubs do not write messages.
+          if (action === 'send' && (post.is_repost || isClub(me))) return null;
           const [icon, label] = options[action];
           return <Option key={action} icon={icon} label={label} disabled={busy} danger={action === 'delete' || action === 'report'}
-            note={action === 'archive' ? 'Yalnızca sen görebilirsin. Sabitleme kaldırılır.' : undefined} onPress={() => choose(action)} />;
+            note={action === 'archive' ? 'Yalnızca sen görebilirsin. Sabitleme kaldırılır.' : action === 'restore' ? 'Yeniden görünür ve kalıcı olur.' : undefined} onPress={() => choose(action)} />;
         })}
       </>}
       <ErrorMessage message={error} />
     </MenuPanel>
   </MenuModal>;
+  if (mode === 'send') return <MenuModal close={close}><SendPost post={post} me={me} close={close} /></MenuModal>;
   return <MenuModal close={dismiss}>
     <SheetPage title={mode === 'report' ? 'Gönderiyi şikâyet et' : 'Gönderiyi düzenle'} close={dismiss}>
       {mode === 'report' ? <ReportForm post id={post.id} close={close} /> : <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
         <PostInput accessibilityLabel="Gönderi metni" value={body} onChangeText={setBody} multiline
           autoFocus editable={!busy} maxLength={2000} style={[type.body, s.input]} />
         <Text style={type.small}>{body.length} / 2000</Text>
-        <Button label="Değişiklikleri kaydet" loading={busy} disabled={(!body.trim() && !post.image_key) || body.trim() === post.body}
-          onPress={() => void apply('edit')} />
+        {post.category && !post.club && <CategoryButton value={category} status={itemStatus} returned={post.category === 'lost_found'} disabled={busy}
+          onChange={(next, status) => { setCategory(next); setItemStatus(status); }} />}
+        <Button label="Değişiklikleri kaydet" loading={busy} disabled={(!body.trim() && !post.image_key) || !categoryReady(category, itemStatus) || (body.trim() === (post.body ?? '') && !relabelled)}
+          onPress={saveEdit} />
         <ErrorMessage message={error} />
       </ScrollView>}
     </SheetPage>
@@ -125,6 +155,8 @@ export function PostMenu({ post, own, pinnedRepost, close }: {
 }
 
 const audiences = ['everyone', 'followers', 'following', 'mentioned', 'closed'] as const;
+// The other choices are about the followers of one student.
+const clubAudiences = ['everyone', 'closed'] as const;
 const s = StyleSheet.create({
   content: { padding: 20, gap: 12, maxWidth: 680, width: '100%', alignSelf: 'center' },
   input: { minHeight: 160, maxHeight: 300, textAlignVertical: 'top', borderRadius: 16, padding: 14, backgroundColor: colors.background },

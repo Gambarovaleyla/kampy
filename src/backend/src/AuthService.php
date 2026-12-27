@@ -17,29 +17,37 @@ final class AuthService
 
     public function register(array $input): array
     {
-        $email = StudentEmailRules::normalize($input['email'] ?? null);
-        $pendingBackupEmail = $this->optionalBackupEmail($input['backup_email'] ?? null, $email);
+        $clubs = isset($input['club']) ? new ClubAccounts($this->db) : null;
+        $club = $clubs ? ClubAccounts::draft($input['club']) : null;
+        $email = $clubs ? self::validEmail($input['email'] ?? null) : StudentEmailRules::normalize($input['email'] ?? null);
+        $pendingBackupEmail = $clubs ? null : $this->optionalBackupEmail($input['backup_email'] ?? null, $email);
         $password = self::newPassword($input['password'] ?? null);
-        $name = is_string($input['display_name'] ?? null) ? trim($input['display_name']) : '';
+        $name = $club['name'] ?? (is_string($input['display_name'] ?? null) ? trim($input['display_name']) : '');
 
         if (!preg_match('/^.{2,80}$/uD', $name)) {
             throw new ApiError(422, 'invalid_name', 'Adın 2-80 karakter olmalı.');
         }
-        // The university comes from the student address, never from the client.
-        $universityId = StudentEmailRules::universityFor($this->db, $email);
+        // The university of a student comes from the address, never from the client. A club names its own, and waits for the approval.
+        if ($clubs) {
+            $clubs->assertNotStudent($email);
+            $universityId = $clubs->university($input['club']['university_id'] ?? null);
+        } else {
+            $universityId = StudentEmailRules::universityFor($this->db, $email);
+        }
         $this->assertAddressesFree($email);
 
         $this->db->beginTransaction();
         try {
             // The backup address stays pending until its own code is confirmed in the app.
-            $insertUser = $this->db->prepare('INSERT INTO users (email, pending_backup_email, password_hash) VALUES (?, ?, ?)');
-            $insertUser->execute([$email, $pendingBackupEmail, password_hash($password, PASSWORD_DEFAULT)]);
+            $insertUser = $this->db->prepare('INSERT INTO users (email, pending_backup_email, password_hash, account_type) VALUES (?, ?, ?, ?)');
+            $insertUser->execute([$email, $pendingBackupEmail, password_hash($password, PASSWORD_DEFAULT), $clubs ? 'club' : 'student']);
             $userId = $this->db->lastInsertId();
 
             $profile = $this->db->prepare('INSERT INTO profiles (user_id, display_name) VALUES (?, ?)');
             $profile->execute([$userId, $name]);
             $membership = $this->db->prepare('INSERT INTO student_memberships (user_id, university_id) VALUES (?, ?)');
             $membership->execute([$userId, $universityId]);
+            $clubs?->save((string) $userId, $universityId, $club);
 
             $session = $this->newSession($userId);
             $this->db->commit();
@@ -191,7 +199,7 @@ final class AuthService
 
     public function profile(string $userId): array
     {
-        $query = $this->db->prepare("SELECT u.id, u.email, u.backup_email, u.pending_backup_email, u.email_verified_at, p.display_name, p.username, p.bio,
+        $query = $this->db->prepare("SELECT u.id, u.account_type, u.email, u.backup_email, u.pending_backup_email, u.email_verified_at, p.display_name, p.username, p.bio,
             p.avatar_key, p.cover_key, p.department_name, p.study_year,
             m.university_id, v.name AS university_name, v.short_name AS university_short_name,
             CASE WHEN m.status = 'verified' AND (m.expires_at IS NULL OR m.expires_at <= UTC_TIMESTAMP() OR v.is_enabled = 0)
@@ -210,6 +218,7 @@ final class AuthService
         $user['university_id'] = (int) $user['university_id'];
         $user['email_verified'] = $user['email_verified_at'] !== null;
         unset($user['email_verified_at']);
+        $user['club'] = ClubAccounts::is($user) ? (new ClubAccounts($this->db))->status($user['id']) : null;
         return $user;
     }
 
@@ -219,6 +228,7 @@ final class AuthService
             throw new ApiError(403, 'email_verification_required', 'E-posta adresini doğrulaman gerekiyor.');
         }
         if ($user['verification_status'] !== 'verified') {
+            if (ClubAccounts::is($user)) throw new ApiError(403, 'club_review_pending', 'Kulüp başvurun henüz onaylanmadı.');
             throw new ApiError(403, 'student_verification_required', 'Öğrenciliğini doğrulaman gerekiyor.');
         }
     }

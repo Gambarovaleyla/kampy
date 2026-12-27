@@ -1,29 +1,19 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { api, ApiError, errorMessage, Found, FoundPerson, FoundTag, User } from './api';
+import { isClub } from './campusLife';
 import { Button, EmptyState, ErrorMessage } from './components';
+import { useReconnect } from './ConnectionBar';
 import { applyFound, searchTerm } from './search';
 import { Photo } from './Photos';
 import { OpenPost, Posts } from './SocialScreen';
+import { ListSkeleton } from './Skeleton';
 import { colors, type } from './theme';
 import { publish, subscribe, tracked } from './timeline';
 
 type Tab = 'people' | 'posts' | 'tags';
 const tabs = { people: 'Kişiler', posts: 'Gönderiler', tags: 'Etiketler' } as const;
-
-/** Sits in the page header; the parent keeps the text so that it survives a visit to a profile. */
-export function SearchField({ value, onChange }: { value: string; onChange: (text: string) => void }) {
-  return <View style={s.field}>
-    <Ionicons name="search" color={colors.subtle} size={18} />
-    <TextInput accessibilityLabel="Kampüste ara" placeholder="Kişi, gönderi veya etiket ara" placeholderTextColor={colors.subtle}
-      value={value} onChangeText={onChange} maxLength={64} autoCapitalize="none" autoCorrect={false} returnKeyType="search"
-      selectionColor={colors.primary} style={s.input} />
-    {!!value && <Pressable accessibilityRole="button" accessibilityLabel="Aramayı temizle" hitSlop={12} onPress={() => onChange('')}>
-      <Ionicons name="close-circle" size={18} color={colors.subtle} />
-    </Pressable>}
-  </View>;
-}
 
 export function Explore({ visible, query, onQuery, user, bottomSpace, onPost, onProfile, onCreate, onSessionChanged }: {
   /** Stays mounted behind a profile, so that coming back finds the same results. */
@@ -65,6 +55,7 @@ export function Explore({ visible, query, onQuery, user, bottomSpace, onPost, on
     void load();
     return () => { request.current++; };
   }, [term]);
+  useReconnect(() => { if (error) void load(); });
   useEffect(() => subscribe(event => {
     setHome(old => old && applyFound(old, event));
     setFound(old => old && applyFound(old, event));
@@ -91,9 +82,9 @@ export function Explore({ visible, query, onQuery, user, bottomSpace, onPost, on
     <Button label="Yenile" variant="secondary" onPress={() => void load()} /></View> : undefined;
   const shared = { style: s.list, contentContainerStyle: { paddingBottom: bottomSpace, flexGrow: 1 }, keyboardShouldPersistTaps: 'handled', keyboardDismissMode: 'on-drag',
     refreshing, onRefresh: () => void load(true) } as const;
-  const waiting = error ? undefined : <ActivityIndicator color={colors.primary} style={s.pad} />;
+  const waiting = error ? undefined : <ListSkeleton />;
   const inPosts = <Button label="Gönderilerde ara" variant="secondary" onPress={() => setTab('posts')} />;
-  const person = ({ item }: { item: FoundPerson }) => <PersonRow person={item} own={item.id === user.id} busy={following === item.id}
+  const person = ({ item }: { item: FoundPerson }) => <PersonRow person={item} own={item.id === user.id || isClub(user)} busy={following === item.id}
     onOpen={() => onProfile(item.id)} onFollow={() => void follow(item)} />;
 
   if (!term) return <FlatList {...shared} data={data?.people ?? []} keyExtractor={item => item.id} renderItem={person}
@@ -166,8 +157,6 @@ const s = StyleSheet.create({
   list: { flex: 1, width: '100%', maxWidth: 680, alignSelf: 'center', backgroundColor: colors.surface },
   pad: { padding: 18, gap: 12 },
   hidden: { opacity: 0 },
-  field: { flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, borderRadius: 22, backgroundColor: colors.background },
-  input: { ...type.body, lineHeight: undefined, flex: 1, minWidth: 0, paddingVertical: 8 },
   section: { padding: 16, gap: 10 },
   title: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 4 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

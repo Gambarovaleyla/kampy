@@ -73,7 +73,7 @@ trait Discover
         $query = $this->db->prepare('SELECT CAST(a.user_id AS CHAR) AS id, a.display_name, a.username, a.avatar_key, a.department_name,
             EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = ? AND f.following_id = a.user_id) AS following
             FROM profiles a JOIN student_memberships m ON m.user_id = a.user_id'
-            . self::VISIBLE_MEMBER . $filter . ' ORDER BY ' . $order);
+            . self::VISIBLE_MEMBER . " AND u.account_type = 'student'" . $filter . ' ORDER BY ' . $order);
         $query->execute($args);
         return array_map(static fn(array $row): array => ['following' => (bool) $row['following']] + $row, $query->fetchAll());
     }
@@ -92,7 +92,7 @@ trait Discover
         }
         $query = $this->db->prepare('SELECT t.tag, COUNT(*) AS post_count FROM post_tags t JOIN posts p ON p.id = t.post_id
             JOIN student_memberships m ON m.user_id = p.author_id AND m.university_id = p.university_id'
-            . self::VISIBLE_MEMBER . ' AND p.removed_at IS NULL AND p.archived_at IS NULL' . $filter
+            . self::VISIBLE_MEMBER . ' AND p.removed_at IS NULL AND ' . self::LIVE . $this->readable($viewer) . $filter
             . ' GROUP BY t.tag ORDER BY COUNT(*) DESC, t.tag LIMIT ' . ($words ? 20 : 10));
         $query->execute($args);
         return array_map(static fn(array $row): array => ['tag' => (string) $row['tag'], 'post_count' => (int) $row['post_count']], $query->fetchAll());

@@ -6,6 +6,7 @@ use Kampy\AuthService;
 
 require __DIR__ . '/../../src/backend/src/ApiError.php';
 require __DIR__ . '/../../src/backend/src/AuthService.php';
+require __DIR__ . '/../../src/backend/src/ClubAccounts.php';
 
 // Exercise the service locally. MySQL locking and device transfer are also tested in account_test.php.
 final class SessionDatabase extends PDO
@@ -38,7 +39,7 @@ function expectRejection(AuthService $auth, array $body, int $status = 401): voi
 $db = new SessionDatabase('sqlite::memory:', null, null, [PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
 $db->sqliteCreateFunction('UTC_TIMESTAMP', fn() => gmdate('Y-m-d H:i:s'));
 $db->sqliteCreateFunction('UNIX_TIMESTAMP', fn(string $value) => strtotime($value . ' UTC'));
-$db->exec("CREATE TABLE users(id INTEGER, account_status, email, backup_email, pending_backup_email, email_verified_at);
+$db->exec("CREATE TABLE users(id INTEGER, account_type TEXT DEFAULT 'student', account_status, email, backup_email, pending_backup_email, email_verified_at);
     CREATE TABLE profiles(user_id INTEGER, display_name, username, bio, avatar_key, cover_key, department_name, study_year);
     CREATE TABLE student_memberships(user_id INTEGER, university_id INTEGER, status, expires_at);
     CREATE TABLE universities(id INTEGER, name, short_name, is_enabled);

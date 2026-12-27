@@ -1,15 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, Linking, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
-import { api, Audience, errorMessage, FAQ, Feedback, FeedbackType, Preferences, User } from './api';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { api, deviceAccounts, Audience, errorMessage, FAQ, Feedback, FeedbackType, Preferences, User } from './api';
+import { isClub } from './campusLife';
 import { AudienceOptions, audienceLabels, MenuModal, MenuPanel } from './BottomSheet';
+import { useReconnect } from './ConnectionBar';
 import { Place, useListPlace } from './place';
 import { PhotoPicker } from './Photos';
 import { Button, Card, Chip, ErrorMessage, ListRow, Notice, SectionLabel, TextField } from './components';
 import { colors, radius, spacing, type } from './theme';
 import { MIN_PASSWORD } from './validation';
-import { wantsPush } from './push';
-import { PushStatus, syncPushRegistration, unregisterPushDevice } from './pushNotifications';
 
 type ErrorHandler = (error: unknown) => void;
 
@@ -87,7 +87,7 @@ const interactionRows = [
     options: ['everyone', 'followers', 'closed'] },
 ] as const;
 
-export type MenuPage = 'saved' | 'liked' | 'archive' | 'blocked' | 'backup' | 'password' | 'help' | 'feedback';
+export type MenuPage = 'saved' | 'liked' | 'archive' | 'blocked' | 'backup' | 'password' | 'help' | 'feedback' | 'notificationSettings';
 
 /** Everything about the account on one page. `place` brings the reader back to the row they left from. */
 export function AccountMenu({ user, notice, place, bottomSpace, loggingOut, onOpen, onLogout, onError }: {
@@ -102,29 +102,16 @@ export function AccountMenu({ user, notice, place, bottomSpace, loggingOut, onOp
   const list = useRef({ scrollToOffset: ({ offset }: { offset: number }) => scroll.current?.scrollTo({ y: offset, animated: false }) });
   const { props } = useListPlace(place, list);
   useEffect(() => () => { place.want = place.offset; }, [place]);
-  const [pushStatus, setPushStatus] = useState<PushStatus>('disabled');
-  const pushMessages: Record<PushStatus, string> = {
-    active: 'Bu telefona bildirim geliyor.', disabled: 'Bu telefona bildirim gelmiyor.',
-    permission: 'Telefonunda Kampy için bildirim izni kapalı. Yenilikleri yalnızca uygulamada görürsün.',
-    unavailable: 'Bu sürüm telefona bildirim gönderemiyor. Yenilikleri uygulamada görürsün.',
-    'not-configured': 'Telefon bildirimleri henüz kurulmadı. Yenilikleri uygulamada görürsün.',
-    error: 'Telefon bildirimleri açılamadı. Yenilikleri uygulamada görürsün.',
-  };
 
   async function load() {
     setError(null);
     try {
-      const result = await api.preferences();
-      setPreferences(result);
-      setPushStatus(wantsPush(result) ? await syncPushRegistration() : 'disabled');
+      setPreferences(await api.preferences());
     }
     catch (err) { onError(err); setError(errorMessage(err, 'Tercihler yüklenemedi.')); }
   }
-  useEffect(() => {
-    void load();
-    const listener = AppState.addEventListener('change', state => { if (state === 'active') void load(); });
-    return () => listener.remove();
-  }, []);
+  useEffect(() => { void load(); }, []);
+  useReconnect(() => { if (error) void load(); });
 
   /** The page is long, so a failed change is not reported at one end of it. */
   function failed(err: unknown, fallback: string) {
@@ -142,18 +129,6 @@ export function AccountMenu({ user, notice, place, bottomSpace, loggingOut, onOp
     finally { setBusy(false); }
   }
 
-  async function toggle(change: Pick<Partial<Preferences>, 'campus_notifications' | 'message_notifications'>, value: boolean) {
-    setBusy(true);
-    try {
-      const next = await api.updatePreferences(change);
-      setPreferences(next);
-      if (wantsPush(next)) setPushStatus(await syncPushRegistration(value));
-      else { setPushStatus('disabled'); await unregisterPushDevice(); }
-    }
-    catch (err) { failed(err, 'Tercih kaydedilemedi.'); }
-    finally { setBusy(false); }
-  }
-
   async function logoutOthers() {
     if (busy) return;
     setBusy(true);
@@ -162,19 +137,11 @@ export function AccountMenu({ user, notice, place, bottomSpace, loggingOut, onOp
     finally { setBusy(false); }
   }
 
-  async function enablePush() {
-    setBusy(true);
-    try {
-      const status = await syncPushRegistration(true);
-      setPushStatus(status);
-      if (status === 'permission') await Linking.openSettings().catch(() => {});
-    } finally { setBusy(false); }
-  }
-
   function confirm(title: string, text: string, label: string, action: () => void) {
     Alert.alert(title, text, [{ text: 'Vazgeç', style: 'cancel' }, { text: label, style: 'destructive', onPress: action }]);
   }
 
+  const club = isClub(user);
   const divider = <View style={styles.divider} />;
   return <ScrollView ref={scroll} {...props} style={styles.flex} contentContainerStyle={[styles.page, { paddingBottom: bottomSpace }]}>
     {asking && preferences && <MenuModal close={() => setAsking(undefined)}>
@@ -198,7 +165,7 @@ export function AccountMenu({ user, notice, place, bottomSpace, loggingOut, onOp
 
     <SectionLabel>Hesap ve güvenlik</SectionLabel>
     <Card style={styles.list}>
-      <ListRow icon="school-outline" title="Öğrenci e-postası" value={user.email} />
+      <ListRow icon={club ? 'people-outline' : 'school-outline'} title={club ? 'Kulüp e-postası' : 'Öğrenci e-postası'} value={user.email} />
       {divider}
       <ListRow icon="mail-outline" title="Yedek e-posta" onPress={() => onOpen('backup')}
         value={user.backup_email ?? (user.pending_backup_email ? `Doğrulama bekliyor · ${user.pending_backup_email}` : 'Eklenmedi')} />
@@ -211,51 +178,20 @@ export function AccountMenu({ user, notice, place, bottomSpace, loggingOut, onOp
 
     <SectionLabel>Gizlilik</SectionLabel>
     <Card style={styles.list}>
-      {preferences?.comment_audience && interactionRows.filter(row => preferences[row.key]).map(row => <View key={row.key}>
+      {!club && preferences?.comment_audience && interactionRows.filter(row => preferences[row.key]).map(row => <View key={row.key}>
         <ListRow icon={row.icon} title={row.title} value={audienceLabels[preferences[row.key] ?? 'everyone']} onPress={busy ? undefined : () => setAsking(row)} />
         {divider}
       </View>)}
       <ListRow icon="ban-outline" title="Engellenen hesaplar" onPress={() => onOpen('blocked')} />
     </Card>
-    {preferences && <Text style={type.small}>{preferences.comment_audience
+    {!club && preferences && <Text style={type.small}>{preferences.comment_audience
       ? 'Yorum ve paylaşım tercihlerin yeni gönderilerine uygulanır. Etiketleme ve mesaj tercihlerin hemen geçerli olur.'
       : 'Etkileşim tercihleri için sunucu güncellemesi gerekiyor.'}</Text>}
+    {error && <><ErrorMessage message={error} /><Button label="Tekrar yükle" variant="secondary" onPress={() => void load()} /></>}
 
     <SectionLabel>Bildirimler</SectionLabel>
-    <Card>
-      {preferences ? <>
-        <View style={styles.row}>
-          <View style={styles.flex}>
-            <Text style={type.label}>Kampüs bildirimleri</Text>
-            <Text style={type.small}>Yeni paylaşım, etiketleme ve yorumlarda bildir.</Text>
-          </View>
-          <Switch accessibilityLabel="Kampüs bildirimleri" disabled={busy} value={preferences.campus_notifications}
-            onValueChange={value => void toggle({ campus_notifications: value }, value)} trackColor={{ true: colors.primary }} />
-        </View>
-        {preferences.comment_audience && <View style={styles.row}>
-          <View style={styles.flex}>
-            <Text style={type.label}>Gönderi bildirimleri</Text>
-            <Text style={type.small}>{preferences.campus_notifications ? 'Yeni gönderilerime yorum yapıldığında bildir.'
-              : 'Bildirim almak için kampüs bildirimlerini aç.'}</Text>
-          </View>
-          <Switch accessibilityLabel="Gönderi bildirimleri" disabled={busy} value={preferences.watch_own_posts}
-            onValueChange={watch_own_posts => void saveInteraction({ watch_own_posts })} trackColor={{ true: colors.primary }} />
-        </View>}
-        {preferences.message_notifications !== undefined && <View style={styles.row}>
-          <View style={styles.flex}>
-            <Text style={type.label}>Mesaj bildirimleri</Text>
-            <Text style={type.small}>Biri yazınca adını göster. Mesajın kendisi bildirimde görünmez.</Text>
-          </View>
-          <Switch accessibilityLabel="Mesaj bildirimleri" disabled={busy} value={preferences.message_notifications}
-            onValueChange={value => void toggle({ message_notifications: value }, value)} trackColor={{ true: colors.primary }} />
-        </View>}
-        {wantsPush(preferences) && <Text style={type.small}>{pushMessages[pushStatus]}</Text>}
-        {wantsPush(preferences) && (pushStatus === 'permission' || pushStatus === 'error') &&
-          <Button label="Telefon bildirimlerini aç" variant="secondary" loading={busy} onPress={() => void enablePush()} />}
-      </> : error ? <>
-        <ErrorMessage message={error} />
-        <Button label="Tekrar yükle" variant="secondary" onPress={() => void load()} />
-      </> : <ActivityIndicator color={colors.primary} />}
+    <Card style={styles.list}>
+      <ListRow icon="notifications-outline" title="Bildirim ayarları" value="Türler, telefon bildirimleri ve sessizlik" onPress={() => onOpen('notificationSettings')} />
     </Card>
 
     <SectionLabel>Destek</SectionLabel>
@@ -266,7 +202,7 @@ export function AccountMenu({ user, notice, place, bottomSpace, loggingOut, onOp
     </Card>
     <Card style={styles.list}>
       <ListRow icon="log-out-outline" title="Çıkış yap" tone="danger" value={loggingOut ? 'Çıkış yapılıyor…' : undefined}
-        onPress={loggingOut ? undefined : () => confirm('Çıkış yapılsın mı?', 'Yalnızca bu cihazdaki oturumun kapanacak.', 'Çıkış yap', onLogout)} />
+        onPress={loggingOut ? undefined : () => confirm('Çıkış yapılsın mı?', deviceAccounts().list.length > 1 ? 'Yalnızca bu hesap kapanacak. Diğer hesapların açık kalır.' : 'Yalnızca bu cihazdaki oturumun kapanacak.', 'Çıkış yap', onLogout)} />
     </Card>
   </ScrollView>;
 }

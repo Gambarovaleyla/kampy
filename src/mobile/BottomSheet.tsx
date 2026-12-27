@@ -46,14 +46,14 @@ export const audienceLabels: Record<Audience, string> = {
 };
 
 /** Picking an audience is the whole step, so there is no separate save button. */
-export function AudienceOptions<T extends Audience>({ options, value, disabled = false, onChange }: {
-  options: readonly T[]; value?: Audience; disabled?: boolean; onChange: (value: T) => void;
+export function AudienceOptions<T extends string>({ options, value, labels = audienceLabels, disabled = false, onChange }: {
+  options: readonly T[]; value?: string; labels?: Partial<Record<string, string>>; disabled?: boolean; onChange: (value: T) => void;
 }) {
   return <>{options.map(option => {
     const checked = option === value;
     return <Pressable key={option} accessibilityRole="radio" accessibilityState={{ checked, disabled }} disabled={disabled}
       onPress={() => onChange(option)} style={({ pressed }) => [s.option, pressed && s.pressed]}>
-      <Text style={[s.label, s.main]}>{audienceLabels[option]}</Text>
+      <Text style={[s.label, s.main]}>{labels[option]}</Text>
       <Ionicons name={checked ? 'radio-button-on' : 'radio-button-off'} size={22} color={checked ? colors.primary : colors.muted} />
     </Pressable>;
   })}</>;

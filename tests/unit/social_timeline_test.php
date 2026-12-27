@@ -9,8 +9,17 @@ require __DIR__ . '/../../src/backend/src/SocialPosts.php';
 require __DIR__ . '/../../src/backend/src/CommentActions.php';
 require __DIR__ . '/../../src/backend/src/DirectMessages.php';
 require __DIR__ . '/../../src/backend/src/Discover.php';
+require __DIR__ . '/../../src/backend/src/Categories.php';
+require __DIR__ . '/../../src/backend/src/Places.php';
+require __DIR__ . '/../../src/backend/src/AppleMaps.php';
+require __DIR__ . '/../../src/backend/src/PlaceModeration.php';
+require __DIR__ . '/../../src/backend/src/Activities.php';
+require __DIR__ . '/../../src/backend/src/CampusBoard.php';
+require __DIR__ . '/../../src/backend/src/Clubs.php';
+require __DIR__ . '/../../src/backend/src/ClubAccounts.php';
 require __DIR__ . '/../../src/backend/src/CampusService.php';
 require __DIR__ . '/../../src/backend/src/CampusImage.php';
+require __DIR__ . '/../../src/backend/src/PhotoFiles.php';
 require __DIR__ . '/../../src/backend/src/ProfileService.php';
 
 function expectSocial(bool $condition, string $label): void
@@ -19,7 +28,7 @@ function expectSocial(bool $condition, string $label): void
 }
 
 // PHP 8.1 on the hosting server cannot compile traits with constants.
-foreach (['SocialPosts', 'CommentActions', 'DirectMessages', 'Discover'] as $trait) {
+foreach (['SocialPosts', 'CommentActions', 'DirectMessages', 'Discover', 'Categories', 'Places', 'Activities', 'CampusBoard', 'Clubs'] as $trait) {
     $reflection = new ReflectionClass('Kampy\\' . $trait);
     expectSocial(!$reflection->getConstants(), "$trait must load on PHP 8.1");
 }
@@ -27,12 +36,18 @@ foreach (['SocialPosts', 'CommentActions', 'DirectMessages', 'Discover'] as $tra
 $db = new PDO('sqlite::memory:', null, null, [PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
 $db->sqliteCreateFunction('UTC_TIMESTAMP', fn() => '2026-01-01');
 $db->exec("CREATE TABLE profiles(user_id INTEGER, display_name, username, bio, email, avatar_key, cover_key, department_name, study_year, pinned_post_id INTEGER);
+    CREATE TABLE listings(id INTEGER PRIMARY KEY,author_id INTEGER,university_id INTEGER,status TEXT,expires_at TEXT);
+    CREATE TABLE listing_media(listing_id INTEGER,storage_key TEXT);
+    CREATE TABLE conversation_members(conversation_id INTEGER, user_id INTEGER, last_read_id INTEGER DEFAULT 0, cleared_id INTEGER DEFAULT 0,
+        PRIMARY KEY(conversation_id, user_id));
+    CREATE TABLE messages(id INTEGER PRIMARY KEY, conversation_id INTEGER, sender_id INTEGER, body TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, removed_at TEXT,
+        reply_to_id INTEGER, image_key TEXT, post_id INTEGER);
     CREATE TABLE campus_images(storage_key TEXT PRIMARY KEY, owner_id INTEGER, post_id INTEGER, jpeg BLOB);
     CREATE TABLE post_media(post_id INTEGER, storage_key, media_type, position INTEGER DEFAULT 0);
     CREATE TABLE saved_posts(user_id INTEGER, post_id INTEGER, PRIMARY KEY(user_id,post_id));
     CREATE TABLE reports(reporter_id INTEGER, target_type, target_id INTEGER, reason);
     CREATE TABLE comments(id INTEGER PRIMARY KEY, post_id INTEGER, author_id INTEGER, body, created_at DEFAULT CURRENT_TIMESTAMP, removed_at);
-    CREATE TABLE users(id INTEGER, account_status);
+    CREATE TABLE users(id INTEGER, account_status, account_type TEXT DEFAULT 'student');
     CREATE TABLE student_memberships(user_id INTEGER, university_id INTEGER, status, expires_at);
     CREATE TABLE posts(id INTEGER PRIMARY KEY, author_id INTEGER, university_id INTEGER, body, created_at DEFAULT CURRENT_TIMESTAMP, removed_at);
     CREATE TABLE follows(follower_id INTEGER, following_id INTEGER);
@@ -42,7 +57,7 @@ $db->exec("CREATE TABLE profiles(user_id INTEGER, display_name, username, bio, e
     INSERT INTO post_likes VALUES (31,1);
     INSERT INTO blocked_users VALUES (1,4), (5,1);");
 foreach (range(1, 7) as $id) {
-    $db->exec("INSERT INTO users VALUES ($id,'active');
+    $db->exec("INSERT INTO users(id,account_status) VALUES ($id,'active');
         INSERT INTO profiles(user_id,display_name,username,bio,email) VALUES ($id,'Student','name','bio','private');
         INSERT INTO student_memberships VALUES ($id,1,'verified','2027-01-01');
         INSERT INTO posts VALUES (100+$id,$id,1,'post','2026-01-01 00:00:00',NULL)");
@@ -54,6 +69,12 @@ $db->exec("UPDATE student_memberships SET university_id=2 WHERE user_id=3;
 foreach (range(1,31) as $id) {
     $db->exec("INSERT INTO posts VALUES ($id,2,1,'post','2026-01-01 00:00:00',NULL)");
 }
+$db->exec('CREATE TABLE campus_clubs(id INTEGER PRIMARY KEY, owner_id INTEGER, university_id INTEGER, name, logo_key, approved_at, rejected_at);
+    CREATE TABLE club_members(club_id INTEGER, user_id INTEGER, role);
+    CREATE TABLE club_followers(club_id INTEGER, user_id INTEGER);
+    CREATE TABLE club_memberships(club_id INTEGER, user_id INTEGER, status);
+    ALTER TABLE posts ADD COLUMN members_only INTEGER DEFAULT 0;
+    ALTER TABLE posts ADD COLUMN club_id INTEGER');
 $db->exec('ALTER TABLE posts ADD COLUMN archived_at DATETIME; ALTER TABLE posts ADD COLUMN edited_at DATETIME');
 $db->exec('ALTER TABLE posts ADD COLUMN comments_closed INTEGER DEFAULT 0;
     ALTER TABLE posts ADD COLUMN pinned_comment_id INTEGER;
@@ -64,9 +85,17 @@ require __DIR__ . '/../../src/backend/src/NotificationService.php';
 $db->exec("ALTER TABLE users ADD COLUMN email_verified_at TEXT;
     CREATE TABLE account_preferences(user_id INTEGER PRIMARY KEY, campus_notifications INTEGER DEFAULT 1, message_notifications INTEGER DEFAULT 1,
         watch_own_posts INTEGER DEFAULT 0, comment_audience TEXT DEFAULT 'everyone', mention_audience TEXT DEFAULT 'everyone',
-        repost_audience TEXT DEFAULT 'everyone', quote_audience TEXT DEFAULT 'everyone', message_audience TEXT DEFAULT 'everyone');
-    CREATE TABLE notifications(id INTEGER PRIMARY KEY, user_id INTEGER, type, data, source_post_id INTEGER, source_comment_id INTEGER DEFAULT 0);
-    CREATE TABLE notification_push_jobs(notification_id, device_token_id, status DEFAULT 'queued');
+        repost_audience TEXT DEFAULT 'everyone', quote_audience TEXT DEFAULT 'everyone', message_audience TEXT DEFAULT 'everyone',
+        campus_digest INTEGER DEFAULT 0, quiet_nights INTEGER DEFAULT 0, paused_until TEXT);
+    CREATE TABLE activities(id INTEGER PRIMARY KEY, university_id INTEGER, title TEXT, status TEXT, starts_at TEXT, location TEXT, club_id INTEGER, members_only INTEGER DEFAULT 0);
+    CREATE TABLE activity_participants(activity_id INTEGER, user_id INTEGER, status TEXT);
+    CREATE TABLE notifications(id INTEGER PRIMARY KEY, user_id INTEGER, type, data, source_post_id INTEGER, source_comment_id INTEGER DEFAULT 0,
+        read_at TEXT, group_key TEXT, active_at TEXT, source_club_id INTEGER, source_activity_id INTEGER, UNIQUE(user_id, group_key));
+    CREATE TABLE notification_entries(id INTEGER PRIMARY KEY, notification_id INTEGER, actor_id INTEGER, comment_id INTEGER DEFAULT 0,
+        UNIQUE(notification_id, actor_id, comment_id));
+    CREATE TABLE notification_settings(user_id INTEGER, kind TEXT, audience TEXT, PRIMARY KEY(user_id, kind));
+    CREATE TABLE notification_push_jobs(notification_id INTEGER, device_token_id INTEGER, status DEFAULT 'queued', attempts INTEGER DEFAULT 0,
+        ticket_id TEXT, next_attempt_at TEXT, revision INTEGER DEFAULT 0, PRIMARY KEY(notification_id, device_token_id));
     CREATE TABLE device_tokens(id INTEGER, user_id INTEGER, session_id INTEGER);
     CREATE TABLE user_sessions(id, user_id, revoked_at, refresh_expires_at);
     UPDATE users SET email_verified_at='2026-01-01'");
@@ -76,6 +105,13 @@ $db->exec("ALTER TABLE posts ADD COLUMN location TEXT;
     ALTER TABLE posts ADD COLUMN audience TEXT DEFAULT 'everyone';
     ALTER TABLE posts ADD COLUMN is_repost INTEGER DEFAULT 0;
     ALTER TABLE posts ADD COLUMN source_id INTEGER;
+    ALTER TABLE posts ADD COLUMN place_id INTEGER;
+    CREATE TABLE places(id INTEGER PRIMARY KEY, university_id INTEGER, name TEXT, name_key TEXT, kind TEXT DEFAULT 'other', campus TEXT, campus_key TEXT DEFAULT '',
+        latitude REAL, longitude REAL, created_by INTEGER, listed_at TEXT, hidden_at TEXT, merged_into_id INTEGER,
+        address TEXT, map_key TEXT DEFAULT '', map_until TEXT, map_loaded_at TEXT, UNIQUE(university_id, name_key, campus_key, map_key));
+    ALTER TABLE posts ADD COLUMN category TEXT NOT NULL DEFAULT 'general';
+    ALTER TABLE posts ADD COLUMN accepted_comment_id INTEGER;
+    ALTER TABLE posts ADD COLUMN item_status TEXT;
     CREATE TABLE post_mentions(post_id INTEGER, user_id INTEGER, handle TEXT, PRIMARY KEY(post_id,user_id));
     CREATE TABLE post_tags(post_id INTEGER, tag TEXT, PRIMARY KEY(post_id,tag));
     CREATE TABLE post_watches(post_id INTEGER, user_id INTEGER, PRIMARY KEY(post_id,user_id))");
@@ -163,6 +199,10 @@ foreach (['avatar_key','cover_key'] as $slot) {
     $small = getimagesizefromstring(base64_decode($service->image($viewer, $args + ['size'=>'small'])['jpeg']));
     expectSocial($small[0] === 10 && $small[1] === 10, 'square photo for the grid');
     denied(fn() => $service->image($outsider, $args + ['size'=>'small']));
+    expectSocial($service->photo($viewer, $args) === base64_decode($service->image($viewer, $args)['jpeg']), 'photo without JSON');
+    expectSocial(getimagesizefromstring($service->photo($viewer, $args + ['size'=>'small']))[0] === 10, 'small photo');
+    denied(fn() => $service->photo($outsider, $args));
+    denied(fn() => $service->photo($viewer, $args + ['size'=>'huge']), 422);
 }
 $editor->update('2', $form + ['avatar'=>$photo, 'cover'=>null]);
 $changed = $feed(['author'=>'2'])['profile'];
@@ -182,6 +222,7 @@ expectSocial($service->replies($viewer, ['author'=>'1'])['replies'][0]['post_id'
 $db->exec("UPDATE posts SET removed_at='2026-01-01' WHERE id=1");
 expectSocial(!$service->replies($viewer, ['author'=>'1'])['replies'], 'removed parent');
 denied(fn() => $service->image($viewer, ['key'=>$key]));
+denied(fn() => $service->photo($viewer, ['key'=>$key]));
 $db->exec('UPDATE posts SET removed_at=NULL WHERE id=1');
 denied(fn() => $service->report($viewer, ['user_id'=>'2','reason'=>'']), 422);
 denied(fn() => $service->report($viewer, ['user_id'=>'3','reason'=>'spam']));
@@ -261,4 +302,7 @@ require __DIR__ . '/social_post_checks.php';
 require __DIR__ . '/interaction_preferences_checks.php';
 require __DIR__ . '/direct_message_checks.php';
 require __DIR__ . '/discover_checks.php';
+require __DIR__ . '/category_checks.php';
+require __DIR__ . '/expiry_checks.php';
+require __DIR__ . '/place_checks.php';
 echo "Social timeline checks passed.\n";

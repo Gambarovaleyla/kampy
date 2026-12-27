@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { dayLabel, endsGroup, mergeChats, mergeMessages, newerId, pollDelay } from '../../src/mobile/chat.ts';
+import { dayLabel, endsGroup, mergeChats, mergeMessages, newerId, pollDelay, seen, summary, withRemoved } from '../../src/mobile/chat.ts';
 
 const row = (id, extra = {}) => ({ id: String(id), mine: false, body: 'm' + id, removed: false, created_at: '2026-12-24T10:00:00Z', ...extra });
 const ids = rows => rows.map(item => item.id);
@@ -17,6 +17,17 @@ assert.deepEqual(ids(mergeMessages([row(3), row(2)], [row(50), row(49)], true)),
 assert.deepEqual(ids(mergeMessages([row(5)], [row(5)], false)), ['5']);
 const deleted = mergeMessages([row(5, { removed: true, body: null })], [row(5)], false)[0];
 assert.ok(deleted.removed && deleted.body === null);
+
+assert.equal(mergeMessages([row(5, { removed: true })], [row(5, { image_key: 'a', post_id: '3' })], false)[0].image_key, null);
+const answered = withRemoved([row(6, { reply_to: row(5) }), row(5, { image_key: 'a', reply_to: row(4) }), row(4)], '5');
+assert.ok(answered[0].body === 'm6' && answered[0].reply_to.removed && answered[0].reply_to.body === null);
+assert.ok(answered[1].removed && answered[1].image_key === null && answered[1].reply_to === null && !answered[2].removed);
+assert.equal(summary(row(1, { image_key: 'a' })), 'm1');
+assert.equal(summary(row(1, { body: '', image_key: 'a' })), 'Fotoğraf');
+assert.equal(summary(row(1, { body: '', post_id: '3' })), 'Gönderi');
+assert.equal(summary(row(1, { body: null, removed: true })), 'Mesaj silindi');
+assert.ok(seen([row(10, { mine: true })], '10') && seen([row(9, { mine: true })], '10'));
+assert.ok(!seen([row(10, { mine: true })], '9') && !seen([row(10)], '10') && !seen([row(10, { mine: true })]) && !seen([], '1'));
 
 const chat = (person, last) => ({ person: { id: String(person) }, last: row(last), unread_count: 0 });
 const people = rows => rows.map(item => item.person.id);

@@ -1,6 +1,7 @@
 import { Alert } from 'react-native';
-import { api, ApiError, errorMessage, Post, Reply, sessionEnded } from './api';
-import { createToggle, eachPost, publish, withLike, withRepost } from './timeline';
+import { api, ApiError, errorMessage, Post, Reply, serverNow, sessionEnded } from './api';
+import { createExpiry } from './expiry';
+import { createToggle, eachPost, publish, subscribe, withLike, withRepost } from './timeline';
 
 const likes = createToggle((id, value) => api.like(id, value), (id, liked, saved) => publish({
   type: 'patch', id, change: post => withLike(post, liked, saved?.result.like_count), leaves: saved && !liked ? 'liked' : undefined,
@@ -20,9 +21,13 @@ const reposts = createToggle(async (id, value) => {
   }
 }, (id, reposted) => publish({ type: 'patch', id, change: post => withRepost(post, reposted) }));
 
-/** Keeps a like, save or repost that is still being sent visible on freshly loaded posts. */
+const expiry = createExpiry(serverNow, post => publish({ type: 'remove', id: post.id, author: post.author_id, source: post.source?.id, expired: true }));
+subscribe(event => { if (event.type === 'remove') expiry.forget(event.id); });
+
+/** Keeps a like, save or repost that is still being sent visible on freshly loaded posts, and watches the time of timed ones. */
 export function withPending(row: Post): Post {
   return eachPost(row, post => {
+    expiry.track(post);
     const saved = saves.pending(post.id);
     const next = withLike(saved === undefined ? post : { ...post, saved }, likes.pending(post.id) ?? post.liked);
     return withRepost(next, reposts.pending(post.id) ?? next.reposted);

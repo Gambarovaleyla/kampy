@@ -76,14 +76,35 @@ trait DirectMessages
         $removed = $row['removed_at'] !== null;
         return ['id' => (string) $row['id'], 'mine' => (string) $row['sender_id'] === (string) $viewer['id'],
             'body' => $removed ? null : $row['body'], 'removed' => $removed,
+            'image_key' => $removed ? null : $row['image_key'], 'post_id' => $removed || $row['post_id'] === null ? null : (string) $row['post_id'],
             'created_at' => str_replace(' ', 'T', $row['created_at']) . 'Z'];
+    }
+
+    /** Rows of one chat, with the answered messages and the shared posts that the viewer may see. */
+    private function messageRows(array $viewer, array $chat, array $rows): array
+    {
+        $posts = $this->postCards($viewer, array_values(array_unique(array_filter(array_column($rows, 'post_id')))));
+        $answered = [];
+        if ($ids = array_values(array_unique(array_filter(array_column($rows, 'reply_to_id'))))) {
+            // What the viewer cleared does not come back through an answer.
+            $query = $this->db->prepare('SELECT id, sender_id, body, created_at, removed_at, image_key, post_id FROM messages
+                WHERE conversation_id = ? AND id > ? AND id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')');
+            $query->execute([$chat['id'], $chat['cleared_id'], ...$ids]);
+            foreach ($query->fetchAll() as $row) $answered[$row['id']] = $this->messageRow($viewer, $row);
+        }
+        return array_map(function (array $row) use ($viewer, $posts, $answered): array {
+            $message = $this->messageRow($viewer, $row);
+            $message['post'] = $posts[$message['post_id'] ?? ''] ?? null;
+            $message['reply_to'] = $message['removed'] ? null : $answered[$row['reply_to_id'] ?? ''] ?? null;
+            return $message;
+        }, $rows);
     }
 
     public function conversations(array $viewer, array $params): array
     {
         $before = isset($params['before']) ? $this->id($params['before']) : null;
         $query = $this->db->prepare('SELECT CAST(a.user_id AS CHAR) AS user_id, a.display_name, a.username, a.avatar_key,
-            CAST(last.id AS CHAR) AS id, last.sender_id, last.body, last.created_at, last.removed_at,
+            CAST(last.id AS CHAR) AS id, last.sender_id, last.body, last.created_at, last.removed_at, last.image_key, last.post_id,
             (SELECT COUNT(*) FROM messages x WHERE x.conversation_id = me.conversation_id AND x.sender_id <> me.user_id
                 AND x.id > me.last_read_id AND x.removed_at IS NULL) AS unread_count
             FROM conversation_members me
@@ -123,38 +144,64 @@ trait DirectMessages
         $before = isset($params['before']) ? $this->id($params['before']) : null;
         $chat = $this->chat($viewer, $partner['id']);
         $rows = [];
+        $read = '0';
         if ($chat) {
             // A bare "id" in ORDER BY would mean the text version and put 9 after 10.
-            $query = $this->db->prepare('SELECT CAST(x.id AS CHAR) AS id, x.sender_id, x.body, x.created_at, x.removed_at FROM messages x
+            $query = $this->db->prepare('SELECT CAST(x.id AS CHAR) AS id, x.sender_id, x.body, x.created_at, x.removed_at, x.image_key, x.post_id, x.reply_to_id FROM messages x
                 WHERE x.conversation_id = ? AND x.id > ?' . ($before ? ' AND x.id < ?' : '') . ' ORDER BY x.id DESC LIMIT 31');
             $query->execute([$chat['id'], $chat['cleared_id'], ...($before ? [$before] : [])]);
             $rows = $query->fetchAll();
+            $query = $this->db->prepare('SELECT CAST(last_read_id AS CHAR) FROM conversation_members WHERE conversation_id = ? AND user_id = ?');
+            $query->execute([$chat['id'], $partner['id']]);
+            $read = (string) $query->fetchColumn();
         }
-        return ['messages' => array_map(fn(array $row): array => $this->messageRow($viewer, $row), array_slice($rows, 0, 30)),
-            'has_more' => count($rows) > 30, 'can_message' => $this->canMessage($viewer, $partner['id'])];
+        return ['messages' => $chat ? $this->messageRows($viewer, $chat, array_slice($rows, 0, 30)) : [],
+            // How far the other student has read.
+            'read_id' => $read, 'has_more' => count($rows) > 30, 'can_message' => $this->canMessage($viewer, $partner['id'])];
     }
 
     public function sendMessage(array $viewer, array $input): array
     {
         $body = is_string($input['body'] ?? null) ? trim($input['body']) : '';
-        if (!preg_match('/^.{1,2000}$/usD', $body)) throw new ApiError(422, 'invalid_message', 'Mesajın 1-2000 karakter olmalı.');
-        $partner = $this->chatPartner($viewer, $input)['id'];
+        $photo = $input['image'] ?? null;
+        $post = isset($input['post_id']) ? $this->id($input['post_id']) : null;
+        $answered = isset($input['reply_to']) ? $this->id($input['reply_to']) : null;
+        if (!preg_match($photo === null && $post === null ? '/^.{1,2000}$/usD' : '/^.{0,2000}$/usD', $body)) throw new ApiError(422, 'invalid_message', 'Mesajın 1-2000 karakter olmalı.');
+        ['id' => $partner, 'club_id' => $club] = $this->chatPartner($viewer, $input);
+        if ($club !== null) throw new ApiError(403, 'messages_closed', 'Kulüplere mesaj gönderilemez.');
         if (!$this->canMessage($viewer, $partner)) {
             throw new ApiError(403, 'messages_closed', 'Bu kişi mesaj almayı sınırlandırmış.');
         }
+        if ($post !== null) $this->postOwner($viewer, $post);
+        $jpeg = $photo === null ? null : CampusImage::clean($photo, 1280);
         $chat = $this->openChat($viewer, $partner);
-        $this->db->prepare('INSERT INTO messages (conversation_id, sender_id, body) VALUES (?, ?, ?)')
-            ->execute([$chat['id'], $viewer['id'], $body]);
-        $id = $this->db->lastInsertId();
+        if ($answered !== null) {
+            $query = $this->db->prepare('SELECT 1 FROM messages WHERE id = ? AND conversation_id = ? AND id > ? AND removed_at IS NULL');
+            $query->execute([$answered, $chat['id'], $chat['cleared_id']]);
+            if (!$query->fetchColumn()) throw new ApiError(404, 'message_missing', 'Yanıtladığın mesaj artık yok.');
+        }
+        $key = null;
+        $this->db->beginTransaction();
+        try {
+            if ($jpeg !== null) $key = CampusImage::store($this->db, (string) $viewer['id'], $jpeg);
+            $this->db->prepare('INSERT INTO messages (conversation_id, sender_id, body, reply_to_id, image_key, post_id) VALUES (?, ?, ?, ?, ?, ?)')
+                ->execute([$chat['id'], $viewer['id'], $body, $answered, $key, $post]);
+            $id = $this->db->lastInsertId();
+            $this->db->commit();
+        } catch (Throwable $error) {
+            $this->db->rollBack();
+            if ($key !== null) PhotoFiles::delete($key);
+            throw $error;
+        }
         try {
             (new NotificationService($this->db))->directMessage($chat['id'], (string) $viewer['id'], $id);
         } catch (PDOException $error) {
             // The message is already stored; a failed notification must not make the app send it again.
             error_log('Kampy message push could not be queued.');
         }
-        $query = $this->db->prepare('SELECT CAST(id AS CHAR) AS id, sender_id, body, created_at, removed_at FROM messages WHERE id = ?');
+        $query = $this->db->prepare('SELECT CAST(id AS CHAR) AS id, sender_id, body, created_at, removed_at, image_key, post_id, reply_to_id FROM messages WHERE id = ?');
         $query->execute([$id]);
-        return ['message' => $this->messageRow($viewer, $query->fetch())];
+        return ['message' => $this->messageRows($viewer, $chat, [$query->fetch()])[0]];
     }
 
     public function readMessages(array $viewer, array $input): array
@@ -187,7 +234,7 @@ trait DirectMessages
         return ['unread_messages' => $this->unreadChats($viewer)];
     }
 
-    /** Removes the text for both students. */
+    /** Hides the text, photo and post for both students. The row stays for a report about it. */
     public function deleteMessage(array $viewer, array $input): array
     {
         $id = $this->id($input['message_id'] ?? null);

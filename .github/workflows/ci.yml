@@ -14,7 +14,7 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-          extensions: pdo_sqlite, gd
+          extensions: pdo_sqlite, gd, openssl
       - run: npm ci
       - run: npm run typecheck
       - name: PHP lint
@@ -28,14 +28,28 @@ jobs:
           php tests/unit/social_timeline_test.php
           php tests/unit/session_rotation_test.php
           php tests/unit/push_worker_test.php
+          php tests/unit/social_notifications_test.php
+          php tests/unit/photo_files_test.php
+          php tests/unit/map_search_test.php
+          php tests/unit/apple_maps_test.php
+          php tests/unit/api_imports_test.php
+          php tests/unit/campus_life_test.php
+          php tests/unit/club_test.php
           node --experimental-strip-types tests/unit/profile_tools_test.mjs
           node --experimental-strip-types tests/unit/timeline_test.mjs
-          node --experimental-strip-types tests/unit/photo_cache_test.mjs
+          node --experimental-strip-types tests/unit/photo_store_test.mjs
+          node --experimental-strip-types tests/unit/connection_test.mjs
+          node --experimental-strip-types tests/unit/category_test.mjs
+          node --experimental-strip-types tests/unit/expiry_test.mjs
+          node --experimental-strip-types tests/unit/campus_place_test.mjs
+          node --experimental-strip-types tests/unit/campus_life_test.mjs
           node --experimental-strip-types tests/unit/post_tokens_test.mjs
           node --experimental-strip-types tests/unit/chat_test.mjs
           node --experimental-strip-types tests/unit/search_test.mjs
           node --experimental-strip-types tests/unit/push_test.mjs
+          node --experimental-strip-types tests/unit/notifications_test.mjs
           node tests/unit/session_test.mjs
+          node tests/unit/device_test.mjs
       - name: Integration tests
         run: |
           docker compose up -d --build --wait

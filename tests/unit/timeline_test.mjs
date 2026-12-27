@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { applyPosts, applyProfile, applyReplies, applyTimeline, createToggle, publish, subscribe, tracked, unwrap, withLike, withRepost } from '../../src/mobile/timeline.ts';
+import { applyPosts, applyProfile, applyReplies, applyTimeline, createToggle, publish, subscribe, tracked, unwrap, withLike, withQuote, withRepost } from '../../src/mobile/timeline.ts';
 
 const post = (id, extra = {}) => ({ id, author_id: '1', body: 'Metin ' + id, liked: false, like_count: 2, saved: false, pinned: false,
   reposted: false, repost_count: 0, is_repost: false, source: null, ...extra });
@@ -39,6 +39,10 @@ assert.deepEqual([undone[0].reposted, undone[0].repost_count], [false, 1]);
 assert.deepEqual(ids(applyPosts(reposts, { type: 'undo', id: '4', author: '2' })), ['5', '4']);
 assert.equal(applyPosts(list, { type: 'remove', id: '1' })[1].source, null);
 assert.equal(applyPosts(reposts, { type: 'remove', id: '9', source: '4' })[1].repost_count, 1);
+const [quoted] = applyPosts([post('4', { repost_count: 2, quote_count: 1 })], { type: 'remove', id: '9', source: '4' });
+assert.deepEqual([quoted.repost_count, quoted.quote_count], [1, 0]);
+assert.deepEqual([withQuote(quoted, 1).repost_count, withQuote(quoted, 1).quote_count], [2, 1]);
+assert.equal('quote_count' in withQuote(post('4'), 1), false);
 const timeline = { view: 'posts', posts: list, has_more: false, profile: { id: '1', post_count: 3 } };
 assert.equal(applyTimeline(timeline, { type: 'remove', id: '1', author: '1' }).profile.post_count, 2);
 assert.equal(applyTimeline(timeline, { type: 'remove', id: '1' }).profile.post_count, 3);
@@ -53,8 +57,7 @@ assert.equal(unwrap({ ...shared, original: undefined }).post.id, '9');
 const [both, plain] = applyPosts([shared, original], { type: 'patch', id: '8', change: old => withLike(old, true) });
 assert.deepEqual([both.liked, both.original.liked, both.original.like_count, plain.liked], [false, true, 3, true]);
 assert.equal(applyPosts([shared], { type: 'patch', id: '7', change: old => ({ ...old }) })[0], shared);
-const [orphan] = applyPosts([shared, original], { type: 'remove', id: '8' });
-assert.deepEqual([orphan.source, orphan.original], [null, null]);
+assert.deepEqual(applyPosts([shared, original], { type: 'remove', id: '8' }), []);
 const mine = post('10', { is_repost: true, author_id: '5', source: { id: '8' }, original: { ...original, reposted: true, repost_count: 2 } });
 const theirs = { ...shared, original: mine.original };
 const kept = applyPosts([mine, theirs], { type: 'undo', id: '8', author: '5' });

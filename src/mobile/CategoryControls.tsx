@@ -22,14 +22,33 @@ export function ChoiceRow({ icon, label, note, selected = false, more = false, o
   </Pressable>;
 }
 
+export type CategoryRow = { key: string; icon: IconName; label: string; selected?: boolean; onPress: () => void };
+
+/** One line that opens downwards and shows every category at once. The feed and the campus page share it. */
+export function CategoryPicker({ chosen, rows }: { chosen?: string; rows: CategoryRow[] }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <Pressable accessibilityRole="button" accessibilityLabel={'Kategori seç' + (chosen ? ', ' + chosen : '')} accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)}
+      style={({ pressed }) => [s.opener, pressed && s.faded]}>
+      <Ionicons name="grid-outline" size={22} color={colors.slate} />
+      <Text style={[s.rowText, s.strong, s.main]}>Kategori seç</Text>
+      {!!chosen && <Text style={type.small} numberOfLines={1}>{chosen}</Text>}
+      <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={20} color={colors.muted} />
+    </Pressable>
+    {open && <View style={s.grid}>{rows.map(({ key, ...row }) => <View key={key} style={s.half}><ChoiceRow {...row} /></View>)}</View>}
+  </>;
+}
+
 const itemRows: [ItemStatus, IconName, string?][] = [
   ['lost', 'search-outline'], ['found', 'hand-left-outline', 'Ayırt edici bir özelliği yazma, sahibine sor.'], ['returned', 'checkmark-circle-outline'],
 ];
 
 /** All categories in one list. A lost item is only chosen together with its status. */
-export function CategorySheet({ filter = false, returned = false, value, status, onChange, close }: {
+export function CategorySheet({ filter = false, places = [], returned = false, value, status, onChange, close }: {
   /** Chooses what the feed shows, where no category means every post. */
   filter?: boolean;
+  /** Pages that stand among the categories of the filter. */
+  places?: CategoryRow[];
   /** Only an item that was posted before can be back. */
   returned?: boolean;
   value?: Category; status?: ItemStatus | null; onChange: (value?: Category, status?: ItemStatus) => void; close: () => void;
@@ -43,10 +62,14 @@ export function CategorySheet({ filter = false, returned = false, value, status,
     {item ? <MenuPanel key="item" title="Eşyayı kaybettin mi, buldun mu?" close={close}>
       {itemRows.filter(([key]) => returned || key !== 'returned').map(([key, icon, note]) => <ChoiceRow key={key} icon={icon} label={itemLabels[key]} note={note}
         selected={value === 'lost_found' && status === key} onPress={() => choose('lost_found', key)} />)}
-    </MenuPanel> : <MenuPanel key="list" title={filter ? 'Hangi gönderiler görünsün?' : 'Gönderin ne hakkında?'} close={close}>
-      {filter && <ChoiceRow icon="albums-outline" label="Tüm gönderiler" selected={!value} onPress={() => choose()} />}
-      {categoryKeys.map(key => {
-        const asks = key === 'lost_found' && !filter;
+    </MenuPanel> : <MenuPanel key="list" title={filter ? 'Filtrele' : 'Gönderin ne hakkında?'} close={close}>
+      {filter ? <>
+        <CategoryPicker chosen={value && categories[value][0]} rows={[...places,
+          ...categoryKeys.map(key => ({ key, icon: categories[key][1], label: categories[key][0], selected: value === key, onPress: () => choose(key) }))]} />
+        <View style={s.split} />
+        <ChoiceRow icon="albums-outline" label="Tüm gönderiler" selected={!value} onPress={() => choose()} />
+      </> : categoryKeys.map(key => {
+        const asks = key === 'lost_found';
         return <ChoiceRow key={key} icon={categories[key][1]} label={categories[key][0]} selected={value === key} more={asks}
           onPress={() => asks ? setItem(true) : choose(key)} />;
       })}
@@ -104,7 +127,7 @@ export function CategoryLabel({ post }: { post: Post }) {
   if (!label) return null;
   const color = label.done ? colors.success : colors.muted;
   return <Text style={[s.label, { color }]} numberOfLines={1}>
-    <Ionicons name={label.done ? 'checkmark-circle' : label.icon} size={13} color={color} /> {label.text}
+    <Ionicons name={label.done ? 'checkmark-circle' : label.icon} size={13} color={color} /> {post.club ? 'Duyuru' : label.text}
   </Text>;
 }
 
@@ -113,6 +136,10 @@ const s = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 16, minHeight: 48, paddingHorizontal: 14, paddingVertical: 7, borderRadius: 12 },
   rowText: { ...type.label, fontSize: 16, lineHeight: 21, fontWeight: '500' },
   strong: { fontWeight: '700', color: colors.ink },
+  opener: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 54, marginHorizontal: 6, paddingHorizontal: 14, borderRadius: 16, backgroundColor: colors.background },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', paddingTop: 6 },
+  half: { width: '50%' },
+  split: { height: 1, backgroundColor: colors.hairline, marginVertical: 6, marginHorizontal: 14 },
   pressed: { backgroundColor: colors.tint },
   faded: { opacity: 0.6 },
   button: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 7, minHeight: 44 },

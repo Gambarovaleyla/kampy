@@ -1,0 +1,119 @@
+import type { Activity, ClubDraft, ClubRole, University, User } from './api';
+
+export const roleLabels: Record<ClubRole, string> = { president: 'Kulüp hesabı', manager: 'Yönetici', editor: 'Editör' };
+export const roleNotes: Record<Exclude<ClubRole, 'president'>, string> = {
+  manager: 'Sayfayı düzenler, duyuru ve etkinlik paylaşır.', editor: 'Yalnızca duyuru ve etkinlik paylaşır.',
+};
+
+/** Who may change the page and take down what the team wrote. Everyone in the team may publish. */
+export const managesPage = (role?: ClubRole | null) => role === 'president' || role === 'manager';
+
+export function clubDraftProblem(draft: ClubDraft) {
+  if (draft.name.trim().length < 3) return 'Kulüp adı en az 3 karakter olmalı.';
+  if (!draft.description.trim()) return 'Kulübünü kısaca tanıt.';
+  if (!draft.note.trim()) return 'Kulübü nereden doğrulayabileceğimizi yaz.';
+}
+
+export const isClub = (user: Pick<User, 'account_type'>) => user.account_type === 'club';
+
+/** What someone who is signed in sees: the campus, the code for the e-mail, or for a club its application. */
+export function accountStep(user: Pick<User, 'account_type' | 'club' | 'email_verified' | 'verification_status'>): 'campus' | 'code' | 'application' {
+  if (!user.email_verified) return 'code';
+  if (isClub(user)) return user.club?.state === 'open' && user.verification_status === 'verified' ? 'campus' : 'application';
+  return user.verification_status === 'verified' ? 'campus' : 'code';
+}
+
+/** "Istanbul" and "universite" find the Turkish spelling too. */
+const plain = (text: string) => text.toLocaleLowerCase('tr-TR').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ı/g, 'i');
+
+/** Every word has to start a word of the name, the short name or the city. */
+export function findUniversities(rows: University[], query: string) {
+  const words = plain(query).split(/\s+/).filter(Boolean);
+  return rows.filter(row => {
+    const parts = plain([row.name, row.short_name, row.city].filter(Boolean).join(' ')).split(/\s+/);
+    return words.every(word => parts.some(part => part.startsWith(word)));
+  });
+}
+
+export const eventCategories = {
+  social: 'Sosyalleşme', sports: 'Spor', gaming: 'Oyun', education: 'Eğitim', entertainment: 'Eğlence',
+  travel: 'Gezi', software: 'Yazılım', 'board-games': 'Masa oyunları', hobbies: 'Hobi', food: 'Yemek',
+};
+
+export function startTime(value: string) {
+  const match = /^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}):(\d{2})$/.exec(value.trim());
+  if (!match) return;
+  const [day, month, year, hour, minute] = match.slice(1).map(Number);
+  const date = new Date(year, month - 1, day, hour, minute);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day ||
+      date.getHours() !== hour || date.getMinutes() !== minute) return;
+  return date.toISOString().replace('.000Z', 'Z');
+}
+
+export function priceInKurus(value: string) {
+  if (!/^\d{1,8}([.,]\d{1,2})?$/.test(value)) return;
+  const amount = Math.round(Number(value.replace(',', '.')) * 100);
+  return amount > 0 && amount <= 4294967295 ? amount : undefined;
+}
+
+export function participationAction(event: Pick<Activity, 'capacity' | 'participant_count' | 'participation'>) {
+  if (event.participation === 'waitlisted') return { join: false, label: 'Bekleme listesinden ayrıl' };
+  if (event.participation === 'joined') return { join: false, label: 'Katılımdan vazgeç' };
+  return { join: true, label: event.capacity !== null && event.participant_count >= event.capacity ? 'Bekleme listesine gir' : 'Katıl' };
+}
+
+export type EventLook = { icon: 'people' | 'football' | 'game-controller' | 'school' | 'musical-notes' | 'airplane' | 'code-slash' | 'dice' | 'color-palette' | 'pizza' | 'sparkles'; from: string; to: string };
+/** Every category has its own colours, dark enough for white text. None is the blue of the buttons. */
+const looks: Record<string, EventLook> = {
+  social: { icon: 'people', from: '#D9415D', to: '#7B1FA2' }, sports: { icon: 'football', from: '#0B8457', to: '#064E3B' },
+  gaming: { icon: 'game-controller', from: '#7C3AED', to: '#3B0F8C' }, education: { icon: 'school', from: '#A85507', to: '#6B2710' },
+  entertainment: { icon: 'musical-notes', from: '#D61F7A', to: '#5B1287' }, travel: { icon: 'airplane', from: '#0F766E', to: '#123F4A' },
+  software: { icon: 'code-slash', from: '#3F4C63', to: '#111827' }, 'board-games': { icon: 'dice', from: '#BF3F0C', to: '#6F1414' },
+  hobbies: { icon: 'color-palette', from: '#6D28D9', to: '#B31462' }, food: { icon: 'pizza', from: '#D62246', to: '#8A3208' },
+};
+
+/** The server sends the name of a category, the form knows its key. */
+export function eventLook(category: string): EventLook {
+  const key = Object.entries(eventCategories).find(([id, name]) => id === category || name === category)?.[0];
+  return looks[key ?? ''] ?? { icon: 'sparkles', from: '#4A4E8F', to: '#24153F' };
+}
+
+const midnight = (time: Date, days = 0) => new Date(time.getFullYear(), time.getMonth(), time.getDate() + days);
+
+export function dayTitle(day: Date, now = new Date()) {
+  if (midnight(day).getTime() === midnight(now).getTime()) return 'Bugün';
+  if (midnight(day).getTime() === midnight(now, 1).getTime()) return 'Yarın';
+  return day.toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', weekday: 'long', ...(day.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
+}
+
+/** The events under the day they start on. They arrive in order, so each day appears once. */
+export function byDay<T extends Pick<Activity, 'starts_at'>>(events: T[], now = new Date()) {
+  const days: { title: string; data: T[] }[] = [];
+  for (const event of events) {
+    const title = dayTitle(new Date(event.starts_at), now);
+    if (days[days.length - 1]?.title === title) days[days.length - 1].data.push(event);
+    else days.push({ title, data: [event] });
+  }
+  return days;
+}
+
+export const eventTimes = { all: 'Tüm günler', today: 'Bugün', week: 'Bu hafta', weekend: 'Hafta sonu' };
+export type EventFilter = { time: keyof typeof eventTimes; mine: boolean; category?: string };
+
+export function matchesFilter(event: Pick<Activity, 'starts_at' | 'participation' | 'category'>, filter: EventFilter, now = new Date()) {
+  if (filter.category && event.category !== filter.category) return false;
+  if (filter.mine && event.participation !== 'joined' && event.participation !== 'waitlisted') return false;
+  if (filter.time === 'all') return true;
+  const start = new Date(event.starts_at);
+  const monday = midnight(now, 7 - (now.getDay() + 6) % 7);
+  if (filter.time === 'today') return start < midnight(now, 1);
+  return start < monday && (filter.time === 'week' || start >= midnight(monday, -2));
+}
+
+/** The days of a month in rows of seven, Monday first. Days of other months are empty. */
+export function monthDays(year: number, month: number): (number | null)[] {
+  const lead = (new Date(year, month, 1).getDay() + 6) % 7;
+  const cells: (number | null)[] = [...Array<null>(lead).fill(null), ...Array.from({ length: new Date(year, month + 1, 0).getDate() }, (_, i) => i + 1)];
+  while (cells.length % 7) cells.push(null);
+  return cells;
+}

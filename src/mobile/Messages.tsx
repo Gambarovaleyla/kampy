@@ -5,13 +5,16 @@ import { ActivityIndicator, Alert, AppState, FlatList, KeyboardAvoidingView, Mod
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { api, ApiError, Conversation, errorMessage, Message, Person, User } from './api';
 import { MenuModal, MenuPanel, Option } from './BottomSheet';
-import { dayLabel, endsGroup, mergeChats, mergeMessages, pollDelay } from './chat';
+import { dayLabel, endsGroup, mergeChats, mergeMessages, pollDelay, seen, summary, withRemoved } from './chat';
 import { BackButton, Button, EmptyState, ErrorMessage } from './components';
-import { Photo } from './Photos';
+import { useReconnect } from './ConnectionBar';
+import { Photo, PhotoPreviews, pickPhotos, Thumbnail } from './Photos';
 import { People, ReportForm, SheetPage } from './ProfileLists';
 import { openChat } from './push';
 import { dismissChatNotifications } from './pushNotifications';
 import { relativeTime } from './profileTools';
+import { ListSkeleton } from './Skeleton';
+import { OpenPost, PostDetail } from './SocialScreen';
 import { colors, type } from './theme';
 
 function sessionLost(error: unknown) {
@@ -52,6 +55,7 @@ export function Conversations({ rows, onRows, revision, bottomSpace, onOpen, onN
   }
   const latest = useRef(load);
   latest.current = load;
+  useReconnect(() => void load());
   useEffect(() => {
     void latest.current();
     const timer = setInterval(() => { if (AppState.currentState === 'active') void latest.current(); }, 15000);
@@ -64,10 +68,10 @@ export function Conversations({ rows, onRows, revision, bottomSpace, onOpen, onN
       <Button label="Yenile" variant="secondary" onPress={() => void load('refresh')} /></View> : undefined}
     ListEmptyComponent={rows ? <EmptyState icon="chatbubbles-outline" title="Henüz mesajın yok" description="Kampüsünden birine yazarak başlayabilirsin.">
       <Button label="Yeni mesaj" onPress={onNew} />
-    </EmptyState> : error ? undefined : <ActivityIndicator color={colors.primary} style={s.pad} />}
+    </EmptyState> : error ? undefined : <ListSkeleton />}
     ListFooterComponent={more ? <Button variant="ghost" label="Daha fazla göster" loading={busy === 'more'} onPress={() => void load('more')} /> : undefined}
     renderItem={({ item: { person, last, unread_count } }) => {
-      const text = (last.mine ? 'Sen: ' : '') + (last.removed ? 'Mesaj silindi' : last.body);
+      const text = (last.mine ? 'Sen: ' : '') + summary(last);
       const unread = unread_count > 0;
       return <Pressable accessibilityRole="button" onPress={() => onOpen(person)} style={({ pressed }) => [s.chat, pressed && s.pressed]}
         accessibilityLabel={`${person.display_name}, ${text}, ${relativeTime(last.created_at)}${unread ? `, ${unread_count} okunmamış` : ''}`}>
@@ -103,12 +107,22 @@ export function MessageSheet({ start, ...props }: ChatProps & { start?: Person }
   </Modal>;
 }
 
-function Chat({ person, close, onProfile, onUnread, onBlocked, onSessionChanged }: ChatProps & { person: Person }) {
+type Draft = { body: string; images: string[]; answer?: Message };
+
+function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionChanged }: ChatProps & { person: Person }) {
   const [rows, setRows] = useState<Message[]>();
   const [more, setMore] = useState(false);
   const [open, setOpen] = useState(true);
   const [text, setText] = useState('');
-  const [sending, setSending] = useState<string>();
+  const [images, setImages] = useState<string[]>([]);
+  const [answer, setAnswer] = useState<Message>();
+  const [picking, setPicking] = useState(false);
+  /** Undefined until the server says that it knows more than text. */
+  const [readId, setReadId] = useState<string>();
+  const [detail, setDetail] = useState<{ id: string } & Parameters<OpenPost>[1]>();
+  const openPost: OpenPost = (id, options) => setDetail({ id, ...options });
+  const input = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const [sending, setSending] = useState<Draft>();
   const [older, setOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [menu, setMenu] = useState<'chat' | Message>();
@@ -137,6 +151,7 @@ function Chat({ person, close, onProfile, onUnread, onBlocked, onSessionChanged 
       if (next.length <= page.messages.length) setMore(page.has_more);
       show(next);
       setOpen(page.can_message);
+      setReadId(page.read_id);
       setError(null);
     } catch (e) { failed(e, 'Mesajlar yüklenemedi.'); }
   }
@@ -170,6 +185,8 @@ function Chat({ person, close, onProfile, onUnread, onBlocked, onSessionChanged 
     };
   }, [person.id]);
 
+  useReconnect(() => void load());
+
   const received = rows?.find(row => !row.mine)?.id;
   useEffect(() => {
     if (!received) return;
@@ -179,18 +196,23 @@ function Chat({ person, close, onProfile, onUnread, onBlocked, onSessionChanged 
 
   async function send() {
     const body = text.trim();
-    if (!body || sending) return;
-    setSending(body);
+    if ((!body && !images.length) || sending) return;
+    const draft = { body, images, answer };
+    setSending(draft);
     setText('');
+    setImages([]);
+    setAnswer(undefined);
     setError(null);
     try {
-      const message = await api.sendMessage(person.id, body);
+      const message = await api.sendMessage(person.id, body, readId === undefined ? undefined : { image: images[0], reply_to: answer?.id });
       if (mounted.current) show(mergeMessages(shown.current, [message], false));
     } catch (e) {
       if (!mounted.current) return;
       // After a timeout the message may have arrived, so the list is read again before the text is offered once more.
       if (e instanceof ApiError && e.code === 'request_timeout') await load();
-      setText(typed => typed ? body + '\n' + typed : body);
+      setText(typed => typed && body ? body + '\n' + typed : typed || body);
+      setImages(chosen => chosen.length ? chosen : draft.images);
+      setAnswer(chosen => chosen ?? draft.answer);
       failed(e, 'Mesaj gönderilemedi.');
     } finally { if (mounted.current) setSending(undefined); }
   }
@@ -198,7 +220,8 @@ function Chat({ person, close, onProfile, onUnread, onBlocked, onSessionChanged 
   async function remove(message: Message) {
     try {
       await api.deleteMessage(message.id);
-      show(shown.current.map(row => row.id === message.id ? { ...row, body: null, removed: true } : row));
+      show(withRemoved(shown.current, message.id));
+      setAnswer(chosen => chosen?.id === message.id ? undefined : chosen);
     } catch (e) { failed(e, 'Mesaj silinemedi.'); }
   }
 
@@ -216,15 +239,35 @@ function Chat({ person, close, onProfile, onUnread, onBlocked, onSessionChanged 
     catch (e) { failed(e, 'Hesap engellenemedi.'); }
   }
 
+  async function pick() {
+    setPicking(true);
+    const found = await pickPhotos([], 1);
+    if (!mounted.current) return;
+    setPicking(false);
+    if (found) setImages(found);
+  }
+
+  function reply(message: Message) {
+    dismiss();
+    setAnswer(message);
+    // The keyboard cannot open while the menu is still closing.
+    setTimeout(() => input.current?.focus(), 400);
+  }
+
+  const author = (row: { mine: boolean }) => row.mine ? 'Sen' : person.display_name;
+  const empty = !text.trim() && !images.length;
   const dismiss = () => { setMenu(undefined); setReport(undefined); };
   const chosen = menu === 'chat' ? undefined : menu;
   return <SafeAreaView style={s.page}>
+    {detail && <PostDetail key={detail.id} open={openPost} id={detail.id} initial={detail.post} write={detail.write} answer={detail.answer} focus={detail.focus} user={user}
+      close={() => setDetail(undefined)} onProfile={onProfile} onSessionChanged={onSessionChanged} />}
     {(menu || report) && <MenuModal close={dismiss}>
       {report ? <SheetPage title={report.message ? 'Mesajı şikâyet et' : 'Hesabı şikâyet et'} close={dismiss}>
         <ReportForm id={report.message ?? person.id} message={!!report.message} close={dismiss} />
       </SheetPage> : <MenuPanel close={dismiss}>
         {chosen ? <>
-          <Option icon="copy-outline" label="Kopyala" onPress={() => { dismiss(); void Clipboard.setStringAsync(chosen.body ?? '').catch(() => Alert.alert('Mesaj kopyalanamadı')); }} />
+          {open && readId !== undefined && <Option icon="arrow-undo-outline" label="Yanıtla" onPress={() => reply(chosen)} />}
+          {!!chosen.body && <Option icon="copy-outline" label="Kopyala" onPress={() => { dismiss(); void Clipboard.setStringAsync(chosen.body ?? '').catch(() => Alert.alert('Mesaj kopyalanamadı')); }} />}
           {chosen.mine ? <Option icon="trash-outline" label="Mesajı sil" note="İkinizin sohbetinden de kaldırılır." danger
             onPress={() => { dismiss(); void remove(chosen); }} />
             : <Option icon="flag-outline" label="Mesajı şikâyet et" danger onPress={() => setReport({ message: chosen.id })} />}
@@ -254,7 +297,11 @@ function Chat({ person, close, onProfile, onUnread, onBlocked, onSessionChanged 
       </View>
       {rows?.length || sending ? <FlatList inverted style={s.page} contentContainerStyle={s.rows} data={rows ?? []} keyExtractor={item => item.id}
         keyboardShouldPersistTaps="handled" onEndReached={() => void loadOlder()} onEndReachedThreshold={0.4}
-        ListHeaderComponent={sending ? <View style={[s.bubble, s.mine, s.pending]}><Text style={type.body}>{sending}</Text></View> : undefined}
+        ListHeaderComponent={sending ? <View style={[s.bubble, s.mine, s.pending]}>
+          {sending.answer && <Quoted name={author(sending.answer)} text={summary(sending.answer)} />}
+          {sending.images[0] && <Photo preview={sending.images[0]} label="Gönderilen fotoğraf" style={s.photo} />}
+          {!!sending.body && <Text style={type.body}>{sending.body}</Text>}
+        </View> : undefined}
         ListFooterComponent={older ? <ActivityIndicator color={colors.primary} style={s.pad} /> : undefined}
         renderItem={({ item, index }) => {
           const previous = rows?.[index + 1];
@@ -263,13 +310,17 @@ function Chat({ person, close, onProfile, onUnread, onBlocked, onSessionChanged 
           return <View>
             {(previous ? dayLabel(previous.created_at) !== day : !more) && <Text style={s.day}>{day}</Text>}
             <Pressable disabled={item.removed} onLongPress={() => setMenu(item)} delayLongPress={300}
-              accessibilityLabel={`${item.mine ? 'Sen' : person.display_name}: ${item.removed ? 'Mesaj silindi' : item.body}, ${time}`}
+              accessibilityLabel={`${author(item)}: ${summary(item)}, ${time}${item.reply_to ? `, yanıtlanan: ${summary(item.reply_to)}` : ''}`}
               accessibilityHint={item.removed ? undefined : 'Seçenekler için basılı tut'} accessibilityActions={item.removed ? undefined : [{ name: 'longpress', label: 'Seçenekler' }]}
               onAccessibilityAction={() => setMenu(item)}
               style={({ pressed }) => [s.bubble, item.mine ? s.mine : s.theirs, pressed && s.pending]}>
-              <Text style={item.removed ? [type.bodyMuted, s.removed] : type.body}>{item.removed ? 'Mesaj silindi' : item.body}</Text>
+              {item.reply_to && <Quoted name={author(item.reply_to)} text={summary(item.reply_to)} imageKey={item.reply_to.image_key} />}
+              {item.image_key && <Photo imageKey={item.image_key} label="Mesajdaki fotoğraf" width={220} style={s.photo} onLongPress={() => setMenu(item)} />}
+              {item.post ? <SharedPost post={item.post} onPress={() => openPost(item.post!.id)} onLongPress={() => setMenu(item)} />
+                : item.post_id && <Text style={[type.bodyMuted, s.removed]}>Bu gönderi artık görüntülenemiyor</Text>}
+              {(item.removed || !!item.body) && <Text style={item.removed ? [type.bodyMuted, s.removed] : type.body}>{item.removed ? 'Mesaj silindi' : item.body}</Text>}
             </Pressable>
-            {endsGroup(item, rows?.[index - 1]) && <Text style={[type.small, s.time, item.mine && s.timeMine]}>{time}</Text>}
+            {endsGroup(item, rows?.[index - 1]) && <Text style={[type.small, s.time, item.mine && s.timeMine]}>{time}{index === 0 && seen(rows ?? [], readId) ? ' · Görüldü' : ''}</Text>}
           </View>;
         }} /> : <View style={[s.page, s.empty]}>
         {rows ? <>
@@ -279,16 +330,50 @@ function Chat({ person, close, onProfile, onUnread, onBlocked, onSessionChanged 
         </> : !error && <ActivityIndicator color={colors.primary} />}
       </View>}
       {error && <View style={s.error}><ErrorMessage message={error} /></View>}
+      {open && (answer || images.length > 0) && <View style={s.extras}>
+        {answer && <View style={s.answer}>
+          <View style={s.main}><Quoted name={author(answer) + ' yanıtlanıyor'} text={summary(answer)} imageKey={answer.image_key} /></View>
+          <Pressable accessibilityRole="button" accessibilityLabel="Yanıtlamaktan vazgeç" style={s.more} onPress={() => setAnswer(undefined)}>
+            <Ionicons name="close" size={21} color={colors.muted} />
+          </Pressable>
+        </View>}
+        <PhotoPreviews value={images} onChange={setImages} disabled={!!sending} />
+      </View>}
       {open ? <View style={s.write}>
-        <TextInput value={text} onChangeText={setText} multiline maxLength={2000} editable={!!rows} style={[type.body, s.input]}
+        {readId !== undefined && <Pressable accessibilityRole="button" accessibilityLabel="Fotoğraf seç" disabled={picking || !!sending} onPress={() => void pick()} style={s.pick}>
+          {picking ? <ActivityIndicator color={colors.primary} /> : <Ionicons name="image-outline" size={25} color={colors.primary} />}
+        </Pressable>}
+        <TextInput ref={input} value={text} onChangeText={setText} multiline maxLength={2000} editable={!!rows} style={[type.body, s.input]}
           placeholder="Mesaj yaz" placeholderTextColor={colors.subtle} accessibilityLabel="Mesaj" selectionColor={colors.primary} />
-        <Pressable accessibilityRole="button" accessibilityLabel="Gönder" accessibilityState={{ disabled: !text.trim() || !!sending }}
-          disabled={!text.trim() || !!sending} onPress={() => void send()} style={[s.send, (!text.trim() || !!sending) && s.idle]}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Gönder" accessibilityState={{ disabled: empty || !!sending }}
+          disabled={empty || !!sending} onPress={() => void send()} style={[s.send, (empty || !!sending) && s.idle]}>
           <Ionicons name="arrow-up" size={22} color={colors.onPrimary} />
         </Pressable>
       </View> : <Text style={[type.bodyMuted, s.closed]}>Bu kişi mesaj almayı sınırlandırmış.</Text>}
     </KeyboardAvoidingView>
   </SafeAreaView>;
+}
+
+/** The message that is answered, above the answer. */
+function Quoted({ name, text, imageKey }: { name: string; text: string; imageKey?: string | null }) {
+  return <View style={s.quoted}>
+    <View style={s.quotedText}>
+      <Text style={[type.small, s.strong]} numberOfLines={1}>{name}</Text>
+      <Text style={type.small} numberOfLines={2}>{text}</Text>
+    </View>
+    {!!imageKey && <Thumbnail imageKey={imageKey} size={38} />}
+  </View>;
+}
+
+function SharedPost({ post, onPress, onLongPress }: { post: NonNullable<Message['post']>; onPress: () => void; onLongPress: () => void }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={post.display_name + ' gönderisini aç'} onPress={onPress} onLongPress={onLongPress} delayLongPress={300}
+    style={({ pressed }) => [s.post, pressed && s.pending]}>
+    <View style={s.quotedText}>
+      <Text style={type.label} numberOfLines={1}>{post.display_name}</Text>
+      <Text style={type.small} numberOfLines={3}>{post.body || 'Fotoğraf'}</Text>
+    </View>
+    {!!post.image_key && <Thumbnail imageKey={post.image_key} size={58} />}
+  </Pressable>;
 }
 
 const s = StyleSheet.create({
@@ -313,6 +398,14 @@ const s = StyleSheet.create({
   theirs: { alignSelf: 'flex-start', backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderBottomLeftRadius: 6 },
   pending: { opacity: 0.6 },
   removed: { fontStyle: 'italic' },
+  strong: { fontWeight: '700', color: colors.navy },
+  quoted: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 10, marginBottom: 6, borderLeftWidth: 3, borderLeftColor: colors.border },
+  quotedText: { flexShrink: 1, flexGrow: 1 },
+  photo: { width: 220, height: 220, maxWidth: '100%', borderRadius: 12, marginVertical: 3 },
+  post: { flexDirection: 'row', alignItems: 'center', gap: 10, width: 250, maxWidth: '100%', padding: 11, marginVertical: 3, borderRadius: 13, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  extras: { width: '100%', maxWidth: 680, alignSelf: 'center', paddingHorizontal: 14, paddingTop: 10, gap: 8, borderTopWidth: 1, borderTopColor: colors.hairline },
+  answer: { flexDirection: 'row', alignItems: 'center' },
+  pick: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
   time: { marginTop: 3, marginBottom: 8, marginHorizontal: 6 },
   timeMine: { textAlign: 'right' },
   empty: { alignItems: 'center', justifyContent: 'center', gap: 8, padding: 24 },

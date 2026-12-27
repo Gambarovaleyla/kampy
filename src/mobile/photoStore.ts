@@ -10,6 +10,7 @@ export type PhotoDisk = {
 /**
  * Keeps photos on the device, so that they appear at once the next time the app opens. The least recently used ones
  * go first when the limit is reached. Another session starts empty: one account never sees another account's photos.
+ * Only `open` keeps what is there, for an account whose photos are in a folder of their own.
  */
 export function createPhotoStore(disk: PhotoDisk, limit: number) {
   // The app starts with session 0, which continues where it left off; signing in always starts a new one.
@@ -36,9 +37,9 @@ export function createPhotoStore(disk: PhotoDisk, limit: number) {
     disk.remove(file);
   }
 
-  function trim(kept: Map<string, PhotoFile>) {
+  function trim(kept: Map<string, PhotoFile>, most = limit) {
     for (const file of [...kept.values()]) {
-      if (size <= limit) break;
+      if (size <= most) break;
       drop(kept, file);
     }
   }
@@ -48,6 +49,17 @@ export function createPhotoStore(disk: PhotoDisk, limit: number) {
     pending.clear();
     const kept = opened();
     for (const file of [...kept.values()]) drop(kept, file);
+  }
+
+  /** Goes on with the photos of another folder. `change` makes the disk use it. The folder that is left keeps a quarter of the limit. */
+  function open(next: number, change: () => void) {
+    trim(opened(), limit / 4);
+    round++;
+    pending.clear();
+    files = undefined;
+    size = 0;
+    change();
+    session = next;
   }
 
   function enter(next: number) {
@@ -88,5 +100,5 @@ export function createPhotoStore(disk: PhotoDisk, limit: number) {
     return task;
   }
 
-  return { peek, load, clear };
+  return { peek, load, clear, open };
 }

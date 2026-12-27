@@ -3,12 +3,16 @@ declare(strict_types=1);
 
 use Kampy\AccountService;
 use Kampy\ApiError;
+use Kampy\AppleMaps;
 use Kampy\AuthService;
 use Kampy\CampusService;
 use Kampy\Config;
 use Kampy\Database;
 use Kampy\EmailVerificationService;
+use Kampy\LinkPage;
 use Kampy\Mailer;
+use Kampy\MapSearch;
+use Kampy\PhotoFiles;
 use Kampy\RateLimiter;
 use Kampy\Request;
 
@@ -40,6 +44,15 @@ if ($basePath !== '' && str_starts_with($path, $basePath . '/')) {
     $path = substr($path, strlen($basePath));
 }
 
+if ($method === 'GET' && $link = LinkPage::target($path)) {
+    header('Content-Type: text/html; charset=utf-8');
+    header('Cache-Control: public, max-age=3600');
+    header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    header('Referrer-Policy: no-referrer');
+    echo LinkPage::html($link);
+    exit;
+}
+
 if ($method === 'OPTIONS') {
     http_response_code(204);
     exit;
@@ -58,12 +71,17 @@ try {
     }
     $route = $method . ' ' . $path;
     $campusRoutes = [
+        'POST /api/v1/activities', 'POST /api/v1/activities/participation', 'POST /api/v1/activities/edit', 'POST /api/v1/activities/cancel', 'GET /api/v1/clubs', 'POST /api/v1/clubs/follow',
+        'GET /api/v1/club', 'POST /api/v1/clubs/edit', 'POST /api/v1/clubs/team',
+        'POST /api/v1/clubs/join', 'GET /api/v1/clubs/members', 'POST /api/v1/clubs/members',
+        'GET /api/v1/board', 'POST /api/v1/board', 'POST /api/v1/board/close',
         'POST /api/v1/replies/like',
         'POST /api/v1/replies/edit',
         'POST /api/v1/replies/delete',
-        'POST /api/v1/replies/pin',
+        'POST /api/v1/replies/pin', 'POST /api/v1/replies/accept', 'POST /api/v1/posts/item',
         'POST /api/v1/replies/report',
         'GET /api/v1/suggestions', 'GET /api/v1/search', 'GET /api/v1/search/posts',
+        'GET /api/v1/places', 'POST /api/v1/places', 'GET /api/v1/place', 'GET /api/v1/places/map', 'POST /api/v1/places/map',
         'GET /api/v1/conversations', 'GET /api/v1/messages', 'POST /api/v1/messages', 'POST /api/v1/messages/read',
         'POST /api/v1/messages/clear', 'POST /api/v1/messages/delete', 'POST /api/v1/messages/report',
         'POST /api/v1/posts/watch',
@@ -72,12 +90,12 @@ try {
         'GET /api/v1/likers', 'GET /api/v1/post', 'POST /api/v1/posts/edit', 'POST /api/v1/posts/delete',
         'POST /api/v1/posts/archive', 'POST /api/v1/posts/report',
         'GET /api/v1/feed', 'POST /api/v1/follow', 'POST /api/v1/like', 'POST /api/v1/posts', 'GET /api/v1/activities',
-        'GET /api/v1/image', 'GET /api/v1/people', 'POST /api/v1/save', 'POST /api/v1/pin',
+        'GET /api/v1/photo', 'GET /api/v1/image', 'GET /api/v1/people', 'POST /api/v1/save', 'POST /api/v1/pin',
         'POST /api/v1/report', 'POST /api/v1/block', 'GET /api/v1/replies', 'POST /api/v1/replies'];
     if (!in_array($route, [
         'GET /api/v1/universities', 'GET /api/v1/help', 'POST /api/v1/auth/register', 'POST /api/v1/auth/login',
         'POST /api/v1/auth/refresh', 'POST /api/v1/auth/logout', 'GET /api/v1/me',
-        ...$campusRoutes,
+        ...$campusRoutes, 'POST /api/v1/clubs',
         'POST /api/v1/auth/email/send', 'POST /api/v1/auth/email/verify',
         'POST /api/v1/auth/backup-email/send', 'POST /api/v1/auth/backup-email/verify', 'POST /api/v1/auth/backup-email/cancel',
         'POST /api/v1/auth/password/forgot', 'POST /api/v1/auth/password/reset', 'POST /api/v1/auth/student-email/check',
@@ -90,21 +108,35 @@ try {
         throw new ApiError(404, 'not_found', 'Bu API adresi bulunamadı.');
     }
 
+    // Slow requests go to the server log: the known route and the time, nothing about the student or the content.
+    $slowMs = (int) $config->get('SLOW_REQUEST_MS', '1000');
+    if ($slowMs > 0) register_shutdown_function(static function () use ($route, $slowMs): void {
+        $ms = (int) ((microtime(true) - $_SERVER['REQUEST_TIME_FLOAT']) * 1000);
+        if ($ms >= $slowMs) error_log("Kampy slow request: $route $ms ms");
+    });
+    PhotoFiles::$root = $config->get('PHOTO_DIR') ?: dirname(__DIR__) . '/var/photos';
+
     $emailRoutes = ['POST /api/v1/auth/email/send', 'POST /api/v1/auth/email/verify'];
     $backupRoutes = ['POST /api/v1/auth/backup-email/send', 'POST /api/v1/auth/backup-email/verify', 'POST /api/v1/auth/backup-email/cancel'];
     $passwordRoutes = ['POST /api/v1/auth/password/forgot', 'POST /api/v1/auth/password/reset'];
     $accountRoutes = ['POST /api/v1/profile', 'GET /api/v1/preferences', 'POST /api/v1/preferences',
         'POST /api/v1/auth/password/change', 'POST /api/v1/auth/logout-others', 'GET /api/v1/feedback', 'POST /api/v1/feedback'];
+    $clubRoutes = ['POST /api/v1/clubs'];
     $notificationRoutes = ['GET /api/v1/notifications', 'GET /api/v1/notifications/count', 'POST /api/v1/notifications/read',
         'POST /api/v1/notifications/read-all', 'POST /api/v1/notifications/device', 'POST /api/v1/notifications/device/remove'];
-    $protectedRoutes = [...$campusRoutes, ...$emailRoutes, ...$backupRoutes, ...$accountRoutes, ...$notificationRoutes, 'GET /api/v1/me', 'POST /api/v1/auth/logout'];
+    $protectedRoutes = [...$campusRoutes, ...$emailRoutes, ...$backupRoutes, ...$accountRoutes, ...$clubRoutes, ...$notificationRoutes, 'GET /api/v1/me', 'POST /api/v1/auth/logout'];
     $token = in_array($route, $protectedRoutes, true) ? Request::bearerToken() : null;
 
     $db = Database::connect($config);
     $auth = new AuthService($db);
     $rateLimiter = new RateLimiter($db, $config->get('RATE_LIMIT_SECRET') ?: ($config->get('EMAIL_VERIFICATION_SECRET') ?: $config->get('DB_PASSWORD')));
-    $rateLimiter->checkIp($route, $_SERVER['REMOTE_ADDR'] ?? null);
-    $session = $token !== null ? $auth->authenticatedUser($token) : null;
+    try {
+        $session = $token !== null ? $auth->authenticatedUser($token) : null;
+    } catch (ApiError $error) {
+        $rateLimiter->checkIp($route, $_SERVER['REMOTE_ADDR'] ?? null);
+        throw $error;
+    }
+    $rateLimiter->checkIp($route, $_SERVER['REMOTE_ADDR'] ?? null, $session !== null);
     if ($session) $rateLimiter->checkUser($route, (string) $session['user_id']);
 
     $input = [];
@@ -120,7 +152,7 @@ try {
         $notifications = new \Kampy\NotificationService($db);
         switch ($route) {
             case 'GET /api/v1/notifications':
-                respond($notifications->inbox($userId));
+                respond($notifications->inbox($userId, $_GET['before'] ?? null));
             case 'GET /api/v1/notifications/count':
                 // One request keeps both badges up to date.
                 respond(['unread_count' => $notifications->unreadCount($userId), 'unread_messages' => (new CampusService($db))->unreadChats($viewer)]);
@@ -145,7 +177,8 @@ try {
         $feedback = new \Kampy\FeedbackService($db);
         switch ($route) {
             case 'POST /api/v1/profile':
-                $auth->requireVerified($auth->profile($userId));
+                $auth->requireVerified($user = $auth->profile($userId));
+                \Kampy\ClubAccounts::assertAllowed($user, $route);
                 $profile->update($userId, Request::json(2900000));
                 respond(['user' => $auth->profile($userId)]);
             case 'GET /api/v1/preferences':
@@ -196,10 +229,21 @@ try {
         respond(['user' => $auth->profile($userId)]);
     }
 
+    // The club still waits here, so it has no campus yet.
+    if (in_array($route, $clubRoutes, true)) {
+        $userId = (string) $session['user_id'];
+        (new \Kampy\ClubAccounts($db))->apply($auth->profile($userId), Request::json());
+        respond(['user' => $auth->profile($userId)]);
+    }
+
     if (in_array($route, $campusRoutes, true)) {
         $viewer = $auth->profile((string) $session['user_id']);
         $auth->requireVerified($viewer);
-        $campus = new CampusService($db);
+        \Kampy\ClubAccounts::assertAllowed($viewer, $route);
+        $apple = AppleMaps::fromConfig($config, dirname(__DIR__) . '/var/apple-maps-token.json');
+        $campus = new CampusService($db, $apple);
+        $map = new MapSearch($db, $config->get('RATE_LIMIT_SECRET') ?: ($config->get('EMAIL_VERIFICATION_SECRET') ?: $config->get('DB_PASSWORD')),
+            $config->get('MAP_SEARCH_URL') ?: MapSearch::URL, null, $apple);
         switch ($route) {
             case 'GET /api/v1/likers':
                 respond($campus->likers($viewer, $_GET));
@@ -213,6 +257,12 @@ try {
                 respond($campus->archivePost($viewer, Request::json()));
             case 'POST /api/v1/posts/report':
                 respond($campus->reportPost($viewer, Request::json()));
+            case 'GET /api/v1/photo':
+                $jpeg = $campus->photo($viewer, $_GET);
+                header('Content-Type: image/jpeg');
+                header('Content-Length: ' . strlen($jpeg));
+                echo $jpeg;
+                exit;
             case 'GET /api/v1/image':
                 respond($campus->image($viewer, $_GET));
             case 'GET /api/v1/people':
@@ -235,6 +285,10 @@ try {
                 respond($campus->deleteComment($viewer, Request::json()));
             case 'POST /api/v1/replies/pin':
                 respond($campus->pinComment($viewer, Request::json()));
+            case 'POST /api/v1/replies/accept':
+                respond($campus->acceptComment($viewer, Request::json()));
+            case 'POST /api/v1/posts/item':
+                respond($campus->setItemStatus($viewer, Request::json()));
             case 'POST /api/v1/replies/report':
                 respond($campus->reportComment($viewer, Request::json()));
             case 'GET /api/v1/suggestions':
@@ -243,12 +297,22 @@ try {
                 respond($campus->search($viewer, $_GET));
             case 'GET /api/v1/search/posts':
                 respond($campus->searchPosts($viewer, $_GET));
+            case 'GET /api/v1/places':
+                respond($campus->places($viewer, $_GET));
+            case 'POST /api/v1/places':
+                respond($campus->addPlace($viewer, Request::json()), 201);
+            case 'GET /api/v1/places/map':
+                respond($map->search($viewer, $_GET));
+            case 'POST /api/v1/places/map':
+                respond($campus->addMapPlace($viewer, $map->open(Request::json()['token'] ?? null)), 201);
+            case 'GET /api/v1/place':
+                respond($campus->place($viewer, $_GET));
             case 'GET /api/v1/conversations':
                 respond($campus->conversations($viewer, $_GET));
             case 'GET /api/v1/messages':
                 respond($campus->messages($viewer, $_GET));
             case 'POST /api/v1/messages':
-                respond($campus->sendMessage($viewer, Request::json()), 201);
+                respond($campus->sendMessage($viewer, Request::json(1450000)), 201);
             case 'POST /api/v1/messages/read':
                 respond($campus->readMessages($viewer, Request::json()));
             case 'POST /api/v1/messages/clear':
@@ -274,7 +338,37 @@ try {
             case 'POST /api/v1/posts':
                 respond($campus->createPost($viewer, Request::json(5650000)), 201);
             case 'GET /api/v1/activities':
-                respond(['activities' => $campus->activities($viewer)]);
+                respond(['activities' => $campus->activities($viewer), 'clubs' => $campus->clubs($viewer)]);
+            case 'POST /api/v1/activities':
+                respond($campus->createActivity($viewer, Request::json()), 201);
+            case 'POST /api/v1/activities/participation':
+                respond($campus->participate($viewer, Request::json()));
+            case 'POST /api/v1/activities/edit':
+                respond($campus->editActivity($viewer, Request::json()));
+            case 'POST /api/v1/activities/cancel':
+                respond($campus->cancelActivity($viewer, Request::json()));
+            case 'GET /api/v1/clubs':
+                respond(['clubs'=>$campus->clubs($viewer)]);
+            case 'GET /api/v1/club':
+                respond($campus->club($viewer, $_GET));
+            case 'POST /api/v1/clubs/edit':
+                respond($campus->editClub($viewer, Request::json(1450000)));
+            case 'POST /api/v1/clubs/team':
+                respond($campus->setClubRole($viewer, Request::json()));
+            case 'POST /api/v1/clubs/join':
+                respond($campus->joinClub($viewer, Request::json()));
+            case 'GET /api/v1/clubs/members':
+                respond($campus->clubMembers($viewer, $_GET));
+            case 'POST /api/v1/clubs/members':
+                respond($campus->setClubMember($viewer, Request::json()));
+            case 'POST /api/v1/clubs/follow':
+                respond($campus->followClub($viewer, Request::json()));
+            case 'GET /api/v1/board':
+                respond($campus->board($viewer, $_GET));
+            case 'POST /api/v1/board':
+                respond($campus->publishListing($viewer, Request::json(1450000)), 201);
+            case 'POST /api/v1/board/close':
+                respond($campus->closeListing($viewer, Request::json()));
         }
     }
 

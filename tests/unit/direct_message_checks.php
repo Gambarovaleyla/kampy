@@ -3,9 +3,6 @@ declare(strict_types=1);
 
 // Reuses the students of social_timeline_test.php: 3 is on another campus, 4 and 5 are blocked, 6 and 7 are inactive.
 $db->exec("CREATE TABLE conversations(id INTEGER PRIMARY KEY, type TEXT, activity_id INTEGER, title TEXT, direct_key TEXT UNIQUE);
-    CREATE TABLE conversation_members(conversation_id INTEGER, user_id INTEGER, last_read_id INTEGER DEFAULT 0, cleared_id INTEGER DEFAULT 0,
-        PRIMARY KEY(conversation_id, user_id));
-    CREATE TABLE messages(id INTEGER PRIMARY KEY, conversation_id INTEGER, sender_id INTEGER, body TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, removed_at TEXT);
     CREATE TABLE message_push_jobs(conversation_id INTEGER, device_token_id INTEGER, message_id INTEGER, status TEXT DEFAULT 'queued', attempts INTEGER DEFAULT 0,
         ticket_id TEXT, next_attempt_at TEXT, PRIMARY KEY(conversation_id, device_token_id));
     INSERT INTO device_tokens VALUES (900,1,90), (901,2,91);
@@ -21,7 +18,7 @@ $to1 = ['user_id'=>'1'];
 $say = fn(array $from, array $to, string $text) => $service->sendMessage($from, $to + ['body'=>$text])['message'];
 $read = fn(array $who, array $with, array $params = []) => $service->messages($who, $with + $params);
 
-expectSocial($read($viewer, $to2) === ['messages'=>[], 'has_more'=>false, 'can_message'=>true], 'empty chat');
+expectSocial($read($viewer, $to2) === ['messages'=>[], 'read_id'=>'0', 'has_more'=>false, 'can_message'=>true], 'empty chat');
 expectSocial((int) $db->query('SELECT COUNT(*) FROM conversations')->fetchColumn() === 0, 'opening a chat stores nothing');
 foreach (['', '   ', str_repeat('a', 2001), null, 5] as $body) {
     denied(fn() => $service->sendMessage($viewer, $to2 + ['body'=>$body]), 422);
@@ -77,6 +74,40 @@ expectSocial(!$service->conversations($viewer, [])['conversations'] && !$read($v
 expectSocial(count($read($other, $to1)['messages']) === 3, 'still there for the other');
 $say($other, $to1, 'Yine ben');
 expectSocial(array_column($read($viewer, $to2)['messages'], 'body') === ['Yine ben'], 'returns with new messages only');
+
+// Answers, photos, shared posts, and how far the other one has read.
+$first = $read($viewer, $to2)['messages'][0];
+denied(fn() => $service->sendMessage($viewer, $to2 + ['body'=>'x', 'reply_to'=>$hello['id']]));
+denied(fn() => $service->sendMessage($stranger, $to2 + ['body'=>'x', 'reply_to'=>$first['id']]));
+$reply = $service->sendMessage($viewer, $to2 + ['body'=>'Hoş geldin', 'reply_to'=>$first['id']])['message'];
+expectSocial($reply['reply_to']['id'] === $first['id'] && $reply['reply_to']['body'] === 'Yine ben' && !$reply['reply_to']['mine'], 'answer');
+$old = $service->sendMessage($other, $to1 + ['body'=>'Eskiye', 'reply_to'=>$hello['id']])['message'];
+expectSocial($old['reply_to']['body'] === $hello['body'] && $read($viewer, $to2)['messages'][0]['reply_to'] === null, 'a cleared message does not come back');
+expectSocial($read($viewer, $to2)['read_id'] !== $reply['id'], 'not read yet');
+$service->readMessages($other, $to1 + ['message_id'=>$reply['id']]);
+expectSocial($read($viewer, $to2)['read_id'] === $reply['id'], 'seen');
+
+$canvas = imagecreatetruecolor(40, 30);
+ob_start();
+imagejpeg($canvas);
+$picture = base64_encode(ob_get_clean());
+denied(fn() => $service->sendMessage($viewer, $to2 + ['image'=>'x']), 422);
+$sent = $service->sendMessage($viewer, $to2 + ['image'=>$picture])['message'];
+expectSocial($sent['body'] === '' && isset($service->image($viewer, ['key'=>$sent['image_key']])['jpeg'], $service->image($other, ['key'=>$sent['image_key']])['jpeg']), 'photo for both');
+denied(fn() => $service->image($stranger, ['key'=>$sent['image_key']]));
+expectSocial($service->conversations($other, [])['conversations'][0]['last']['image_key'] === $sent['image_key'], 'photo in the list');
+$service->deleteMessage($viewer, ['message_id'=>$sent['id']]);
+expectSocial($read($other, $to1)['messages'][0]['image_key'] === null, 'deleted photo');
+foreach ([$viewer, $other] as $who) denied(fn() => $service->image($who, ['key'=>$sent['image_key']]));
+
+$db->exec("INSERT INTO posts(id,author_id,university_id,body) VALUES (700,50,1,'Kampüste konser')");
+denied(fn() => $service->sendMessage($viewer, $to2 + ['post_id'=>'999999']));
+$shared = $service->sendMessage($viewer, $to2 + ['post_id'=>'700'])['message'];
+expectSocial($shared['post']['body'] === 'Kampüste konser' && $shared['post']['display_name'] === 'Ece' && $shared['body'] === '', 'shared post');
+$db->exec('UPDATE posts SET removed_at = UTC_TIMESTAMP() WHERE id = 700');
+$gone = $read($other, $to1)['messages'][0];
+expectSocial($gone['post_id'] === '700' && $gone['post'] === null, 'a post that is gone');
+$db->exec("DELETE FROM messages WHERE id > {$first['id']}; DELETE FROM posts WHERE id = 700");
 
 // Paging has no gaps or repeats.
 foreach (range(1, 64) as $n) $say($other, $to1, "Satır $n");

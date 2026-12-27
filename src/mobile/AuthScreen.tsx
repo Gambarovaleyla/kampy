@@ -1,11 +1,12 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CampusArt } from './CampusArt';
 import { COVER_RATIO } from './profileTools';
 import { api, ApiError, CodeDelivery, errorMessage, loginErrorMessage, University, User } from './api';
-import { Brand, Button, Chip, ErrorMessage, Notice, Screen, TextField } from './components';
+import { BackButton, Brand, Button, Chip, ErrorMessage, Notice, Screen, TextField } from './components';
+import { ClubSignUp } from './ClubSignUp';
 import { ForgotPasswordScreen } from './ForgotPasswordScreen';
 import { HelpPanel } from './AccountPanels';
 import { colors, radius, spacing, type } from './theme';
@@ -13,10 +14,11 @@ import { emailPattern, MIN_PASSWORD } from './validation';
 
 type Step = 'login' | 'register' | 'forgot' | 'help';
 export type AuthNotice = { tone: 'success' | 'warning' | 'info'; message: string };
-type Props = { onAuthenticated: (user: User, delivery?: CodeDelivery) => void; notice?: AuthNotice };
+type Props = { onAuthenticated: (user: User, delivery?: CodeDelivery) => void; notice?: AuthNotice;
+  /** Set while another account is added: back to the one that is open. */
+  onCancel?: () => void };
 
-
-export function AuthScreen({ onAuthenticated, notice }: Props) {
+export function AuthScreen({ onAuthenticated, notice, onCancel }: Props) {
   const [step, setStep] = useState<Step>('login');
   const [email, setEmail] = useState('');
   const { top } = useSafeAreaInsets();
@@ -24,7 +26,7 @@ export function AuthScreen({ onAuthenticated, notice }: Props) {
 
   if (step === 'login') {
     return <LoginScreen email={email} onEmail={setEmail} onForgot={() => setStep('forgot')}
-      onRegister={() => setStep('register')} onAuthenticated={onAuthenticated} onHelp={() => setStep('help')} notice={notice} />;
+      onRegister={() => setStep('register')} onAuthenticated={onAuthenticated} onHelp={() => setStep('help')} notice={notice} onCancel={onCancel} />;
   }
   return <View style={[styles.flex, { paddingTop: top }]}>
     {step === 'help' ? <Screen onBack={login}><HelpPanel /></Screen>
@@ -33,9 +35,9 @@ export function AuthScreen({ onAuthenticated, notice }: Props) {
   </View>;
 }
 
-function LoginScreen({ email, onEmail, onForgot, onRegister, onAuthenticated, onHelp, notice }: {
+function LoginScreen({ email, onEmail, onForgot, onRegister, onAuthenticated, onHelp, notice, onCancel }: {
   email: string; onEmail: (value: string) => void; onForgot: () => void; onRegister: () => void;
-  onAuthenticated: Props['onAuthenticated']; onHelp: () => void; notice?: AuthNotice;
+  onAuthenticated: Props['onAuthenticated']; onHelp: () => void; notice?: AuthNotice; onCancel?: () => void;
 }) {
   const { top } = useSafeAreaInsets();
   const [password, setPassword] = useState('');
@@ -44,6 +46,12 @@ function LoginScreen({ email, onEmail, onForgot, onRegister, onAuthenticated, on
   const [touched, setTouched] = useState({ email: false, password: false });
   const [showNotice, setShowNotice] = useState(!!notice);
   const ready = emailPattern.test(email.trim()) && password.length > 0;
+
+  useEffect(() => {
+    if (!onCancel) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { if (!busy) onCancel(); return true; });
+    return () => back.remove();
+  }, [onCancel, busy]);
 
   async function submit() {
     if (busy) return;
@@ -63,7 +71,7 @@ function LoginScreen({ email, onEmail, onForgot, onRegister, onAuthenticated, on
         <View style={[styles.sky, { paddingTop: top + 10 }]}>
           <View style={styles.landscape}><CampusArt /></View>
           <View style={[styles.brandRow, { top: top + 12 }]}>
-            <Brand />
+            {onCancel ? <BackButton onPress={() => { if (!busy) onCancel(); }} /> : <Brand />}
             <Pressable onPress={onHelp} accessibilityRole="button" accessibilityLabel="Giriş için yardım"
               style={({ pressed }) => [styles.help, pressed && styles.pressed]} disabled={busy}>
               <Ionicons name="help-circle-outline" size={25} color={colors.navy} />
@@ -72,8 +80,8 @@ function LoginScreen({ email, onEmail, onForgot, onRegister, onAuthenticated, on
         </View>
         <View style={styles.sheet}>
           <View style={styles.header}>
-            <Text style={type.title} accessibilityRole="header">Kampüsüne giriş yap</Text>
-            <Text style={type.bodyMuted}>Öğrenci veya yedek e-postanı kullanabilirsin.</Text>
+            <Text style={type.title} accessibilityRole="header">{onCancel ? 'Hesap ekle' : 'Kampüsüne giriş yap'}</Text>
+            <Text style={type.bodyMuted}>{onCancel ? 'Diğer hesabın açık kalır, istediğinde ona dönersin.' : 'Öğrenci, kulüp veya yedek e-postanı kullanabilirsin.'}</Text>
           </View>
           {notice && showNotice && <Notice tone={notice.tone}>{notice.message}</Notice>}
           <View style={styles.form}>
@@ -98,7 +106,29 @@ function LoginScreen({ email, onEmail, onForgot, onRegister, onAuthenticated, on
   );
 }
 
+const kinds = { student: 'Öğrenci', club: 'Kulüp' } as const;
+
 function RegisterScreen({ onBack, onLogin, onAuthenticated }: { onBack: () => void; onLogin: () => void; onAuthenticated: Props['onAuthenticated'] }) {
+  const [kind, setKind] = useState<keyof typeof kinds>('student');
+  return (
+    <Screen onBack={onBack}>
+      <View style={styles.header}>
+        <Text style={type.title}>Hesabını oluştur</Text>
+        <Text style={type.bodyMuted}>{kind === 'club' ? 'Kulübünün sayfası onaydan sonra açılır.' : 'Kampüsünü öğrenci e-postanla bulacağız.'}</Text>
+      </View>
+      <View style={styles.kinds} accessibilityRole="tablist">
+        {(Object.keys(kinds) as (keyof typeof kinds)[]).map(id => <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: kind === id }}
+          onPress={() => setKind(id)} style={[styles.kind, kind === id && styles.chosen]}>
+          <Text style={[type.label, { color: kind === id ? colors.primary : colors.muted }]}>{kinds[id]}</Text>
+        </Pressable>)}
+      </View>
+      {kind === 'club' ? <ClubSignUp onAuthenticated={onAuthenticated} /> : <StudentSignUp onAuthenticated={onAuthenticated} />}
+      <SwitchPrompt text="Zaten hesabın var mı?" action="Giriş yap" onPress={onLogin} />
+    </Screen>
+  );
+}
+
+function StudentSignUp({ onAuthenticated }: Pick<Props, 'onAuthenticated'>) {
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
@@ -151,11 +181,6 @@ function RegisterScreen({ onBack, onLogin, onAuthenticated }: { onBack: () => vo
   }
 
   return (
-    <Screen onBack={onBack}>
-      <View style={styles.header}>
-        <Text style={type.title}>Hesabını oluştur</Text>
-        <Text style={type.bodyMuted}>Kampüsünü öğrenci e-postanla bulacağız.</Text>
-      </View>
       <View style={styles.form}>
         <View style={styles.fieldGroup}>
           <TextField label="Öğrenci e-postası" icon="school-outline" value={email}
@@ -197,8 +222,6 @@ function RegisterScreen({ onBack, onLogin, onAuthenticated }: { onBack: () => vo
         <Button label="Hesabı oluştur" onPress={() => void submit()} loading={busy} disabled={!ready} />
         <Text style={[type.small, styles.centerText]}>Devam ettiğinde öğrenci e-postana 6 haneli bir doğrulama kodu göndereceğiz.</Text>
       </View>
-      <SwitchPrompt text="Zaten hesabın var mı?" action="Giriş yap" onPress={onLogin} disabled={busy} />
-    </Screen>
   );
 }
 
@@ -223,6 +246,9 @@ const styles = StyleSheet.create({
     width: '100%', maxWidth: 620, borderTopLeftRadius: 28, borderTopRightRadius: 28, gap: 24 },
   header: { gap: spacing.sm },
   form: { gap: spacing.lg + 2 },
+  kinds: { flexDirection: 'row', padding: 4, borderRadius: radius.md, backgroundColor: colors.background },
+  kind: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md - 4 },
+  chosen: { backgroundColor: colors.surface },
   fieldGroup: { gap: spacing.sm },
   forgot: { fontSize: 14, color: colors.primary, fontWeight: '600' },
   link: { color: colors.primary, fontWeight: '700', fontSize: 15 },

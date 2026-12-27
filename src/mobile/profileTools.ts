@@ -1,11 +1,3 @@
-export function profileLink(id: string) {
-  return 'kampy://profile/' + id;
-}
-
-export function linkedProfile(url: string | null | undefined) {
-  return url?.match(/^kampy:\/\/profile\/([1-9][0-9]{0,19})\/?$/)?.[1];
-}
-
 export type PhotoSlot = 'avatar' | 'cover' | 'post';
 
 export const COVER_RATIO = 16 / 9;
@@ -22,18 +14,13 @@ export function photoLayout(slot: PhotoSlot, width: number, height: number) {
   };
 }
 
-export function postLink(id: string) {
-  return 'kampy://post/' + id;
-}
-
-export function linkedPost(url: string | null | undefined) {
-  return url?.match(/^kampy:\/\/post\/([1-9][0-9]{0,19})\/?$/)?.[1];
-}
-
 /** `pinnedRepost`: the row is the viewer's own pinned repost of this post, which can be unpinned here. */
-export function postActions(own: boolean, archived: boolean, pinnedRepost = false) {
-  if (!own) return archived ? [] as const : pinnedRepost ? ['pin', 'share', 'copy', 'report'] as const : ['share', 'copy', 'report'] as const;
-  return archived ? ['restore', 'edit', 'delete'] as const : ['edit', 'pin', 'comments', 'share', 'copy', 'archive', 'delete'] as const;
+/** `club` is set for an announcement: 'manage' when the viewer looks after the page of that club. */
+export function postActions(own: boolean, archived: boolean, pinnedRepost = false, club?: 'manage' | 'other') {
+  if (club && !archived) return own ? ['edit', 'comments', 'send', 'share', 'copy', 'archive', 'delete'] as const
+    : club === 'manage' ? ['send', 'share', 'copy', 'report', 'delete'] as const : ['send', 'share', 'copy', 'report'] as const;
+  if (!own) return archived ? [] as const : pinnedRepost ? ['pin', 'send', 'share', 'copy', 'report'] as const : ['send', 'share', 'copy', 'report'] as const;
+  return archived ? ['restore', 'edit', 'delete'] as const : ['edit', 'pin', 'comments', 'send', 'share', 'copy', 'archive', 'delete'] as const;
 }
 
 export function deleteButtons(confirm: () => void) {
@@ -43,8 +30,9 @@ export function deleteButtons(confirm: () => void) {
   ];
 }
 
-export function commentActions(own: boolean, postOwner: boolean) {
-  const actions: ('edit' | 'delete' | 'pin' | 'report')[] = [];
+export function commentActions(own: boolean, postOwner: boolean, question = false) {
+  const actions: ('accept' | 'edit' | 'delete' | 'pin' | 'report')[] = [];
+  if (postOwner && question) actions.push('accept');
   if (own) actions.push('edit');
   if (postOwner) actions.push('pin');
   if (!own) actions.push('report');
@@ -67,6 +55,15 @@ export function relativeTime(iso: string, now = Date.now()): string {
  */
 export function tabOffset(current: number, target: number, top: number) {
   return current < top ? current : Math.max(target, top);
+}
+
+export type PhotoSize = 'small' | 'medium' | 'large';
+
+/** The smallest stored size that still looks sharp. Small is a square, so only avatars use it. */
+export function photoSize(points: number, density: number, avatar: boolean): PhotoSize {
+  const pixels = points * density;
+  if (avatar) return pixels <= 360 ? 'small' : 'large';
+  return pixels <= 800 ? 'medium' : 'large';
 }
 
 export const MAX_PHOTOS = 4;

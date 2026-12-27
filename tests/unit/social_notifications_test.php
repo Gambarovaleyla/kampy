@@ -9,80 +9,7 @@ use Kampy\NotificationService;
 use Kampy\ProfileService;
 use Kampy\PushWorker;
 
-spl_autoload_register(static function (string $class): void {
-    require __DIR__ . '/../../src/backend/src/' . substr($class, strlen('Kampy\\')) . '.php';
-});
-
-function check(bool $condition, string $label): void
-{
-    if (!$condition) throw new RuntimeException($label);
-}
-
-function refused(callable $action, string $code): void
-{
-    try {
-        $action();
-    } catch (ApiError $error) {
-        check($error->errorCode === $code, $code);
-        return;
-    }
-    throw new RuntimeException('must be refused: ' . $code);
-}
-
-$db = new PDO('sqlite::memory:', null, null, [PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC, PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-$db->sqliteCreateFunction('UTC_TIMESTAMP', fn() => gmdate('Y-m-d H:i:s'));
-$db->sqliteCreateFunction('GET_LOCK', fn() => 1);
-$db->sqliteCreateFunction('RELEASE_LOCK', fn() => 1);
-$db->exec("PRAGMA foreign_keys = ON;
-    CREATE TABLE universities(id INTEGER PRIMARY KEY, is_enabled INTEGER);
-    CREATE TABLE users(id INTEGER PRIMARY KEY, account_status TEXT, email_verified_at TEXT);
-    CREATE TABLE profiles(user_id INTEGER, display_name TEXT, username TEXT, bio TEXT, avatar_key TEXT, cover_key TEXT, department_name TEXT, study_year INTEGER, pinned_post_id INTEGER);
-    CREATE TABLE student_memberships(user_id INTEGER, university_id INTEGER, status TEXT, expires_at TEXT);
-    CREATE TABLE user_sessions(id INTEGER PRIMARY KEY, user_id INTEGER, revoked_at TEXT, refresh_expires_at TEXT);
-    CREATE TABLE device_tokens(id INTEGER PRIMARY KEY, user_id INTEGER, session_id INTEGER, token TEXT);
-    CREATE TABLE account_preferences(user_id INTEGER PRIMARY KEY, campus_notifications INTEGER DEFAULT 1, message_notifications INTEGER DEFAULT 1,
-        watch_own_posts INTEGER DEFAULT 0, comment_audience TEXT DEFAULT 'everyone', mention_audience TEXT DEFAULT 'everyone',
-        repost_audience TEXT DEFAULT 'everyone', quote_audience TEXT DEFAULT 'everyone', message_audience TEXT DEFAULT 'everyone',
-        campus_digest INTEGER DEFAULT 0, quiet_nights INTEGER DEFAULT 0, paused_until TEXT, digest_on TEXT);
-    CREATE TABLE blocked_users(blocker_id INTEGER, blocked_id INTEGER);
-    CREATE TABLE follows(follower_id INTEGER, following_id INTEGER, PRIMARY KEY(follower_id, following_id));
-    CREATE TABLE posts(id INTEGER PRIMARY KEY, author_id INTEGER, university_id INTEGER, body TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, removed_at TEXT,
-        archived_at TEXT, edited_at TEXT, comments_closed INTEGER DEFAULT 0, pinned_comment_id INTEGER, location TEXT, audience TEXT DEFAULT 'everyone',
-        source_id INTEGER, is_repost INTEGER DEFAULT 0, repost_audience TEXT DEFAULT 'everyone', quote_audience TEXT DEFAULT 'everyone',
-        category TEXT DEFAULT 'general', accepted_comment_id INTEGER, item_status TEXT, place_id INTEGER);
-    CREATE TABLE places(id INTEGER PRIMARY KEY, university_id INTEGER, name TEXT, name_key TEXT, kind TEXT DEFAULT 'other', campus TEXT, campus_key TEXT DEFAULT '',
-        latitude REAL, longitude REAL, created_by INTEGER, listed_at TEXT, hidden_at TEXT, merged_into_id INTEGER,
-        address TEXT, map_key TEXT DEFAULT '', UNIQUE(university_id, name_key, campus_key, map_key));
-    CREATE TABLE post_media(post_id INTEGER, storage_key TEXT, media_type TEXT, position INTEGER DEFAULT 0);
-    CREATE TABLE post_likes(post_id INTEGER, user_id INTEGER, PRIMARY KEY(post_id, user_id));
-    CREATE TABLE saved_posts(user_id INTEGER, post_id INTEGER);
-    CREATE TABLE post_tags(post_id INTEGER, tag TEXT);
-    CREATE TABLE post_mentions(post_id INTEGER, user_id INTEGER, handle TEXT, PRIMARY KEY(post_id, user_id));
-    CREATE TABLE post_watches(post_id INTEGER, user_id INTEGER, PRIMARY KEY(post_id, user_id));
-    CREATE TABLE comments(id INTEGER PRIMARY KEY, post_id INTEGER, author_id INTEGER, body TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, removed_at TEXT,
-        parent_id INTEGER, edited_at TEXT);
-    CREATE TABLE comment_likes(comment_id INTEGER, user_id INTEGER, PRIMARY KEY(comment_id, user_id));
-    CREATE TABLE notifications(id INTEGER PRIMARY KEY, user_id INTEGER, type TEXT, data TEXT, source_post_id INTEGER, source_comment_id INTEGER DEFAULT 0,
-        read_at TEXT, group_key TEXT, active_at TEXT, UNIQUE(user_id, group_key));
-    CREATE TABLE notification_entries(id INTEGER PRIMARY KEY, notification_id INTEGER REFERENCES notifications(id) ON DELETE CASCADE,
-        actor_id INTEGER, comment_id INTEGER DEFAULT 0, UNIQUE(notification_id, actor_id, comment_id));
-    CREATE TABLE notification_settings(user_id INTEGER, kind TEXT, audience TEXT, PRIMARY KEY(user_id, kind));
-    CREATE TABLE notification_push_jobs(notification_id INTEGER, device_token_id INTEGER REFERENCES device_tokens(id) ON DELETE CASCADE, status TEXT DEFAULT 'queued',
-        attempts INTEGER DEFAULT 0, ticket_id TEXT, next_attempt_at TEXT, revision INTEGER DEFAULT 0, PRIMARY KEY(notification_id, device_token_id));
-    CREATE TABLE conversation_members(conversation_id INTEGER, user_id INTEGER, last_read_id INTEGER DEFAULT 0);
-    CREATE TABLE messages(id INTEGER PRIMARY KEY, conversation_id INTEGER, sender_id INTEGER, removed_at TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-    CREATE TABLE message_push_jobs(conversation_id INTEGER, device_token_id INTEGER, message_id INTEGER, status TEXT DEFAULT 'queued', attempts INTEGER DEFAULT 0,
-        ticket_id TEXT, next_attempt_at TEXT, PRIMARY KEY(conversation_id, device_token_id));
-    INSERT INTO universities VALUES (1,1),(2,1);
-    INSERT INTO user_sessions VALUES (10,1,NULL,'2999-01-01');
-    INSERT INTO device_tokens VALUES (100,1,10,'elif-phone')");
-$names = [1=>'Elif', 2=>'Mert', 3=>'Ayşe', 4=>'Deniz'];
-foreach (range(1, 60) as $id) {
-    $name = $names[$id] ?? "Öğrenci $id";
-    $db->exec("INSERT INTO users VALUES ($id,'active','2026-01-01'); INSERT INTO profiles(user_id,display_name,username) VALUES ($id,'$name','user$id');
-        INSERT INTO student_memberships VALUES ($id," . ($id === 60 ? 2 : 1) . ",'verified','2999-01-01')");
-}
-$who = fn(int $id): array => ['id' => (string) $id, 'university_id' => $id === 60 ? 2 : 1];
+require __DIR__ . '/campus_fixture.php';
 $campus = new CampusService($db);
 $service = new NotificationService($db);
 $prefs = new ProfileService($db);
@@ -231,7 +158,9 @@ check($box() === [] && $service->unreadCount('1') === 0, 'deleted post');
 $id = $post(1, 'Ayarlar');
 $mine = $reply(1, $id, 'Yorumum');
 $helped = $reply(1, $post(2, 'Soru?', ['category' => 'question']), 'Cevabım');
+$db->exec("INSERT INTO campus_clubs(id, owner_id, university_id, name, approved_at) VALUES (5,2,1,'Kamp','2026-01-01'); INSERT INTO club_followers VALUES (5,1)");
 $events = [
+    'clubs' => fn() => $post(2, 'duyuru', ['club_id' => '5']),
     'likes' => function () use ($like, $campus, $who, $id, $mine) { $like(2, $id); $campus->likeComment($who(2), ['comment_id' => $mine, 'liked' => true]); },
     'answers' => fn() => $campus->acceptComment($who(2), ['comment_id' => $helped, 'accepted' => true]),
     'comments' => fn() => $reply(2, $id, 'yorum'),
@@ -254,6 +183,8 @@ foreach ($events as $kind => $event) {
     $event();
     check($box() === [] && $run() === [], "$kind off");
     $clean();
+    // A club is followed by itself, so this choice makes no difference there.
+    if ($kind === 'clubs') continue;
     $prefs->updatePreferences('1', ['notifications' => [$kind => 'following', 'comments' => 'following']]);
     $event();
     check($box() === [], "$kind from a stranger");

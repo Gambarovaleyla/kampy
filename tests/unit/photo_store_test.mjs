@@ -60,4 +60,20 @@ leaving.clear();
 written();
 await assert.rejects(unfinished);
 assert.equal(slow.files.size, 0);
+
+// Another account on this phone has a folder of its own. The one that is left keeps its newest photos, but not all of them.
+const folders = [folder(), folder()];
+let at = 0;
+const shared = createPhotoStore({ list: () => folders[at].list(), write: (...args) => folders[at].write(...args), remove: file => folders[at].remove(file) }, 16);
+for (const name of ['a', 'b', 'c']) await shared.load(0, name, photo(4));
+let arrive;
+const cut = shared.load(0, 'late', () => new Promise(resolve => { arrive = () => resolve(new Uint8Array(1)); }));
+shared.open(5, () => { at = 1; });
+arrive();
+await assert.rejects(cut);
+assert.equal(shared.peek(5, 'c'), undefined);
+await shared.load(5, 'z', photo(4));
+shared.open(6, () => { at = 0; });
+assert.equal(shared.peek(6, 'c'), 'file:///c');
+assert.deepEqual(folders.map(item => [...item.files.keys()]), [['c'], ['z']]);
 console.log('Photo store checks passed.');

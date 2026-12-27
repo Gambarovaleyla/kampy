@@ -4,16 +4,26 @@ declare(strict_types=1);
 namespace Kampy;
 
 use PDO;
+use PDOException;
 use Throwable;
 
 /** Everything is scoped to the viewer's own campus: the university comes from the verified membership, never from the client. */
 final class CampusService
 {
-    use CommentActions, SocialPosts, DirectMessages, Discover;
+    use Activities, CampusBoard, Clubs, CommentActions, SocialPosts, DirectMessages, Discover, Categories, Places;
 
-    public function __construct(private readonly PDO $db)
+    public function __construct(private readonly PDO $db, private readonly ?AppleMaps $maps = null)
     {
     }
+
+    /** Hours after which a post can disappear. */
+    private const DURATIONS = [1, 6, 24];
+
+    private const LIVE = NotificationService::LIVE_POST;
+
+    // A repost has nothing to show without its original, so it leaves the lists together with it.
+    private const WHOLE = '(p.is_repost = 0 OR EXISTS (SELECT 1 FROM posts o WHERE o.id = p.source_id AND o.removed_at IS NULL
+        AND (o.archived_at IS NULL OR o.archived_at > UTC_TIMESTAMP())))';
 
     // Keep the read and write permission checks identical.
     private const CAN_REPLY = "p.comments_closed = 0 AND (p.audience = 'everyone' OR p.author_id = ?
@@ -35,6 +45,12 @@ final class CampusService
     private function scope(array $viewer): array
     {
         return [$viewer['university_id'], $viewer['id'], $viewer['id']];
+    }
+
+    /** Keeps what a club shares with its members away from everyone else. */
+    private function readable(array $viewer, string $row = 'p'): string
+    {
+        return ' AND ' . NotificationService::forReader($row, (string) (int) $viewer['id']);
     }
 
     private function id(mixed $value): string
@@ -74,24 +90,52 @@ final class CampusService
         $args = [
             $me, $me, $me, $me, // CAN_REPLY
             $me, // follows_author
-            $me, $me, ...$scope, // watch, repost and visible shares
-            $me, ...$scope, ...$scope, $me, ...$scope, // saved, likes, comments, liked and author
+            $me, $me, ...$scope, ...$scope, // watch, repost, visible shares and visible quotes
+            $me, ...$scope, ...$scope, $me, ...$scope, ...$scope, // saved, likes, comments, liked, solved and author
         ];
         $order = 'p.id DESC';
-        $filter = ' AND p.archived_at IS NULL';
+        $filter = ' AND ' . self::LIVE . ' AND ' . self::WHOLE;
         if ($only !== null) {
             $filter = ' AND p.id IN (' . implode(',', array_fill(0, count($only), '?')) . ')
-                AND (p.archived_at IS NULL OR p.author_id = ?)';
+                AND (' . self::LIVE . ' OR p.author_id = ?)';
             array_push($args, ...$only, ...[$viewer['id']]);
         } elseif ($view === 'archive') {
-            $filter = ' AND p.archived_at IS NOT NULL AND p.author_id = ?';
+            $filter = ' AND NOT ' . self::LIVE . ' AND p.author_id = ?';
             $args[] = $viewer['id'];
         } elseif ($profile) {
-            $filter .= ' AND p.author_id = ?';
+            // What someone wrote for a club belongs to the club's page.
+            $filter .= ' AND p.club_id IS NULL AND p.author_id = ?';
             $args[] = $profile['id'];
         } elseif (($params['following'] ?? '') === '1') {
-            $filter .= ' AND EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = ? AND f.following_id = p.author_id)';
-            $args[] = $viewer['id'];
+            $filter .= ' AND ((p.club_id IS NULL AND EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = ? AND f.following_id = p.author_id))
+                OR EXISTS (SELECT 1 FROM club_followers f WHERE f.user_id = ? AND f.club_id = p.club_id))';
+            array_push($args, $viewer['id'], $viewer['id']);
+        }
+        $quotes = isset($params['quotes']) ? $this->id($params['quotes']) : null;
+        if ($quotes !== null) {
+            $this->postOwner($viewer, $quotes, true);
+            $filter .= ' AND p.source_id = ? AND p.is_repost = 0';
+            $args[] = $quotes;
+        }
+        $club = isset($params['club']) ? $this->id($params['club']) : null;
+        if ($club !== null) {
+            $filter .= ' AND p.club_id = ? AND cl.university_id = p.university_id';
+            $args[] = $club;
+        }
+        $place = isset($params['place']) ? $this->visiblePlace($viewer, $params['place']) : null;
+        $popular = ($params['order'] ?? 'newest') === 'popular';
+        if (isset($params['order']) && (!$place || !in_array($params['order'], ['newest', 'popular'], true) || ($popular && isset($params['before'])))) {
+            throw new ApiError(422, 'invalid_order', 'Geçersiz sıralama.');
+        }
+        if ($place) {
+            $filter .= ' AND p.place_id = ?';
+            $args[] = $place['id'];
+            if ($popular) {
+                // One page only: what is popular changes while someone reads.
+                $filter .= ' AND p.created_at >= ?';
+                $args[] = gmdate('Y-m-d H:i:s', time() - 90 * 86400);
+                $order = 'like_count + 3 * comment_count + 4 * repost_count DESC, p.id DESC';
+            }
         }
         if (isset($params['tag'])) {
             if (!is_string($params['tag']) || !preg_match('/^[\p{L}\p{M}\p{N}_]{1,64}$/uD', $params['tag'])) {
@@ -100,6 +144,9 @@ final class CampusService
             $filter .= ' AND EXISTS (SELECT 1 FROM post_tags t WHERE t.post_id = p.id AND t.tag = ?)';
             $args[] = $this->tag($params['tag']);
         }
+        [$sql, $values, $category, $state] = $only === null ? $this->categoryFilter($viewer, $params) : ['', [], null, null];
+        $filter .= $sql;
+        array_push($args, ...$values);
         foreach ($words as $word) {
             $filter .= ' AND ' . $this->foldSql('p.body') . " LIKE ? ESCAPE '!'";
             $args[] = '%' . $this->likeText($word) . '%';
@@ -123,30 +170,35 @@ final class CampusService
             $args[] = $this->id($params['before']);
         }
         $query = $this->db->prepare("SELECT CAST(p.id AS CHAR) AS id, CAST(p.author_id AS CHAR) AS author_id,
-            p.location, p.source_id, p.is_repost, p.audience, (" . self::CAN_REPLY . ") AS can_reply,
-            p.repost_audience, p.quote_audience,
+            CAST(p.club_id AS CHAR) AS club_id, p.location, (SELECT CAST(pl.id AS CHAR) FROM places pl WHERE pl.id = p.place_id AND pl.hidden_at IS NULL) AS place_id, p.source_id, p.is_repost, p.audience, (" . self::CAN_REPLY . ") AS can_reply,
+            p.repost_audience, p.quote_audience, p.members_only, p.category, p.item_status,
             EXISTS (SELECT 1 FROM follows f WHERE f.following_id = p.author_id AND f.follower_id = ?) AS follows_author,
             EXISTS (SELECT 1 FROM post_watches w WHERE w.post_id = p.id AND w.user_id = ?) AS watching,
             EXISTS (SELECT 1 FROM posts r WHERE r.source_id = p.id AND r.is_repost = 1 AND r.author_id = ?
                 AND r.removed_at IS NULL AND r.archived_at IS NULL) AS reposted,
             (SELECT COUNT(*) FROM posts r JOIN student_memberships m ON m.user_id = r.author_id AND m.university_id = r.university_id"
-                . self::VISIBLE_MEMBER . " AND r.source_id = p.id AND r.removed_at IS NULL AND r.archived_at IS NULL) AS repost_count,
-            p.body, p.created_at, p.edited_at, p.comments_closed, p.archived_at IS NOT NULL AS archived, a.display_name, a.username, a.avatar_key,
-            media.storage_key AS image_key, CASE WHEN p.id = a.pinned_post_id THEN 1 ELSE 0 END AS pinned,
+                . self::VISIBLE_MEMBER . " AND r.source_id = p.id AND r.removed_at IS NULL AND (r.archived_at IS NULL OR r.archived_at > UTC_TIMESTAMP())) AS repost_count,
+            (SELECT COUNT(*) FROM posts r JOIN student_memberships m ON m.user_id = r.author_id AND m.university_id = r.university_id"
+                . self::VISIBLE_MEMBER . " AND r.source_id = p.id AND r.is_repost = 0 AND r.removed_at IS NULL AND (r.archived_at IS NULL OR r.archived_at > UTC_TIMESTAMP())) AS quote_count,
+            p.body, p.created_at, p.edited_at, p.comments_closed, NOT " . self::LIVE . " AS archived,
+            CASE WHEN p.archived_at > UTC_TIMESTAMP() THEN p.archived_at END AS expires_at, a.display_name, a.username, a.avatar_key,
+            media.storage_key AS image_key, CASE WHEN p.id = a.pinned_post_id AND " . self::LIVE . " THEN 1 ELSE 0 END AS pinned,
             EXISTS (SELECT 1 FROM saved_posts sp WHERE sp.post_id = p.id AND sp.user_id = ?) AS saved,
             (SELECT COUNT(*) FROM post_likes l JOIN student_memberships m ON m.user_id = l.user_id"
                 . self::VISIBLE_MEMBER . " AND l.post_id = p.id) AS like_count,
             (SELECT COUNT(*) FROM comments c JOIN student_memberships m ON m.user_id = c.author_id"
                 . self::VISIBLE_MEMBER . " AND c.post_id = p.id AND c.removed_at IS NULL) AS comment_count,
-            EXISTS (SELECT 1 FROM post_likes l WHERE l.post_id = p.id AND l.user_id = ?) AS liked
-            FROM posts p JOIN profiles a ON a.user_id = p.author_id
+            EXISTS (SELECT 1 FROM post_likes l WHERE l.post_id = p.id AND l.user_id = ?) AS liked,
+            " . $this->solvedSql() . " AS solved
+            FROM posts p JOIN profiles a ON a.user_id = p.author_id LEFT JOIN campus_clubs cl ON cl.id = p.club_id
             LEFT JOIN post_media media ON media.post_id = p.id AND media.position = 0 AND media.media_type = 'image'
             JOIN student_memberships m ON m.user_id = p.author_id AND m.university_id = p.university_id"
-            . self::VISIBLE_MEMBER . " AND p.removed_at IS NULL $filter ORDER BY $order LIMIT 31");
+            . self::VISIBLE_MEMBER . " AND p.removed_at IS NULL AND (p.club_id IS NULL OR cl.approved_at IS NOT NULL)" . $this->readable($viewer) . " $filter ORDER BY $order LIMIT 31");
         $query->execute($args);
         $posts = $query->fetchAll();
         $more = count($posts) > 30;
         if ($more) array_pop($posts);
+        if ($popular) $more = false;
         $images = [];
         if ($posts) {
             $marks = implode(',', array_fill(0, count($posts), '?'));
@@ -157,6 +209,7 @@ final class CampusService
             foreach ($media as $row) $images[$row['post_id']][] = $row['storage_key'];
         }
         foreach ($posts as &$post) {
+            if ($post['expires_at'] !== null) $post['expires_at'] = str_replace(' ', 'T', $post['expires_at']) . 'Z';
             $post['image_keys'] = $images[$post['id']] ?? [];
             $post['comment_count'] = (int) $post['comment_count'];
             $post['created_at'] = str_replace(' ', 'T', $post['created_at']) . 'Z';
@@ -167,18 +220,23 @@ final class CampusService
             $post['saved'] = (bool) $post['saved'];
             $post['pinned'] = (bool) $post['pinned'];
             $post['liked'] = (bool) $post['liked'];
+            $post['solved'] = (bool) $post['solved'];
         }
         unset($post);
+        $this->nameClubs($viewer, $posts);
         $this->attachOriginals($viewer, $posts);
-        return ['posts' => $posts, 'profile' => $profile, 'has_more' => $more, 'view' => $view];
+        $this->namePlaces($posts);
+        return ['posts' => $posts, 'profile' => $profile, 'has_more' => $more, 'view' => $view, 'category' => $category, 'state' => $state, 'quotes' => $quotes,
+            'durations' => self::DURATIONS, 'place' => $place ? (string) $place['id'] : null, 'club' => $club];
     }
 
     private function profile(array $viewer, string $id): array
     {
         $query = $this->db->prepare("SELECT CAST(a.user_id AS CHAR) AS id, a.display_name, a.username, a.bio,
             a.avatar_key, a.cover_key, a.department_name, a.study_year,
+            CASE WHEN u.account_type = 'club' THEN (SELECT CAST(MIN(c.id) AS CHAR) FROM campus_clubs c WHERE c.owner_id = a.user_id AND c.approved_at IS NOT NULL) END AS club_id,
             (SELECT COUNT(*) FROM posts p WHERE p.author_id = a.user_id AND p.university_id = m.university_id
-                AND p.removed_at IS NULL AND p.archived_at IS NULL) AS post_count,
+                AND p.club_id IS NULL AND p.removed_at IS NULL AND " . self::LIVE . ' AND ' . self::WHOLE . ") AS post_count,
             EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = ? AND f.following_id = a.user_id) AS following
             FROM profiles a JOIN student_memberships m ON m.user_id = a.user_id"
             . self::VISIBLE_MEMBER . ' AND a.user_id = ?');
@@ -197,17 +255,30 @@ final class CampusService
         return $profile;
     }
 
+    /** Whether the row is new. A repeated tap finds it already there. */
+    private function added(string $insert, array $values): bool
+    {
+        try {
+            $this->db->prepare($insert)->execute($values);
+            return true;
+        } catch (PDOException $error) {
+            if (!in_array($error->errorInfo[1] ?? null, [1062, 19], true)) throw $error;
+            return false;
+        }
+    }
+
     public function follow(array $viewer, array $input): array
     {
         $id = $this->id($input['user_id'] ?? null);
         if ($id === (string) $viewer['id'] || !is_bool($input['following'] ?? null)) {
             throw new ApiError(422, 'invalid_follow', 'Geçersiz takip isteği.');
         }
-        $this->profile($viewer, $id);
-        $sql = $input['following']
-            ? 'INSERT INTO follows (follower_id, following_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE follower_id = follower_id'
-            : 'DELETE FROM follows WHERE follower_id = ? AND following_id = ?';
-        $this->db->prepare($sql)->execute([$viewer['id'], $id]);
+        if ($this->profile($viewer, $id)['club_id'] !== null) throw new ApiError(422, 'invalid_follow', 'Kulübü sayfasından takip et.');
+        if (!$input['following']) {
+            $this->db->prepare('DELETE FROM follows WHERE follower_id = ? AND following_id = ?')->execute([$viewer['id'], $id]);
+        } elseif ($this->added('INSERT INTO follows (follower_id, following_id) VALUES (?, ?)', [$viewer['id'], $id])) {
+            (new NotificationService($this->db))->followed($viewer, $id);
+        }
         return ['profile' => $this->profile($viewer, $id)];
     }
 
@@ -215,11 +286,12 @@ final class CampusService
     {
         $id = $this->id($input['post_id'] ?? null);
         if (!is_bool($input['liked'] ?? null)) throw new ApiError(422, 'invalid_like', 'Geçersiz beğeni isteği.');
-        $this->postOwner($viewer, $id);
-        $sql = $input['liked']
-            ? 'INSERT INTO post_likes (post_id, user_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE user_id = user_id'
-            : 'DELETE FROM post_likes WHERE post_id = ? AND user_id = ?';
-        $this->db->prepare($sql)->execute([$id, $viewer['id']]);
+        $owner = $this->postOwner($viewer, $id);
+        if (!$input['liked']) {
+            $this->db->prepare('DELETE FROM post_likes WHERE post_id = ? AND user_id = ?')->execute([$id, $viewer['id']]);
+        } elseif ($this->added('INSERT INTO post_likes (post_id, user_id) VALUES (?, ?)', [$id, $viewer['id']])) {
+            (new NotificationService($this->db))->postLiked($viewer, $owner, $id);
+        }
         $count = $this->db->prepare('SELECT COUNT(*) FROM post_likes l JOIN student_memberships m ON m.user_id = l.user_id'
             . self::VISIBLE_MEMBER . ' AND l.post_id = ?');
         $count->execute([...$this->scope($viewer), $id]);
@@ -258,38 +330,65 @@ final class CampusService
     private function postOwner(array $viewer, string $id, bool $includeOwnArchive = false): string
     {
         $args = [...$this->scope($viewer), $id];
-        $visibility = ' AND p.archived_at IS NULL';
+        $visibility = ' AND ' . self::LIVE;
         if ($includeOwnArchive) {
-            $visibility = ' AND (p.archived_at IS NULL OR p.author_id = ?)';
+            $visibility = ' AND (' . self::LIVE . ' OR p.author_id = ?)';
             $args[] = $viewer['id'];
         }
         $query = $this->db->prepare('SELECT p.author_id FROM posts p JOIN student_memberships m
             ON m.user_id = p.author_id AND m.university_id = p.university_id'
-            . self::VISIBLE_MEMBER . ' AND p.removed_at IS NULL AND p.id = ?' . $visibility);
+            . self::VISIBLE_MEMBER . ' AND p.removed_at IS NULL AND p.id = ?' . $visibility . $this->readable($viewer));
         $query->execute($args);
         $owner = $query->fetchColumn();
         if (!$owner) throw new ApiError(404, 'post_missing', 'Gönderi bulunamadı.');
         return (string) $owner;
     }
 
+    /** The JPEG itself, for a member who may see it. */
+    public function photo(array $viewer, array $params): string
+    {
+        $size = $params['size'] ?? 'large';
+        if (!in_array($size, PhotoFiles::SIZES, true)) throw new ApiError(422, 'invalid_size', 'Geçersiz fotoğraf boyutu.');
+        return CampusImage::read($this->db, $this->visiblePhoto($viewer, $params), $size);
+    }
+
+    /** The same photo inside JSON, for app versions from before /photo. */
     public function image(array $viewer, array $params): array
+    {
+        $key = $this->visiblePhoto($viewer, $params);
+        return ['jpeg' => base64_encode(CampusImage::read($this->db, $key, ($params['size'] ?? null) === 'small' ? 'small' : 'large'))];
+    }
+
+    private function visiblePhoto(array $viewer, array $params): string
     {
         $key = $params['key'] ?? null;
         if (!is_string($key) || !preg_match('/^[a-f0-9]{32}$/D', $key)) {
             throw new ApiError(404, 'photo_missing', 'Fotoğraf bulunamadı.');
         }
-        $q = $this->db->prepare('SELECT i.jpeg FROM campus_images i
+        $q = $this->db->prepare('SELECT 1 FROM campus_images i
             JOIN profiles a ON a.user_id = i.owner_id
             JOIN student_memberships m ON m.user_id = i.owner_id'
             . self::VISIBLE_MEMBER . ' AND i.storage_key = ? AND (
                 (i.post_id IS NULL AND (a.avatar_key = i.storage_key OR a.cover_key = i.storage_key))
                 OR EXISTS (SELECT 1 FROM posts p WHERE p.id = i.post_id AND p.author_id = i.owner_id
-                    AND p.university_id = m.university_id AND p.removed_at IS NULL
-                    AND (p.archived_at IS NULL OR p.author_id = ?)))');
+                    AND p.university_id = m.university_id AND p.removed_at IS NULL' . $this->readable($viewer) . '
+                    AND (' . self::LIVE . ' OR p.author_id = ?)))');
         $q->execute([...$this->scope($viewer), $key, $viewer['id']]);
-        $jpeg = $q->fetchColumn();
-        if (!$jpeg) throw new ApiError(404, 'photo_missing', 'Fotoğraf bulunamadı.');
-        return ['jpeg' => base64_encode(($params['size'] ?? null) === 'small' ? CampusImage::small($jpeg) : $jpeg)];
+        if (!$q->fetchColumn()) {
+            $listing = $this->db->prepare("SELECT 1 FROM listing_media lm JOIN listings l ON l.id=lm.listing_id
+                JOIN campus_images i ON i.storage_key=lm.storage_key AND i.owner_id=l.author_id
+                JOIN student_memberships m ON m.user_id=l.author_id AND m.university_id=l.university_id"
+                . self::VISIBLE_MEMBER . " AND lm.storage_key=? AND l.status='open' AND l.expires_at>UTC_TIMESTAMP()");
+            $listing->execute([...$this->scope($viewer),$key]);
+            $logo = $this->db->prepare('SELECT 1 FROM campus_clubs WHERE logo_key = ? AND university_id = ? AND approved_at IS NOT NULL');
+            $logo->execute([$key, $viewer['university_id']]);
+            // A photo in a chat is for its two students only, and not after it was deleted or cleared.
+            $message = $this->db->prepare('SELECT 1 FROM messages x JOIN conversation_members me ON me.conversation_id = x.conversation_id AND me.user_id = ?
+                JOIN student_memberships m ON m.user_id = x.sender_id' . self::VISIBLE_MEMBER . ' AND x.image_key = ? AND x.removed_at IS NULL AND x.id > me.cleared_id');
+            $message->execute([$viewer['id'], ...$this->scope($viewer), $key]);
+            if (!$listing->fetchColumn() && !$logo->fetchColumn() && !$message->fetchColumn()) throw new ApiError(404, 'photo_missing', 'Fotoğraf bulunamadı.');
+        }
+        return $key;
     }
 
     public function save(array $viewer, array $input): array
@@ -316,6 +415,7 @@ final class CampusService
         if ($this->postOwner($viewer, $id) !== (string) $viewer['id'] || !is_bool($input['pinned'] ?? null)) {
             throw new ApiError(422, 'invalid_pin', 'Sadece kendi gönderini sabitleyebilirsin.');
         }
+        if ($input['pinned'] && $this->postClub($id) !== null) throw new ApiError(422, 'invalid_pin', 'Kulüp duyurusu kişisel profile sabitlenemez.');
         if ($input['pinned']) {
             $this->db->prepare('UPDATE profiles SET pinned_post_id = ? WHERE user_id = ?')->execute([$id, $viewer['id']]);
         } else {
@@ -421,11 +521,18 @@ final class CampusService
         $post = $this->post($viewer, ['post_id'=>$id])['post'];
         if ($post['is_repost']) throw new ApiError(422, 'invalid_edit', 'Yeniden paylaşım düzenlenemez.');
         $body = $this->postBody($input, (bool) $post['image_keys']);
+        // Older app versions send no category, which leaves it as it is.
+        $category = $post['club'] ? 'announcement' : $this->category($input['category'] ?? $post['category']);
+        if ($category === 'question' && $post['expires_at'] !== null) {
+            throw new ApiError(422, 'invalid_duration', 'Süreli gönderi soru olamaz. Önce süreyi kaldır.');
+        }
+        $status = $this->itemStatus($category, $input['item_status'] ?? $post['item_status']);
         $this->db->beginTransaction();
         try {
-            $this->db->prepare('UPDATE posts SET body = ?, edited_at = UTC_TIMESTAMP()
-                WHERE id = ? AND author_id = ? AND university_id = ? AND removed_at IS NULL AND is_repost = 0')
-                ->execute([$body, $id, $viewer['id'], $viewer['university_id']]);
+            $this->db->prepare("UPDATE posts SET body = ?, category = ?, item_status = ?,
+                accepted_comment_id = CASE WHEN ? = 'question' THEN accepted_comment_id END, edited_at = UTC_TIMESTAMP()
+                WHERE id = ? AND author_id = ? AND university_id = ? AND removed_at IS NULL AND is_repost = 0")
+                ->execute([$body, $category, $status, $category, $id, $viewer['id'], $viewer['university_id']]);
             $this->indexText($viewer, $id, $body);
             $this->db->commit();
         } catch (Throwable $error) {
@@ -437,6 +544,13 @@ final class CampusService
 
     public function deletePost(array $viewer, array $input): array
     {
+        $id = $this->id($input['post_id'] ?? null);
+        $owner = $this->postOwner($viewer, $id, true);
+        $club = $owner === (string) $viewer['id'] ? null : $this->postClub($id);
+        // Whoever looks after the page of a club can also take down what the rest of the team wrote there.
+        if ($club !== null && in_array($this->clubRole($viewer, $club), ['president', 'manager'], true)) {
+            return $this->changeVisibility(['id' => $owner] + $viewer, $id, null);
+        }
         return $this->changeVisibility($viewer, $this->ownedPost($viewer, $input), null);
     }
 
@@ -455,6 +569,12 @@ final class CampusService
         };
         $this->db->beginTransaction();
         try {
+            // A pin ends with the time of its post, and does not come back with it.
+            if ($archive === false) {
+                $this->db->prepare('UPDATE profiles SET pinned_post_id = NULL WHERE user_id = ? AND pinned_post_id = ?
+                    AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.id = ? AND ' . self::LIVE . ')')
+                    ->execute([$viewer['id'], $id, $id]);
+            }
             $this->db->prepare("UPDATE posts SET $assignment
                 WHERE id = ? AND author_id = ? AND university_id = ? AND removed_at IS NULL")
                 ->execute([$id, $viewer['id'], $viewer['university_id']]);
@@ -478,6 +598,17 @@ final class CampusService
         }
 
         return trim($body);
+    }
+
+    /** The moment a new post moves to the archive. Answers to a question should stay, and a repost follows its original. */
+    private function expiry(mixed $hours, string $category, bool $repost): ?string
+    {
+        if ($hours === null) return null;
+        if (!in_array($hours, self::DURATIONS, true) || $repost) {
+            throw new ApiError(422, 'invalid_duration', 'Süre 1, 6 veya 24 saat olabilir.');
+        }
+        if ($category === 'question') throw new ApiError(422, 'invalid_duration', 'Sorular süreli olamaz.');
+        return gmdate('Y-m-d H:i:s', time() + $hours * 3600);
     }
 
     public function createPost(array $viewer, array $input): array
@@ -504,55 +635,58 @@ final class CampusService
             throw new ApiError(422, 'invalid_location', 'Yer adı en fazla 80 karakter olmalı.');
         }
         $location = trim($location);
+        $place = isset($input['place_id']) && !$repost ? $this->visiblePlace($viewer, $input['place_id']) : null;
+        if ($place) $location = $this->fromApple($place) ? '' : $this->placeLabel($place);
+        $club = $this->publishingClub($viewer, $input);
+        $membersOnly = $this->membersOnly($input, $club);
+        if ($club && $repost) throw new ApiError(422, 'invalid_repost', 'Kulüp adına yeniden paylaşım yapılamaz.');
         $prefs = (new ProfileService($this->db))->preferences((string) $viewer['id']);
+        // The student's own privacy choices are about their own posts.
+        if ($club) $prefs = ['comment_audience' => 'everyone', 'repost_audience' => 'everyone', 'quote_audience' => 'everyone'] + $prefs;
         $audience = $this->audience($input['audience'] ?? $prefs['comment_audience']);
         $openAudience = $audience === 'closed' ? $prefs['comment_audience'] : $audience;
         $body = $this->postBody($input, (bool) $images || $repost);
+        if ($club) $input['category'] = 'announcement';
+        $category = $repost ? 'general' : $this->category($input['category'] ?? 'general');
+        $status = $this->itemStatus($category, $input['item_status'] ?? null, ['lost', 'found']);
+        $expires = $this->expiry($input['expires_in'] ?? null, $category, $repost);
         $photos = array_map(static fn($value) => CampusImage::clean($value, 1280), $images);
+        $stored = [];
         $this->db->beginTransaction();
         try {
-            $insert = $this->db->prepare('INSERT INTO posts (author_id, university_id, body, source_id, is_repost, audience, comments_closed, location, repost_audience, quote_audience)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+            $insert = $this->db->prepare('INSERT INTO posts (author_id, university_id, body, source_id, is_repost, audience, comments_closed, location, repost_audience, quote_audience, category, item_status, archived_at, place_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
             $insert->execute([$viewer['id'], $viewer['university_id'], $body, $source, (int) $repost,
                 $openAudience === 'closed' ? 'everyone' : $openAudience, (int) ($audience === 'closed'), $location === '' ? null : $location,
-                $prefs['repost_audience'], $prefs['quote_audience']]);
+                $prefs['repost_audience'], $prefs['quote_audience'], $category, $status, $expires, $place['id'] ?? null]);
             $postId = $this->db->lastInsertId();
+            if ($club) $this->db->prepare('UPDATE posts SET club_id=?, members_only=? WHERE id=?')->execute([$club, (int) $membersOnly, $postId]);
+            if ($place) $this->listUsedPlace((string) $place['id']);
             $this->indexText($viewer, $postId, $body);
             if ($prefs['watch_own_posts']) {
                 $this->db->prepare('INSERT INTO post_watches (post_id,user_id) VALUES (?,?)')->execute([$postId, $viewer['id']]);
             }
             foreach ($photos as $position => $jpeg) {
-                $key = CampusImage::store($this->db, $viewer['id'], $jpeg, $postId);
+                $stored[] = $key = CampusImage::store($this->db, $viewer['id'], $jpeg, $postId);
                 $this->db->prepare("INSERT INTO post_media (post_id, storage_key, media_type, position) VALUES (?, ?, 'image', ?)")
                     ->execute([$postId, $key, $position]);
             }
-            if (!$repost) (new NotificationService($this->db))->campusPost($viewer, $postId);
             $this->db->commit();
         } catch (Throwable $error) {
             $this->db->rollBack();
+            array_map(PhotoFiles::delete(...), $stored);
             throw $error;
         }
-        return ['id' => $postId];
-    }
-
-    public function activities(array $viewer): array
-    {
-        $query = $this->db->prepare("SELECT CAST(a.id AS CHAR) AS id, a.title, a.description, a.location,
-            DATE_FORMAT(a.starts_at, '%Y-%m-%dT%H:%i:%sZ') AS starts_at, a.capacity, c.name AS category,
-            (SELECT COUNT(*) FROM activity_participants p WHERE p.activity_id = a.id AND p.status = 'joined') AS participant_count
-            FROM activities a JOIN activity_categories c ON c.id = a.category_id JOIN users u ON u.id = a.organizer_id
-            WHERE a.university_id = ? AND a.status = 'scheduled' AND a.starts_at >= UTC_TIMESTAMP()
-            AND u.account_status = 'active'
-            AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE
-                (b.blocker_id = ? AND b.blocked_id = a.organizer_id) OR
-                (b.blocked_id = ? AND b.blocker_id = a.organizer_id))
-            ORDER BY a.starts_at, a.id LIMIT 30");
-        $query->execute([$viewer['university_id'], $viewer['id'], $viewer['id']]);
-        $activities = $query->fetchAll();
-        foreach ($activities as &$activity) {
-            $activity['capacity'] = $activity['capacity'] === null ? null : (int) $activity['capacity'];
-            $activity['participant_count'] = (int) $activity['participant_count'];
+        $notifications = new NotificationService($this->db);
+        if ($repost) $notifications->reposted($viewer, $this->postOwner($viewer, $source), $source);
+        else {
+            $mentioned = $this->db->prepare('SELECT user_id FROM post_mentions WHERE post_id = ?');
+            $mentioned->execute([$postId]);
+            // A quoted club post hides its author, who still hears about it.
+            $quoted = $source ? $this->postOwner($viewer, $source) : null;
+            $told = $notifications->posted($viewer, $postId, $mentioned->fetchAll(PDO::FETCH_COLUMN), $quoted, $club);
+            if ($club) $notifications->clubPosted($viewer, $postId, $club, $told);
         }
-        return $activities;
+        return ['id' => $postId];
     }
 }

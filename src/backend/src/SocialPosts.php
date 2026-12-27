@@ -51,7 +51,7 @@ trait SocialPosts
                 . self::VISIBLE_MEMBER . self::CAN_MENTION . " AND a.username <> '' AND LOWER(a.username) LIKE ? ESCAPE '!' ORDER BY a.username LIMIT 6"
             : "SELECT t.tag AS value, COUNT(*) AS label FROM post_tags t JOIN posts p ON p.id = t.post_id
                 JOIN student_memberships m ON m.user_id = p.author_id AND m.university_id = p.university_id"
-                . self::VISIBLE_MEMBER . " AND p.removed_at IS NULL AND p.archived_at IS NULL AND t.tag LIKE ? ESCAPE '!'
+                . self::VISIBLE_MEMBER . " AND p.removed_at IS NULL AND " . self::LIVE . $this->readable($viewer) . " AND t.tag LIKE ? ESCAPE '!'
                 GROUP BY t.tag ORDER BY COUNT(*) DESC, t.tag LIMIT 6";
         $query = $this->db->prepare($sql);
         $args = $this->scope($viewer);
@@ -98,6 +98,24 @@ trait SocialPosts
         }
     }
 
+    /**
+     * The short form of posts inside a quote or a message. Those that the viewer may not see are left out.
+     * @return array<string, array> By id.
+     */
+    private function postCards(array $viewer, array $ids): array
+    {
+        if (!$ids) return [];
+        $marks = implode(',', array_fill(0, count($ids), '?'));
+        $q = $this->db->prepare("SELECT CAST(p.id AS CHAR) AS id, p.body, COALESCE(cl.name, a.display_name) AS display_name,
+            CASE WHEN cl.id IS NULL THEN a.username END AS username, media.storage_key AS image_key
+            FROM posts p JOIN profiles a ON a.user_id = p.author_id LEFT JOIN campus_clubs cl ON cl.id = p.club_id
+            LEFT JOIN post_media media ON media.post_id = p.id AND media.position = 0
+            JOIN student_memberships m ON m.user_id = p.author_id AND m.university_id = p.university_id"
+            . self::VISIBLE_MEMBER . " AND p.id IN ($marks) AND p.removed_at IS NULL AND (p.club_id IS NULL OR cl.approved_at IS NOT NULL) AND " . self::LIVE . $this->readable($viewer));
+        $q->execute([...$this->scope($viewer), ...$ids]);
+        return array_column($q->fetchAll(), null, 'id');
+    }
+
     private function enrichPosts(array $viewer, array &$posts, string $marks): void
     {
         $ids = array_column($posts, 'id');
@@ -108,20 +126,16 @@ trait SocialPosts
         foreach ($q as $row) $mentions[$row['post_id']][$row['handle']] = (string) $row['user_id'];
         $sourceIds = array_column($posts, 'source_id');
         if (array_filter($sourceIds)) {
-            $q = $this->db->prepare("SELECT CAST(p.id AS CHAR) AS id, p.body, a.display_name, a.username, media.storage_key AS image_key
-                FROM posts p JOIN profiles a ON a.user_id = p.author_id
-                LEFT JOIN post_media media ON media.post_id = p.id AND media.position = 0
-                JOIN student_memberships m ON m.user_id = p.author_id AND m.university_id = p.university_id"
-                . self::VISIBLE_MEMBER . " AND p.id IN ($marks) AND p.removed_at IS NULL AND p.archived_at IS NULL");
-            $q->execute([...$this->scope($viewer), ...$sourceIds]);
-            foreach ($q as $row) $sources[$row['id']] = $row;
+            $sources = $this->postCards($viewer, array_values(array_filter($sourceIds)));
         }
         foreach ($posts as &$post) {
             foreach (['repost', 'quote'] as $action) {
                 $rule = $post[$action . '_audience'];
-                $post['can_' . $action] = !$post['is_repost'] && !$post['archived'] && (
+                $post['can_' . $action] = !$post['is_repost'] && !$post['archived'] && !$post['members_only'] && (
                     $post['author_id'] === (string) $viewer['id'] || $rule === 'everyone'
-                    || ($rule === 'followers' && $post['follows_author']));
+                    || ($rule === 'followers' && $post['follows_author']))
+                    // Everything a club writes is an announcement of its own.
+                    && ($action === 'quote' || !ClubAccounts::is($viewer));
                 unset($post[$action . '_audience']);
             }
             unset($post['follows_author']);
@@ -129,8 +143,9 @@ trait SocialPosts
             $post['source'] = $sources[$post['source_id']] ?? null;
             $post['has_source'] = $post['source_id'] !== null;
             unset($post['source_id']);
-            foreach (['can_reply','watching','is_repost','reposted'] as $key) $post[$key] = (bool) $post[$key];
+            foreach (['can_reply','watching','is_repost','reposted','members_only'] as $key) $post[$key] = (bool) $post[$key];
             $post['repost_count'] = (int) $post['repost_count'];
+            $post['quote_count'] = (int) $post['quote_count'];
             if ($post['comments_closed']) $post['audience'] = 'closed';
         }
     }

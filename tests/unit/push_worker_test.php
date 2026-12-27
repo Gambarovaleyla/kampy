@@ -22,28 +22,37 @@ $db->sqliteCreateFunction('GET_LOCK', fn() => 1);
 $db->sqliteCreateFunction('RELEASE_LOCK', fn() => 1);
 $db->exec("PRAGMA foreign_keys = ON;
     CREATE TABLE universities(id INTEGER PRIMARY KEY, is_enabled INTEGER);
-    CREATE TABLE users(id INTEGER PRIMARY KEY, account_status TEXT, email_verified_at TEXT);
-    CREATE TABLE profiles(user_id INTEGER, display_name TEXT);
+    CREATE TABLE users(id INTEGER PRIMARY KEY, account_status TEXT, email_verified_at TEXT, account_type TEXT DEFAULT 'student');
+    CREATE TABLE profiles(user_id INTEGER, display_name TEXT, username TEXT, avatar_key TEXT);
     CREATE TABLE student_memberships(user_id INTEGER, university_id INTEGER, status TEXT, expires_at TEXT);
     CREATE TABLE user_sessions(id INTEGER PRIMARY KEY, user_id INTEGER, revoked_at TEXT, refresh_expires_at TEXT);
     CREATE TABLE device_tokens(id INTEGER PRIMARY KEY, user_id INTEGER, session_id INTEGER, token TEXT);
-    CREATE TABLE account_preferences(user_id INTEGER PRIMARY KEY, campus_notifications INTEGER DEFAULT 1, message_notifications INTEGER DEFAULT 1);
+    CREATE TABLE account_preferences(user_id INTEGER PRIMARY KEY, campus_notifications INTEGER DEFAULT 1, message_notifications INTEGER DEFAULT 1,
+        campus_digest INTEGER DEFAULT 0, quiet_nights INTEGER DEFAULT 0, paused_until TEXT, digest_on TEXT);
     CREATE TABLE blocked_users(blocker_id INTEGER, blocked_id INTEGER);
-    CREATE TABLE posts(id INTEGER PRIMARY KEY, author_id INTEGER, university_id INTEGER, removed_at TEXT, archived_at TEXT);
+    CREATE TABLE club_memberships(club_id INTEGER, user_id INTEGER, status TEXT);
+    CREATE TABLE posts(id INTEGER PRIMARY KEY, members_only INTEGER DEFAULT 0, club_id INTEGER, author_id INTEGER, university_id INTEGER, removed_at TEXT, archived_at TEXT, source_id INTEGER, is_repost INTEGER DEFAULT 0, accepted_comment_id INTEGER);
     CREATE TABLE comments(id INTEGER PRIMARY KEY, post_id INTEGER, author_id INTEGER, removed_at TEXT);
-    CREATE TABLE post_watches(post_id INTEGER, user_id INTEGER);
+    CREATE TABLE post_likes(post_id INTEGER, user_id INTEGER);
+    CREATE TABLE comment_likes(comment_id INTEGER, user_id INTEGER);
+    CREATE TABLE follows(follower_id INTEGER, following_id INTEGER);
+    CREATE TABLE activities(id INTEGER PRIMARY KEY, university_id INTEGER, title TEXT, status TEXT, starts_at TEXT, location TEXT, club_id INTEGER, members_only INTEGER DEFAULT 0);
+    CREATE TABLE activity_participants(activity_id INTEGER, user_id INTEGER, status TEXT);
     CREATE TABLE notifications(id INTEGER PRIMARY KEY, user_id INTEGER, type TEXT, source_post_id INTEGER, source_comment_id INTEGER DEFAULT 0,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        read_at TEXT, active_at TEXT DEFAULT CURRENT_TIMESTAMP, source_club_id INTEGER, source_activity_id INTEGER);
+    CREATE TABLE campus_clubs(id INTEGER PRIMARY KEY, university_id INTEGER, owner_id INTEGER, name TEXT, logo_key TEXT, approved_at TEXT, rejected_at TEXT);
+    CREATE TABLE club_members(club_id INTEGER, user_id INTEGER, role TEXT);
+    CREATE TABLE notification_entries(id INTEGER PRIMARY KEY, notification_id INTEGER, actor_id INTEGER, comment_id INTEGER DEFAULT 0);
     CREATE TABLE notification_push_jobs(notification_id INTEGER, device_token_id INTEGER REFERENCES device_tokens(id) ON DELETE CASCADE,
-        status TEXT DEFAULT 'queued', attempts INTEGER DEFAULT 0, ticket_id TEXT, next_attempt_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        status TEXT DEFAULT 'queued', attempts INTEGER DEFAULT 0, ticket_id TEXT, next_attempt_at TEXT DEFAULT CURRENT_TIMESTAMP, revision INTEGER DEFAULT 0,
         PRIMARY KEY(notification_id, device_token_id));
     CREATE TABLE conversation_members(conversation_id INTEGER, user_id INTEGER, last_read_id INTEGER DEFAULT 0);
     CREATE TABLE messages(id INTEGER PRIMARY KEY, conversation_id INTEGER, sender_id INTEGER, removed_at TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE message_push_jobs(conversation_id INTEGER, device_token_id INTEGER REFERENCES device_tokens(id) ON DELETE CASCADE, message_id INTEGER,
         status TEXT DEFAULT 'queued', attempts INTEGER DEFAULT 0, ticket_id TEXT, next_attempt_at TEXT, PRIMARY KEY(conversation_id, device_token_id));
     INSERT INTO universities VALUES (1,1),(2,1);
-    INSERT INTO users VALUES (1,'active','2026-01-01'),(2,'active','2026-01-01');
-    INSERT INTO profiles VALUES (1,'Elif'),(2,'Mert');
+    INSERT INTO users(id,account_status,email_verified_at) VALUES (1,'active','2026-01-01'),(2,'active','2026-01-01');
+    INSERT INTO profiles(user_id, display_name) VALUES (1,'Elif'),(2,'Mert');
     INSERT INTO student_memberships VALUES (1,1,'verified','2999-01-01'),(2,1,'verified','2999-01-01');
     INSERT INTO user_sessions VALUES (10,1,NULL,'2999-01-01'),(20,2,NULL,'2999-01-01'),(21,2,'2026-01-01','2999-01-01');
     INSERT INTO device_tokens VALUES (100,1,10,'elif-phone'),(200,2,20,'mert-phone'),(201,2,21,'mert-signed-out');
@@ -138,9 +147,11 @@ check($job()['status'] === 'failed', 'too old');
 // Campus notifications still work and use their own channel.
 $db->exec("INSERT INTO posts(id, author_id, university_id) VALUES (7,1,1);
     INSERT INTO notifications(id, user_id, type, source_post_id) VALUES (70,2,'mention',7);
+    INSERT INTO notification_entries(notification_id, actor_id) VALUES (70,1);
     INSERT INTO notification_push_jobs(notification_id, device_token_id) VALUES (70,200)");
 [$push] = $run();
-check($push['channelId'] === 'campus' && $push['title'] === 'Kampy' && $push['data'] === ['type'=>'mention', 'notification_id'=>'70'], 'campus notification');
+check($push['channelId'] === 'campus' && $push['title'] === 'Elif' && $push['body'] === 'Bir gönderide senden bahsetti.'
+    && $push['data'] === ['type'=>'mention', 'notification_id'=>'70', 'post_id'=>'7'], 'campus notification');
 check($db->query('SELECT status FROM notification_push_jobs')->fetchColumn() === 'sent', 'campus job');
 
 $say('1');

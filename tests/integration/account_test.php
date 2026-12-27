@@ -4,6 +4,8 @@ declare(strict_types=1);
 // Run inside the local API container. This script seeds and removes its own temporary users.
 require '/app/src/Config.php';
 require '/app/src/Database.php';
+require '/app/src/NotificationService.php';
+require '/app/src/ClubModeration.php';
 
 function request(string $path, int $expectedStatus, ?array $body = null, ?string $token = null): array
 {
@@ -17,6 +19,16 @@ function request(string $path, int $expectedStatus, ?array $body = null, ?string
     $status = (int) explode(' ', $http_response_header[0])[1];
     if ($status !== $expectedStatus) throw new RuntimeException("Unexpected HTTP $status for $path");
     return json_decode($response, true, 512, JSON_THROW_ON_ERROR);
+}
+
+/** @return array{int, string, string} status, content type and body */
+function raw(string $path, ?string $token = null): array
+{
+    $body = file_get_contents('http://127.0.0.1:8000' . $path, false, stream_context_create(['http' => [
+        'header' => $token === null ? '' : 'Authorization: Bearer ' . $token, 'ignore_errors' => true,
+    ]]));
+    $type = preg_grep('/^Content-Type:/i', $http_response_header);
+    return [(int) explode(' ', $http_response_header[0])[1], (string) end($type), $body];
 }
 
 function check(bool $condition): void
@@ -70,6 +82,76 @@ try {
     $blocked = request('/auth/login', 200, ['email' => $emails[4], 'password' => $password])['data']['session']['access_token'];
     request('/preferences', 200, ['campus_notifications' => false], $muted);
     $db->prepare('INSERT INTO blocked_users (blocker_id, blocked_id) VALUES (?, ?)')->execute([$ids[4], $ids[0]]);
+    $event = request('/activities', 201, ['category'=>'sports','title'=>'Kampüs koşusu','location'=>'Kapı',
+        'starts_at'=>gmdate('Y-m-d\\TH:i:s\\Z',time()+172800),'capacity'=>1,'university_id'=>$universities[1]], $changed)['data'];
+    $seat = ['activity_id'=>$event['id'],'join'=>true];
+    check(request('/activities/participation',200,$seat,$second)['data']['participation']==='joined');
+    check(request('/activities/participation',200,$seat,$muted)['data']['participation']==='waitlisted');
+    request('/activities/participation',404,$seat,$other);
+    request('/activities/participation',404,$seat,$blocked);
+    request('/activities/participation',200,['join'=>false]+$seat,$second);
+    $list = request('/activities',200,null,$muted)['data']['activities'];
+    $mine = array_column($list,null,'id')[$event['id']];
+    check($mine['participation']==='joined' && $mine['participant_count']===1);
+    $promoted = request('/notifications',200,null,$muted)['data']['notifications'][0];
+    check($promoted['type']==='event_joined' && $promoted['names']==='Kampüs koşusu');
+    $edit = ['activity_id'=>$event['id'],'category'=>'sports','title'=>'Kampüs koşusu','location'=>'Göl','starts_at'=>gmdate('Y-m-d\\TH:i:s\\Z',time()+259200),'capacity'=>1];
+    request('/activities/edit',403,$edit,$muted);
+    request('/activities/edit',200,$edit,$changed);
+    check(request('/notifications',200,null,$muted)['data']['notifications'][0]['type']==='event_changed');
+    request('/activities/cancel',200,['activity_id'=>$event['id']],$changed);
+    check(request('/notifications',200,null,$muted)['data']['notifications'][0]['type']==='event_cancelled');
+    $listing = request('/board',201,['kind'=>'study','title'=>'Çalışma','course_code'=>'MAT101','description'=>'Tekrar'],$changed)['data'];
+    check(in_array($listing['id'],array_column(request('/board?kind=study',200,null,$second)['data']['items'],'id'),true));
+    check(!in_array($listing['id'],array_column(request('/board?kind=study',200,null,$other)['data']['items'],'id'),true));
+    request('/board/close',404,$listing,$second);
+    request('/board/close',200,$listing,$changed);
+    $draft = ['name' => 'Kulüp ' . $suffix, 'description' => 'Test', 'note' => 'Test'];
+    $clubEmail = "club-$suffix@example.invalid";
+    $signUp = ['email' => $clubEmail, 'password' => $password, 'club' => $draft + ['university_id' => (int) $universities[0]]];
+    request('/auth/register', 422, ['club' => $draft] + $signUp);
+    $created = request('/auth/register', 201, $signUp)['data'];
+    $ids[] = $clubUser = $created['user']['id'];
+    $speaker = $created['session']['access_token'];
+    check($created['user']['club']['state'] === 'pending' && $created['user']['verification_status'] === 'pending');
+    request('/clubs', 403, $draft, $speaker);
+    $db->prepare('UPDATE users SET email_verified_at = UTC_TIMESTAMP() WHERE id = ?')->execute([$clubUser]);
+    request('/clubs', 403, $draft, $second);
+    check(request('/clubs', 200, $draft, $speaker)['data']['user']['club']['state'] === 'pending');
+    $club = $created['user']['club']['id'];
+    request('/feed', 403, null, $speaker);
+    request('/club?id=' . $club, 404, null, $changed);
+    $desk = new Kampy\ClubModeration($db);
+    check(in_array($clubEmail, array_column($desk->rows(), 'email'), true));
+    $desk->approve((int) $club);
+    check(request('/me', 200, null, $speaker)['data']['user']['club']['state'] === 'open');
+    check(in_array($clubEmail, array_column($desk->rows(true), 'email'), true));
+    foreach (['/follow', '/messages', '/board', '/activities/participation', '/clubs/follow', '/pin', '/profile'] as $path) request($path, 403, [], $speaker);
+    request('/clubs/follow', 200, ['club_id' => $club, 'following' => true], $second);
+    request('/clubs/follow', 404, ['club_id' => $club, 'following' => true], $other);
+    $announcement = request('/posts', 201, ['body' => 'Duyuru'], $speaker)['data']['id'];
+    request('/posts', 403, ['body' => 'Duyuru', 'club_id' => $club], $muted);
+    $news = request('/notifications', 200, null, $second)['data']['notifications'][0];
+    check($news['type'] === 'club_post' && $news['names'] === $draft['name'] && $news['post_id'] === $announcement);
+    $seen = request('/feed?club=' . $club, 200, null, $second)['data']['posts'][0];
+    check($seen['display_name'] === $draft['name'] && $seen['author_id'] === '0');
+    check(request('/feed?following=1', 200, null, $second)['data']['posts'][0]['id'] === $announcement);
+    $member = ['club_id' => $club, 'user_id' => (string) $ids[2]];
+    request('/clubs/team', 403, $member + ['role' => 'editor'], $second);
+    $team = request('/clubs/team', 200, $member + ['role' => 'manager'], $speaker)['data']['club']['team'];
+    check(array_column($team, 'role', 'id') === [(string) $clubUser => 'president', (string) $ids[2] => 'manager']);
+    request('/clubs/edit', 403, ['club_id' => $club, 'description' => 'Yeni'], $second);
+    check(request('/clubs/edit', 200, ['club_id' => $club, 'description' => 'Yeni'], $muted)['data']['club']['description'] === 'Yeni');
+    request('/posts/delete', 200, ['post_id' => $announcement], $muted);
+    check(!in_array('club_post', array_column(request('/notifications', 200, null, $second)['data']['notifications'], 'type'), true));
+    $desk->reject((int) $club, 'Test bitti');
+    request('/club?id=' . $club, 404, null, $second);
+    request('/feed', 403, null, $speaker);
+    check(request('/me', 200, null, $speaker)['data']['user']['club']['reason'] === 'Test bitti');
+    check(request('/clubs', 200, $draft, $speaker)['data']['user']['club']['state'] === 'pending');
+    $desk->moveTo((int) $club, "next-$suffix@example.invalid");
+    request('/me', 401, null, $speaker);
+    request('/auth/login', 401, ['email' => $clubEmail, 'password' => $password]);
     $fakeToken = 'ExponentPushToken[test_' . $suffix . ']';
     request('/notifications/device', 200, ['token' => $fakeToken, 'platform' => 'android'], $second);
     $picture = imagecreatetruecolor(16, 16);
@@ -94,7 +176,17 @@ try {
         check(getimagesizefromstring($bytes)[0] === 16);
         request('/image?key=' . $key, 404, null, $other);
         request('/image?key=' . $key, 404, null, $blocked);
+        foreach (['small', 'medium', 'large'] as $size) {
+            [$status, $type, $photo] = raw('/api/v1/photo?size=' . $size . '&key=' . $key, $second);
+            check($status === 200 && str_contains($type, 'image/jpeg') && getimagesizefromstring($photo)[0] === 16);
+        }
+        check(raw('/api/v1/photo?key=' . $key, $other)[0] === 404 && raw('/api/v1/photo?key=' . $key, $blocked)[0] === 404 && raw('/api/v1/photo?key=' . $key)[0] === 401);
+        $row = $db->prepare('SELECT jpeg FROM campus_images WHERE storage_key = ?');
+        $row->execute([$key]);
+        check($row->fetchColumn() === '');
     }
+    [$status, $type, $page] = raw('/p/' . $post['id']);
+    check($status === 200 && str_contains($type, 'text/html') && str_contains($page, 'kampy://post/' . $post['id']));
     $target = ['post_id'=>$post['id']];
     request('/save', 200, $target + ['saved'=>true], $second);
     check(request('/feed?view=saved', 200, null, $second)['data']['posts'][0]['id'] === $post['id']);
@@ -173,11 +265,17 @@ try {
     request('/replies?post_id=' . $post['id'], 404, null, $second);
     request('/posts/archive', 200, $target + ['archived'=>false], $changed);
     request($detailPath, 200, null, $second);
+    // Everything so far came from the first student or was not addressed to the others, except the news about the event. Now all kinds on the real database.
+    foreach ([$changed, $muted] as $accessToken) request('/notifications/read-all', 200, [], $accessToken);
+    $unread = fn(string $accessToken): int => request('/notifications/count', 200, null, $accessToken)['data']['unread_count'];
+    foreach ([$muted, $other, $blocked] as $accessToken) check($unread($accessToken) === 0);
+    request('/notifications/read-all', 200, [], $second);
+    $asked = request('/posts', 201, ['body' => 'Bildirim denemesi'], $second)['data']['id'];
+    foreach ([true, false, true] as $liked) request('/like', 200, ['post_id' => $asked, 'liked' => $liked], $changed);
+    request('/like', 200, ['post_id' => $asked, 'liked' => true], $muted);
     $inbox = request('/notifications', 200, null, $second)['data'];
-    check($inbox['unread_count'] === 1 && count($inbox['notifications']) === 1);
-    foreach ([$changed, $muted, $other, $blocked] as $accessToken) {
-        check(request('/notifications/count', 200, null, $accessToken)['data']['unread_count'] === 0);
-    }
+    check($inbox['unread_count'] === 1 && $inbox['notifications'][0]['total'] === 2);
+    check($inbox['notifications'][0]['type'] === 'post_like' && $inbox['has_more'] === false && $inbox['next_cursor'] === null);
     $notificationId = $inbox['notifications'][0]['id'];
     $job = $db->prepare('SELECT COUNT(*) FROM notification_push_jobs WHERE notification_id = ?');
     $job->execute([$notificationId]);
@@ -186,6 +284,65 @@ try {
     check(request('/notifications/count', 200, null, $second)['data']['unread_count'] === 1);
     request('/notifications/read', 200, ['id' => $notificationId], $second);
     check(request('/notifications/count', 200, null, $second)['data']['unread_count'] === 0);
+    $said = request('/replies', 201, ['post_id' => $asked, 'body' => 'Bir'], $changed)['data']['id'];
+    request('/replies', 201, ['post_id' => $asked, 'body' => 'İki', 'parent_id' => $said], $muted);
+    request('/replies/like', 200, ['comment_id' => $said, 'liked' => true], $second);
+    request('/follow', 200, ['user_id' => $ids[1], 'following' => true], $muted);
+    request('/posts', 201, ['source_id' => $asked, 'repost' => true], $muted);
+    // Rows of the same second are ordered by their id, so this holds however fast the requests were.
+    $types = fn(string $accessToken): array => array_column(request('/notifications', 200, null, $accessToken)['data']['notifications'], 'type');
+    check(array_slice($types($second), 0, 4) === ['repost', 'follow', 'post_reply', 'post_like']);
+    check(array_slice($types($changed), 0, 2) === ['comment_like', 'comment_reply']);
+    check(count(request('/replies?post_id=' . $asked . '&only=' . $said, 200, null, $second)['data']['replies']) === 1);
+    request('/notifications?before=x', 422, null, $second);
+    $choice = request('/preferences', 200, ['notifications' => ['likes' => 'following'], 'pause_hours' => 1, 'quiet_nights' => true], $second)['data']['preferences'];
+    check($choice['notifications']['likes'] === 'following' && $choice['notifications']['follows'] === 'everyone' && $choice['paused_until'] !== null && $choice['quiet_nights']);
+    check(request('/preferences', 200, ['notifications' => ['likes' => 'everyone'], 'pause_hours' => 0], $second)['data']['preferences']['paused_until'] === null);
+    $library = request('/places?q=KUTUPHANE', 200, null, $second)['data']['places'][0];
+    check($library['name'] === 'Kütüphane' && $library['listed']);
+    $suggested = request('/places', 201, ['name' => 'Deneme Bahçesi', 'kind' => 'outdoor'], $second)['data']['place'];
+    check(!$suggested['listed'] && request('/places', 201, ['name' => 'deneme bahcesi'], $changed)['data']['place']['id'] === $suggested['id']);
+    request('/places', 422, ['name' => 'Oda 12'], $second);
+    // The search itself asks an outside server, so only its limits are checked here.
+    request('/places/map?q=a', 422, null, $second);
+    request('/places/map', 422, ['token' => 'x.y'], $second);
+    $placedId = request('/posts', 201, ['body' => 'Buradayım', 'place_id' => $suggested['id']], $second)['data']['id'];
+    $placed = request('/post?post_id=' . $placedId, 200, null, $changed)['data']['post'];
+    check($placed['location'] === 'Deneme Bahçesi' && $placed['place_id'] === $suggested['id']);
+    check(request('/places', 200, null, $second)['data']['recent'][0]['id'] === $suggested['id']);
+    check(request('/place?id=' . $suggested['id'], 200, null, $changed)['data']['place']['post_count'] === 1);
+    foreach (['newest', 'popular'] as $order) {
+        check(array_column(request('/feed?place=' . $suggested['id'] . '&order=' . $order, 200, null, $changed)['data']['posts'], 'id') === [$placedId]);
+    }
+    // A place of Apple whose details were emptied; there is no key here to ask again.
+    $db->prepare("INSERT INTO places (university_id, name, name_key, map_key) SELECT university_id, '', '', 'A:ITEST' FROM places WHERE id = ?")->execute([$suggested['id']]);
+    $appleId = $db->lastInsertId();
+    $atApple = request('/posts', 201, ['body' => 'Buradayım', 'place_id' => $appleId], $second)['data']['id'];
+    check(request('/post?post_id=' . $atApple, 200, null, $changed)['data']['post']['location'] === 'Haritadaki yer');
+    check(request('/place?id=' . $appleId, 200, null, $changed)['data']['place']['map_id'] === 'ITEST');
+    request('/posts/delete', 200, ['post_id' => $atApple], $second);
+    $db->prepare('DELETE FROM places WHERE id = ?')->execute([$appleId]);
+    $db->prepare('UPDATE places SET hidden_at = UTC_TIMESTAMP() WHERE id = ?')->execute([$suggested['id']]);
+    request('/place?id=' . $suggested['id'], 404, null, $changed);
+    check(request('/post?post_id=' . $placedId, 200, null, $changed)['data']['post']['place_id'] === null);
+    request('/posts/delete', 200, ['post_id' => $placedId], $second);
+    $db->prepare('DELETE FROM places WHERE id = ?')->execute([$suggested['id']]);
+    request('/posts', 422, ['body' => 'Kısa', 'expires_in' => 2], $muted);
+    $timedId = request('/posts', 201, ['body' => 'Kısa', 'expires_in' => 1], $second)['data']['id'];
+    $timed = request('/post?post_id=' . $timedId, 200, null, $changed)['data']['post'];
+    check(!$timed['archived'] && abs(strtotime($timed['expires_at']) - time() - 3600) < 30);
+    check(request('/feed', 200, null, $changed)['data']['posts'][0]['id'] === $timedId);
+    $db->prepare('UPDATE posts SET archived_at = UTC_TIMESTAMP() WHERE id = ?')->execute([$timedId]);
+    request('/post?post_id=' . $timedId, 404, null, $changed);
+    check(request('/feed', 200, null, $changed)['data']['posts'][0]['id'] !== $timedId);
+    check(request('/post?post_id=' . $timedId, 200, null, $second)['data']['post']['archived']);
+    request('/posts/delete', 200, ['post_id' => $timedId], $second);
+    $quoteId = request('/posts', 201, ['source_id' => $asked, 'body' => 'Alıntı'], $second)['data']['id'];
+    check(array_column(request('/feed?quotes=' . $asked, 200, null, $changed)['data']['posts'], 'id') === [$quoteId]);
+    check(request('/post?post_id=' . $asked, 200, null, $changed)['data']['post']['quote_count'] === 1);
+    request('/posts/delete', 200, ['post_id' => $quoteId], $second);
+    request('/posts/delete', 200, ['post_id' => $asked], $second);
+    check(array_intersect($types($second), ['repost', 'follow', 'post_reply', 'post_like']) === ['follow']);
     request('/posts', 422, ['body'=>' ', 'images'=>[]], $changed);
     $galleryId = request('/posts', 201, ['images'=>[$jpeg, $jpeg]], $changed)['data']['id'];
     $gallery = request('/post?post_id=' . $galleryId, 200, null, $second)['data']['post'];
@@ -217,6 +374,9 @@ try {
     request('/preferences', 200, ['message_notifications'=>false], $second);
     $waiting->execute([$ids[1]]);
     check((int) $waiting->fetchColumn() === 0);
+    $reply = request('/messages', 201, $toFirst + ['body'=>'Yanıt', 'reply_to'=>$message['id']], $second)['data']['message'];
+    check($reply['reply_to']['body'] === 'Merhaba 👋' && request('/messages?user_id=' . $ids[0], 200, null, $second)['data']['read_id'] === '0');
+    $db->prepare('DELETE FROM messages WHERE id = ?')->execute([$reply['id']]);
     $db->prepare('DELETE FROM messages WHERE sender_id = ?')->execute([$ids[0]]);
     $chats = request('/conversations', 200, null, $changed)['data']['conversations'];
     check(count($chats) === 1 && $chats[0]['person']['id'] === $ids[1] && $chats[0]['unread_count'] === 1);
@@ -257,6 +417,18 @@ try {
     request('/profile', 200, $details + ['avatar'=>null, 'cover'=>null], $changed);
     request('/image?key=' . $me['avatar_key'], 404, null, $secondReplacement);
     request('/posts/delete', 200, $target, $changed);
+    $questionId = request('/posts', 201, ['body'=>'Test question', 'category'=>'question'], $changed)['data']['id'];
+    $answer = ['comment_id'=>request('/replies', 201, ['post_id'=>$questionId, 'body'=>'Test answer'], $secondReplacement)['data']['id']];
+    request('/replies/accept', 422, $answer + ['accepted'=>true], $secondReplacement);
+    request('/replies/accept', 200, $answer + ['accepted'=>true], $changed);
+    check($types($secondReplacement)[0] === 'answer');
+    check(request('/replies?post_id=' . $questionId, 200, null, $secondReplacement)['data']['replies'][0]['accepted']);
+    check(array_column(request('/feed?category=question&state=solved', 200, null, $secondReplacement)['data']['posts'], 'id') === [$questionId]);
+    request('/replies/delete', 200, $answer, $secondReplacement);
+    check(array_column(request('/feed?category=question&state=open', 200, null, $secondReplacement)['data']['posts'], 'id') === [$questionId]);
+    $itemId = request('/posts', 201, ['body'=>'Test item', 'category'=>'lost_found', 'item_status'=>'lost'], $changed)['data']['id'];
+    request('/posts/item', 422, ['post_id'=>$itemId, 'item_status'=>'returned'], $secondReplacement);
+    check(request('/posts/item', 200, ['post_id'=>$itemId, 'item_status'=>'returned'], $changed)['data']['item_status'] === 'returned');
     request($detailPath, 404, null, $changed);
     request('/auth/logout', 200, [], $secondReplacement);
     request('/auth/refresh', 401, $retry);
@@ -264,9 +436,14 @@ try {
     check((int) $device->fetchColumn() === 0);
 } finally {
     foreach ($ids as $id) {
+        $db->prepare('UPDATE posts SET club_id = NULL WHERE club_id IN (SELECT id FROM campus_clubs WHERE owner_id = ?)')->execute([$id]);
+        $db->prepare('DELETE FROM campus_clubs WHERE owner_id = ?')->execute([$id]);
+        $db->prepare('DELETE FROM activities WHERE organizer_id=?')->execute([$id]);
+        $db->prepare('DELETE FROM listings WHERE author_id=?')->execute([$id]);
         $db->prepare('DELETE FROM messages WHERE conversation_id IN (SELECT conversation_id FROM conversation_members WHERE user_id = ?)')->execute([$id]);
         $db->prepare('DELETE FROM conversations WHERE id IN (SELECT conversation_id FROM conversation_members WHERE user_id = ?)')->execute([$id]);
         $db->prepare('DELETE FROM notifications WHERE source_post_id IN (SELECT id FROM posts WHERE author_id = ?)')->execute([$id]);
+        $db->prepare('DELETE FROM comments WHERE author_id = ?')->execute([$id]);
         $db->prepare('DELETE FROM posts WHERE author_id = ?')->execute([$id]);
         $db->prepare('DELETE FROM reports WHERE reporter_id = ?')->execute([$id]);
         $db->prepare('DELETE FROM users WHERE id = ?')->execute([$id]);

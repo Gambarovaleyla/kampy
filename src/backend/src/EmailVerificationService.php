@@ -20,9 +20,7 @@ final class EmailVerificationService
         $this->db->beginTransaction();
         try {
             $user = $this->lockPendingUser($userId);
-            if (StudentEmailRules::universityFor($this->db, $user['email']) !== (int) $user['university_id']) {
-                throw new ApiError(422, 'student_domain_mismatch', 'Öğrenci e-posta adresin kayıtlı üniversitenle eşleşmiyor.');
-            }
+            $this->assertCampus($user);
             $current = $this->getChallenge($userId);
             ApiError::assertCodeLimits($current, 'email');
             $now = time();
@@ -72,15 +70,15 @@ final class EmailVerificationService
             }
             $matches = hash_equals($challenge['code_hash'], $this->hashCode($userId, $code));
             if ($matches) {
-                // The code reached the student mailbox: that proves both ownership and student status.
-                if (StudentEmailRules::universityFor($this->db, $user['email']) !== (int) $user['university_id']) {
-                    throw new ApiError(422, 'student_domain_mismatch', 'Öğrenci e-posta adresin kayıtlı üniversitenle eşleşmiyor.');
-                }
+                $this->assertCampus($user);
                 $markUser = $this->db->prepare('UPDATE users SET email_verified_at = UTC_TIMESTAMP() WHERE id = ?');
                 $markUser->execute([$userId]);
-                $markMembership = $this->db->prepare("UPDATE student_memberships SET status = 'verified', provider = 'student_email',
-                    provider_verification_id = NULL, verified_at = UTC_TIMESTAMP(), expires_at = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 YEAR) WHERE user_id = ?");
-                $markMembership->execute([$userId]);
+                if (!ClubAccounts::is($user)) {
+                    // The code reached the student mailbox: that proves both ownership and student status.
+                    $markMembership = $this->db->prepare("UPDATE student_memberships SET status = 'verified', provider = 'student_email',
+                        provider_verification_id = NULL, verified_at = UTC_TIMESTAMP(), expires_at = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 YEAR) WHERE user_id = ?");
+                    $markMembership->execute([$userId]);
+                }
                 $markCode = $this->db->prepare('UPDATE email_verifications SET used_at = UTC_TIMESTAMP() WHERE user_id = ?');
                 $markCode->execute([$userId]);
             } else {
@@ -98,10 +96,18 @@ final class EmailVerificationService
         }
     }
 
-    /** A code can be requested until the student e-mail is verified, and again once the yearly membership lapses. */
+    /** A club proves only that the mailbox is its own. */
+    private function assertCampus(array $user): void
+    {
+        if (!ClubAccounts::is($user) && StudentEmailRules::universityFor($this->db, $user['email']) !== (int) $user['university_id']) {
+            throw new ApiError(422, 'student_domain_mismatch', 'Öğrenci e-posta adresin kayıtlı üniversitenle eşleşmiyor.');
+        }
+    }
+
+    /** A code can be requested until the e-mail is verified, and again once the yearly membership lapses. */
     private function lockPendingUser(string $userId): array
     {
-        $query = $this->db->prepare("SELECT u.email, u.email_verified_at, m.university_id, m.status, m.expires_at
+        $query = $this->db->prepare("SELECT u.email, u.account_type, u.email_verified_at, m.university_id, m.status, m.expires_at
             FROM users u JOIN student_memberships m ON m.user_id = u.id
             WHERE u.id = ? AND u.account_status = 'active' FOR UPDATE");
         $query->execute([$userId]);
@@ -109,9 +115,9 @@ final class EmailVerificationService
         if (!$user) {
             throw new ApiError(404, 'account_not_found', 'Hesap bulunamadı.');
         }
-        $active = $user['status'] === 'verified' && $user['expires_at'] !== null && $user['expires_at'] > gmdate('Y-m-d H:i:s');
+        $active = ClubAccounts::is($user) || $user['status'] === 'verified' && $user['expires_at'] !== null && $user['expires_at'] > gmdate('Y-m-d H:i:s');
         if ($user['email_verified_at'] !== null && $active) {
-            throw new ApiError(409, 'email_already_verified', 'Öğrenci e-posta adresin zaten doğrulanmış.');
+            throw new ApiError(409, 'email_already_verified', 'E-posta adresin zaten doğrulanmış.');
         }
         return $user;
     }
