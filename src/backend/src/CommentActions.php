@@ -25,50 +25,93 @@ trait CommentActions
             AND p.author_id IN (SELECT m.user_id FROM student_memberships m' . self::VISIBLE_MEMBER . ')';
     }
 
+    // The same for the comments of an event. The event itself is checked by visibleActivity().
+    private function visibleEventComments(): string
+    {
+        return ' FROM comments c JOIN activities ev ON ev.id = c.activity_id JOIN profiles a ON a.user_id = c.author_id
+            JOIN student_memberships m ON m.user_id = c.author_id AND m.university_id = ev.university_id' . self::VISIBLE_MEMBER . ' AND c.removed_at IS NULL';
+    }
+
+    /** The top of the thread of `c`. When that one was deleted, its answers stand on their own. */
+    private function threadRoot(): string
+    {
+        return '(SELECT CAST(r.id AS CHAR) FROM comments r WHERE r.id = c.root_id AND r.removed_at IS NULL)';
+    }
+
+    /** `manages` tells whether the viewer may remove it as the owner of the post or the organizer of the event. */
     private function comment(array $viewer, array $input): array
     {
         $id = $this->id($input['comment_id'] ?? null);
-        $query = $this->db->prepare('SELECT c.id, c.author_id, c.post_id, p.author_id AS owner_id, p.category'
+        $query = $this->db->prepare('SELECT c.id, c.author_id, c.post_id, c.activity_id, ' . $this->threadRoot() . ' AS root_id, p.author_id AS owner_id, p.category'
             . $this->visibleComments($viewer) . ' AND ' . self::LIVE . ' AND c.id = ?');
         $query->execute([...$this->scope($viewer), ...$this->scope($viewer), $id]);
         $row = $query->fetch();
+        if ($row) return $row + ['manages' => (string) $row['owner_id'] === (string) $viewer['id']];
+        $query = $this->db->prepare('SELECT c.id, c.author_id, c.post_id, c.activity_id, ' . $this->threadRoot() . ' AS root_id, NULL AS owner_id, NULL AS category'
+            . $this->visibleEventComments() . ' AND c.id = ?');
+        $query->execute([...$this->scope($viewer), $id]);
+        $row = $query->fetch();
         if (!$row) throw new ApiError(404, 'comment_missing', 'Yorum bulunamadı.');
-        return $row;
+        return $row + ['manages' => (bool) $this->visibleActivity($viewer, (string) $row['activity_id'])['can_edit']];
     }
 
     public function reply(array $viewer, array $input): array
     {
-        $id = $this->id($input['post_id'] ?? null);
+        $event = isset($input['activity_id']) ? $this->visibleActivity($viewer, $input['activity_id']) : null;
+        $id = $event['id'] ?? $this->id($input['post_id'] ?? null);
         $body = $this->commentBody($input);
-        $owner = $this->postOwner($viewer, $id);
+        $owner = $event ? null : $this->postOwner($viewer, $id);
         $parent = $input['parent_id'] ?? null;
-        $answered = null;
+        $answered = $root = null;
         if ($parent !== null) {
             $row = $this->comment($viewer, ['comment_id' => $parent]);
-            if ((string) $row['post_id'] !== $id) throw new ApiError(404, 'comment_missing', 'Yorum bulunamadı.');
+            if ((string) $row[$event ? 'activity_id' : 'post_id'] !== $id) throw new ApiError(404, 'comment_missing', 'Yorum bulunamadı.');
             $answered = (string) $row['author_id'];
+            $root = $row['root_id'] ?? $parent;
+        }
+        if ($event) {
+            $this->db->prepare('INSERT INTO comments (activity_id, author_id, body, parent_id, root_id) VALUES (?, ?, ?, ?, ?)')
+                ->execute([$id, $viewer['id'], $body, $parent, $root]);
+            $commentId = $this->db->lastInsertId();
+            (new NotificationService($this->db))->eventCommented($viewer, $this->activityTeam($event), $id, $commentId, $answered);
+            return ['id' => $commentId];
         }
         $rows = [['id' => 'new', 'author_id' => (string) $viewer['id'], 'body' => $body]];
         $this->commentMentions($viewer, $rows);
-        $q = $this->db->prepare('INSERT INTO comments (post_id, author_id, body, parent_id)
-            SELECT p.id, ?, ?, ? FROM posts p WHERE p.id = ? AND ' . self::LIVE . ' AND p.removed_at IS NULL AND ' . self::CAN_REPLY);
-        $q->execute([$viewer['id'], $body, $parent, $id, ...array_fill(0, 4, $viewer['id'])]);
+        $q = $this->db->prepare('INSERT INTO comments (post_id, author_id, body, parent_id, root_id)
+            SELECT p.id, ?, ?, ?, ? FROM posts p WHERE p.id = ? AND ' . self::LIVE . ' AND p.removed_at IS NULL AND ' . self::CAN_REPLY);
+        $q->execute([$viewer['id'], $body, $parent, $root, $id, ...array_fill(0, 4, $viewer['id'])]);
         if (!$q->rowCount()) throw new ApiError(409, 'comments_closed', 'Bu gönderiye yorum yapamazsın.');
         $commentId = $this->db->lastInsertId();
         (new NotificationService($this->db))->commented($viewer, $owner, $id, $commentId, $answered, array_values($rows[0]['mentions']));
         return ['id' => $commentId];
     }
 
+    /**
+     * The comments of a post (`post_id`), an event (`activity_id`) or a person (`author`). With `threads` only the top of each thread comes,
+     * with the number of answers; `under` reads the answers of one thread. App versions from before the threads send neither and get one list.
+     */
     public function replies(array $viewer, array $params): array
     {
-        $thread = !isset($params['author']);
-        $sort = $params['sort'] ?? 'newest';
+        $event = isset($params['activity_id']);
+        $thread = !$event && !isset($params['author']);
+        $under = ($event || $thread) && isset($params['under']) ? $this->id($params['under']) : null;
+        $tops = ($event || $thread) && $under === null && isset($params['threads']);
+        $sort = $under === null ? $params['sort'] ?? 'newest' : 'oldest';
         if (!in_array($sort, ['newest', 'oldest', 'popular'], true)) {
             throw new ApiError(422, 'invalid_sort', 'Geçersiz yorum sıralaması.');
         }
         $scope = $this->scope($viewer);
-        $args = [...$scope, $viewer['id'], ...$scope, ...$scope];
-        if ($thread) {
+        $args = [...$scope, $viewer['id'], ...($tops ? $scope : []), ...$scope, ...($event ? [] : $scope)];
+        if ($event) {
+            $id = $this->visibleActivity($viewer, $params['activity_id'])['id'];
+            $filter = '';
+            if (isset($params['only'])) {
+                $filter = ' AND c.id = ?';
+                $args[] = $this->id($params['only']);
+            }
+            $filter .= ' AND ev.id = ?';
+        } elseif ($thread) {
             $id = $this->id($params['post_id'] ?? null);
             $this->postOwner($viewer, $id, true);
             $filter = ' AND (' . self::LIVE . ' OR p.author_id = ?)';
@@ -85,7 +128,15 @@ trait CommentActions
             $filter = ' AND ' . self::LIVE . ' AND c.author_id = ?';
         }
         $args[] = $id;
-        $order = $thread ? 'accepted DESC, pinned DESC, ' : '';
+        if ($under !== null) {
+            $filter .= ' AND c.root_id = ?';
+            $args[] = $under;
+        } elseif ($tops && !isset($params['only'])) {
+            // The chosen answer and the pinned comment are shown on top, wherever in a thread they stand.
+            $filter .= ' AND (' . $this->threadRoot() . ' IS NULL' . ($thread ? ' OR c.id IN (p.pinned_comment_id, p.accepted_comment_id)' : '') . ')';
+        }
+        $marked = $thread && $under === null;
+        $order = $marked ? 'accepted DESC, pinned DESC, ' : '';
         $order .= match ($sort) {
             'popular' => 'like_count DESC, seq DESC',
             'oldest' => 'seq ASC',
@@ -93,7 +144,7 @@ trait CommentActions
         };
         $after = '';
         if (isset($params['before'])) {
-            if ($thread) $filter .= ' AND (p.pinned_comment_id IS NULL OR p.pinned_comment_id <> c.id)
+            if ($marked) $filter .= ' AND (p.pinned_comment_id IS NULL OR p.pinned_comment_id <> c.id)
                 AND (p.accepted_comment_id IS NULL OR p.accepted_comment_id <> c.id)';
             $before = $params['before'];
             if ($sort === 'popular') {
@@ -107,18 +158,25 @@ trait CommentActions
                 $args[] = $this->id($before);
             }
         }
-        $q = $this->db->prepare('SELECT * FROM (SELECT c.id AS seq, CAST(c.id AS CHAR) AS id,
-            CAST(c.author_id AS CHAR) AS author_id, CAST(c.post_id AS CHAR) AS post_id,
-            c.parent_id, (p.club_id IS NULL AND c.author_id = p.author_id) AS is_post_author, p.body AS original,
-            CASE WHEN cl.id IS NULL THEN CAST(p.author_id AS CHAR) ELSE \'0\' END AS owner_id, COALESCE(cl.name, pa.display_name) AS owner_name,
+        // The team of a club stays unnamed, only the account of the club itself is marked as the organizer.
+        $about = $event ? "'' AS post_id, CASE WHEN ev.club_id IS NULL THEN c.author_id = ev.organizer_id ELSE EXISTS (SELECT 1 FROM campus_clubs x JOIN users o ON o.id = x.owner_id
+                WHERE x.id = ev.club_id AND o.id = c.author_id AND o.account_type = 'club') END AS is_post_author, '' AS original,
+            NULL AS owner_id, NULL AS owner_name, NULL AS owner_username, 0 AS pinned, 0 AS accepted,"
+            : "CAST(c.post_id AS CHAR) AS post_id, (p.club_id IS NULL AND c.author_id = p.author_id) AS is_post_author, p.body AS original,
+            CASE WHEN cl.id IS NULL THEN CAST(p.author_id AS CHAR) ELSE '0' END AS owner_id, COALESCE(cl.name, pa.display_name) AS owner_name,
             CASE WHEN cl.id IS NULL THEN pa.username END AS owner_username,
-            a.display_name, a.username, a.avatar_key, c.body, c.created_at, c.edited_at,
             CASE WHEN p.pinned_comment_id = c.id THEN 1 ELSE 0 END AS pinned,
-            CASE WHEN p.accepted_comment_id = c.id THEN 1 ELSE 0 END AS accepted,
+            CASE WHEN p.accepted_comment_id = c.id THEN 1 ELSE 0 END AS accepted,";
+        $answers = $tops ? ', (SELECT COUNT(*) FROM comments r JOIN student_memberships m ON m.user_id = r.author_id'
+            . self::VISIBLE_MEMBER . ' AND r.root_id = c.id AND r.removed_at IS NULL) AS reply_count' : '';
+        $q = $this->db->prepare('SELECT * FROM (SELECT c.id AS seq, CAST(c.id AS CHAR) AS id,
+            CAST(c.author_id AS CHAR) AS author_id, CAST(COALESCE(c.post_id, c.activity_id) AS CHAR) AS home,
+            c.parent_id, ' . $this->threadRoot() . ' AS root_id, ' . $about . '
+            a.display_name, a.username, a.avatar_key, c.body, c.created_at, c.edited_at,
             (SELECT COUNT(*) FROM comment_likes l JOIN student_memberships m ON m.user_id = l.user_id'
                 . self::VISIBLE_MEMBER . ' AND l.comment_id = c.id) AS like_count,
-            EXISTS (SELECT 1 FROM comment_likes l WHERE l.comment_id = c.id AND l.user_id = ?) AS liked'
-            . $this->visibleComments($viewer) . $filter . ") page_rows $after ORDER BY $order LIMIT 31");
+            EXISTS (SELECT 1 FROM comment_likes l WHERE l.comment_id = c.id AND l.user_id = ?) AS liked' . $answers
+            . ($event ? $this->visibleEventComments() : $this->visibleComments($viewer)) . $filter . ") page_rows $after ORDER BY $order LIMIT 31");
         $q->execute($args);
         $rows = $q->fetchAll();
         $more = count($rows) > 30;
@@ -129,17 +187,18 @@ trait CommentActions
         $quotes = [];
         if ($parents) {
             $marks = implode(',', array_fill(0, count($parents), '?'));
-            $q = $this->db->prepare('SELECT c.id, c.post_id, a.display_name, c.body'
-                . $this->visibleComments($viewer) . ' AND (' . self::LIVE . " OR p.author_id = ?) AND c.id IN ($marks)");
-            $q->execute([...$scope, ...$scope, $viewer['id'], ...array_values($parents)]);
+            $q = $this->db->prepare('SELECT c.id, CAST(COALESCE(c.post_id, c.activity_id) AS CHAR) AS home, a.display_name, c.body'
+                . ($event ? $this->visibleEventComments() : $this->visibleComments($viewer) . ' AND (' . self::LIVE . ' OR p.author_id = ?)') . " AND c.id IN ($marks)");
+            $q->execute([...$scope, ...($event ? [] : [...$scope, $viewer['id']]), ...array_values($parents)]);
             foreach ($q->fetchAll() as $quote) $quotes[$quote['id']] = $quote;
         }
         foreach ($rows as &$row) {
             $quote = $quotes[$row['parent_id']] ?? null;
-            $row['parent'] = $quote && (string) $quote['post_id'] === $row['post_id']
+            $row['parent'] = $quote && $quote['home'] === $row['home']
                 ? ['id' => (string) $quote['id'], 'display_name' => $quote['display_name'], 'body' => $quote['body']] : null;
-            $row['post_author'] = ['id' => $row['owner_id'], 'display_name' => $row['owner_name'], 'username' => $row['owner_username']];
-            unset($row['parent_id'], $row['seq'], $row['owner_id'], $row['owner_name'], $row['owner_username']);
+            if ($row['owner_id'] !== null) $row['post_author'] = ['id' => $row['owner_id'], 'display_name' => $row['owner_name'], 'username' => $row['owner_username']];
+            if ($tops) $row['reply_count'] = (int) $row['reply_count'];
+            unset($row['parent_id'], $row['seq'], $row['home'], $row['owner_id'], $row['owner_name'], $row['owner_username']);
             foreach (['created_at', 'edited_at'] as $key) {
                 if ($row[$key] !== null) $row[$key] = str_replace(' ', 'T', $row[$key]) . 'Z';
             }
@@ -213,7 +272,7 @@ trait CommentActions
         $args = [$comment['id'], $viewer['id']];
         if (!$input['liked']) {
             $this->db->prepare('DELETE FROM comment_likes WHERE comment_id = ? AND user_id = ?')->execute($args);
-        } elseif ($this->added('INSERT INTO comment_likes (comment_id, user_id) VALUES (?, ?)', $args)) {
+        } elseif ($this->added('INSERT INTO comment_likes (comment_id, user_id) VALUES (?, ?)', $args) && $comment['post_id'] !== null) {
             (new NotificationService($this->db))->commentLiked($viewer, (string) $comment['author_id'], (string) $comment['post_id'], (string) $comment['id']);
         }
         return ['liked' => $input['liked']];
@@ -233,7 +292,7 @@ trait CommentActions
     public function deleteComment(array $viewer, array $input): array
     {
         $comment = $this->comment($viewer, $input);
-        if ((string) $comment['author_id'] !== (string) $viewer['id'] && (string) $comment['owner_id'] !== (string) $viewer['id']) {
+        if ((string) $comment['author_id'] !== (string) $viewer['id'] && !$comment['manages']) {
             throw new ApiError(422, 'invalid_delete', 'Bu yorumu silemezsin.');
         }
         $this->db->beginTransaction();

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { categoryKeys, categoryLabel, categoryReady, losesAnswer } from '../../src/mobile/categories.ts';
+import { categoryKeys, categoryLabel, categoryReady, itemLabels, itemNotices, losesAnswer } from '../../src/mobile/categories.ts';
 import { applyTimeline, inCategory } from '../../src/mobile/timeline.ts';
 
 // The app, the API and the database must know the same list.
@@ -13,6 +13,8 @@ assert.deepEqual(words(sql.match(/category ENUM\((.*?)\)/s)[1]), categoryKeys);
 
 // General posts and posts from older servers stay without a label.
 assert.equal(categoryLabel({}), undefined);
+assert.deepEqual(Object.keys(itemNotices), Object.keys(itemLabels));
+assert.ok(Object.values(itemNotices).every(([title]) => title) && !itemNotices.returned[1]);
 assert.equal(categoryLabel({ category: 'general' }), undefined);
 assert.equal(categoryLabel({ category: 'from-a-newer-server' }), undefined);
 const label = post => { const { text, done } = categoryLabel(post); return [text, done]; };

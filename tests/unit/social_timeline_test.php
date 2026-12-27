@@ -9,6 +9,7 @@ require __DIR__ . '/../../src/backend/src/SocialPosts.php';
 require __DIR__ . '/../../src/backend/src/CommentActions.php';
 require __DIR__ . '/../../src/backend/src/DirectMessages.php';
 require __DIR__ . '/../../src/backend/src/Discover.php';
+require __DIR__ . '/../../src/backend/src/Collections.php';
 require __DIR__ . '/../../src/backend/src/Categories.php';
 require __DIR__ . '/../../src/backend/src/Places.php';
 require __DIR__ . '/../../src/backend/src/AppleMaps.php';
@@ -28,7 +29,7 @@ function expectSocial(bool $condition, string $label): void
 }
 
 // PHP 8.1 on the hosting server cannot compile traits with constants.
-foreach (['SocialPosts', 'CommentActions', 'DirectMessages', 'Discover', 'Categories', 'Places', 'Activities', 'CampusBoard', 'Clubs'] as $trait) {
+foreach (['SocialPosts', 'CommentActions', 'DirectMessages', 'Discover', 'Collections', 'Categories', 'Places', 'Activities', 'CampusBoard', 'Clubs'] as $trait) {
     $reflection = new ReflectionClass('Kampy\\' . $trait);
     expectSocial(!$reflection->getConstants(), "$trait must load on PHP 8.1");
 }
@@ -36,15 +37,19 @@ foreach (['SocialPosts', 'CommentActions', 'DirectMessages', 'Discover', 'Catego
 $db = new PDO('sqlite::memory:', null, null, [PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
 $db->sqliteCreateFunction('UTC_TIMESTAMP', fn() => '2026-01-01');
 $db->exec("CREATE TABLE profiles(user_id INTEGER, display_name, username, bio, email, avatar_key, cover_key, department_name, study_year, pinned_post_id INTEGER);
-    CREATE TABLE listings(id INTEGER PRIMARY KEY,author_id INTEGER,university_id INTEGER,status TEXT,expires_at TEXT);
-    CREATE TABLE listing_media(listing_id INTEGER,storage_key TEXT);
-    CREATE TABLE conversation_members(conversation_id INTEGER, user_id INTEGER, last_read_id INTEGER DEFAULT 0, cleared_id INTEGER DEFAULT 0,
+    CREATE TABLE activity_categories(id INTEGER PRIMARY KEY,name TEXT);
+    CREATE TABLE listings(id INTEGER PRIMARY KEY,author_id INTEGER,university_id INTEGER,status TEXT,expires_at TEXT,
+        title TEXT,description TEXT,price_kurus INTEGER,item_condition TEXT,course_code TEXT,created_at TEXT);
+    CREATE TABLE listing_media(id INTEGER PRIMARY KEY,listing_id INTEGER,storage_key TEXT);
+    CREATE TABLE conversation_members(conversation_id INTEGER, user_id INTEGER, last_read_id INTEGER DEFAULT 0, cleared_id INTEGER DEFAULT 0, accepted INTEGER DEFAULT 0, muted_until TEXT,
         PRIMARY KEY(conversation_id, user_id));
     CREATE TABLE messages(id INTEGER PRIMARY KEY, conversation_id INTEGER, sender_id INTEGER, body TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, removed_at TEXT,
-        reply_to_id INTEGER, image_key TEXT, post_id INTEGER);
+        reply_to_id INTEGER, image_key TEXT, post_id INTEGER, activity_id INTEGER);
     CREATE TABLE campus_images(storage_key TEXT PRIMARY KEY, owner_id INTEGER, post_id INTEGER, jpeg BLOB);
     CREATE TABLE post_media(post_id INTEGER, storage_key, media_type, position INTEGER DEFAULT 0);
     CREATE TABLE saved_posts(user_id INTEGER, post_id INTEGER, PRIMARY KEY(user_id,post_id));
+    CREATE TABLE post_collections(id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT COLLATE NOCASE, UNIQUE(user_id,name));
+    CREATE TABLE post_collection_items(collection_id INTEGER, post_id INTEGER, PRIMARY KEY(collection_id,post_id));
     CREATE TABLE reports(reporter_id INTEGER, target_type, target_id INTEGER, reason);
     CREATE TABLE comments(id INTEGER PRIMARY KEY, post_id INTEGER, author_id INTEGER, body, created_at DEFAULT CURRENT_TIMESTAMP, removed_at);
     CREATE TABLE users(id INTEGER, account_status, account_type TEXT DEFAULT 'student');
@@ -79,7 +84,7 @@ $db->exec('ALTER TABLE posts ADD COLUMN archived_at DATETIME; ALTER TABLE posts 
 $db->exec('ALTER TABLE posts ADD COLUMN comments_closed INTEGER DEFAULT 0;
     ALTER TABLE posts ADD COLUMN pinned_comment_id INTEGER;
     ALTER TABLE comments ADD COLUMN parent_id INTEGER;
-    ALTER TABLE comments ADD COLUMN edited_at DATETIME;
+    ALTER TABLE comments ADD COLUMN edited_at DATETIME; ALTER TABLE comments ADD COLUMN activity_id INTEGER; ALTER TABLE comments ADD COLUMN root_id INTEGER;
     CREATE TABLE comment_likes(comment_id INTEGER, user_id INTEGER, PRIMARY KEY(comment_id,user_id))');
 require __DIR__ . '/../../src/backend/src/NotificationService.php';
 $db->exec("ALTER TABLE users ADD COLUMN email_verified_at TEXT;
@@ -87,7 +92,7 @@ $db->exec("ALTER TABLE users ADD COLUMN email_verified_at TEXT;
         watch_own_posts INTEGER DEFAULT 0, comment_audience TEXT DEFAULT 'everyone', mention_audience TEXT DEFAULT 'everyone',
         repost_audience TEXT DEFAULT 'everyone', quote_audience TEXT DEFAULT 'everyone', message_audience TEXT DEFAULT 'everyone',
         campus_digest INTEGER DEFAULT 0, quiet_nights INTEGER DEFAULT 0, paused_until TEXT);
-    CREATE TABLE activities(id INTEGER PRIMARY KEY, university_id INTEGER, title TEXT, status TEXT, starts_at TEXT, location TEXT, club_id INTEGER, members_only INTEGER DEFAULT 0);
+    CREATE TABLE activities(id INTEGER PRIMARY KEY, place_id INTEGER, organizer_id INTEGER, category_id INTEGER, description TEXT, capacity INTEGER, join_mode TEXT, created_at TEXT, university_id INTEGER, title TEXT, status TEXT, starts_at TEXT, location TEXT, club_id INTEGER, members_only INTEGER DEFAULT 0);
     CREATE TABLE activity_participants(activity_id INTEGER, user_id INTEGER, status TEXT);
     CREATE TABLE notifications(id INTEGER PRIMARY KEY, user_id INTEGER, type, data, source_post_id INTEGER, source_comment_id INTEGER DEFAULT 0,
         read_at TEXT, group_key TEXT, active_at TEXT, source_club_id INTEGER, source_activity_id INTEGER, UNIQUE(user_id, group_key));
@@ -301,6 +306,7 @@ require __DIR__ . '/interaction_checks.php';
 require __DIR__ . '/social_post_checks.php';
 require __DIR__ . '/interaction_preferences_checks.php';
 require __DIR__ . '/direct_message_checks.php';
+require __DIR__ . '/collection_checks.php';
 require __DIR__ . '/discover_checks.php';
 require __DIR__ . '/category_checks.php';
 require __DIR__ . '/expiry_checks.php';

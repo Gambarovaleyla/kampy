@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { ReactElement, memo, useEffect, useRef, useState } from 'react';
+import * as Clipboard from 'expo-clipboard';
+import React, { ReactElement, memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Animated, FlatList, Modal, Pressable, Share, StyleSheet, Text, View } from 'react-native';
-import { Activity, api, ApiError, ClubPage, errorMessage, PeopleList, Person, PlacePage, Post, PostView, Reply, serverNow, SocialProfile, Timeline, User } from './api';
+import { Activity, api, ApiError, ClubPage, Collection, errorMessage, PeopleList, Person, PlacePage, Post, PostView, Reply, serverNow, SocialProfile, Timeline, User } from './api';
 import { isClub } from './campusLife';
 import { PostBody } from './PostText';
 import { RepostSheet } from './RepostSheet';
@@ -17,9 +18,12 @@ import { moveTo, newPlace, Place, useListPlace } from './place';
 import { useTap } from './ZoomPhoto';
 import { Likers, People, Replies, Report, Sheet, SheetPage, TagSheet } from './ProfileLists';
 import { CategoryLabel, CategorySheet, FilterBar } from './CategoryControls';
-import { EventCard, sections, Shortcut, shortcuts } from './CampusBoard';
+import { EventCard, FeedListing, FeedSection, FeedSectionId, feedSections } from './CampusBoard';
+import { MenuModal, MenuPanel, Option } from './BottomSheet';
 import { ClubManage } from './ClubManage';
+import { CollectionPicker, CollectionShelf } from './Collections';
 import { TimeLeft } from './DurationControls';
+import { ItemNotice } from './OfferParts';
 import { isOver } from './expiry';
 import { kindOf, placeLabel } from './campusPlaces';
 import { MapPreview, needsPicture } from './MapPreview';
@@ -28,7 +32,7 @@ import type { Category, QuestionState } from './categories';
 import { Button, Chip, EmptyState, ErrorMessage, IconName } from './components';
 import { react, repost, withPending } from './postStore';
 import { colors, type } from './theme';
-import { applyPosts, applyProfile, applyTimeline, publish, subscribe, tracked, unwrap } from './timeline';
+import { applyPosts, applyProfile, applyTimeline, FeedRow, feedRows, firstPosts, publish, subscribe, tracked, unwrap, withPage } from './timeline';
 
 /** `post` lets the page open with what is already on screen, `write` also opens the keyboard, to `answer` a comment. */
 export type OpenPost = (id: string, options?: { post?: Post; write?: boolean; answer?: Reply; focus?: string }) => void;
@@ -42,8 +46,10 @@ type Props = {
   onFilter: (following: boolean) => void; onProfile: (id: string) => void;
   /** Opens the search, offered while the reader follows nobody. */
   onExplore?: () => void;
-  /** Opens a section of the campus page from the filter of the feed. */
-  onSection?: (section: Shortcut) => void;
+  /** What the feed is limited to when it opens. */
+  start?: FeedSectionId | 'lost_found';
+  /** Opens the club that holds an event of the feed. */
+  onClub?: (club: { id: string; name: string }) => void;
   onMessage?: (person: Person) => void; onCreate: () => void; onEdit: () => void; onSessionChanged: () => void;
 };
 
@@ -59,12 +65,24 @@ function ProfileHeader({ profile, university, own, viewer, busy, tab, onTab, onT
   onTab: (tab: ProfileTab) => void; onEdit: () => void; onFollow: () => void; onMessage?: (person: Person) => void;
   onPeople: (list: PeopleList) => void; onOptions: () => void; onTabs: (height: number) => void;
 }) {
+  const [sharing, setSharing] = useState(false);
+  // iOS shows its share sheet on top of the menu, so the menu closes afterwards.
   async function share() {
     try { await Share.share({ message: profile.display_name + ' · Kampy\n' + profileLink(profile.id) }); }
     catch { Alert.alert('Profil paylaşılamadı'); }
+    setSharing(false);
+  }
+  async function copy() {
+    setSharing(false);
+    const copied = await Clipboard.setStringAsync(profileLink(profile.id)).catch(() => false);
+    Alert.alert(copied ? 'Bağlantı kopyalandı' : 'Bağlantı kopyalanamadı');
   }
   const year = profile.study_year == null ? null : profile.study_year === 0 ? 'Hazırlık' : profile.study_year + '. sınıf';
   return <>
+    {sharing && <MenuModal close={() => setSharing(false)}><MenuPanel title="Profili paylaş" close={() => setSharing(false)}>
+      <Option icon="share-outline" label="Bağlantıyı paylaş" onPress={() => void share()} />
+      <Option icon="link-outline" label="Bağlantıyı kopyala" onPress={() => void copy()} />
+    </MenuPanel></MenuModal>}
     <View style={s.cover}>
       {profile.cover_key ? <Photo label="Kapak fotoğrafı" imageKey={profile.cover_key} style={StyleSheet.absoluteFill} /> : <View style={s.art}><CampusArt /></View>}
       {!own && <Pressable style={s.options} accessibilityRole="button" accessibilityLabel="Hesap seçenekleri" disabled={busy} onPress={onOptions}>
@@ -73,7 +91,7 @@ function ProfileHeader({ profile, university, own, viewer, busy, tab, onTab, onT
     </View>
     <View style={s.profile}>
       <View style={s.summary}>
-        <View style={s.avatar}><Photo name={profile.display_name} imageKey={profile.avatar_key} size={76} /></View>
+        <View style={s.avatar}><Photo zoom name={profile.display_name} imageKey={profile.avatar_key} size={76} /></View>
         <View style={s.stats}>
           {(['posts', 'followers', 'following'] as const).map((key, i) => {
             const count = [profile.post_count, profile.follower_count, profile.following_count][i];
@@ -97,8 +115,8 @@ function ProfileHeader({ profile, university, own, viewer, busy, tab, onTab, onT
           primary={!own && !profile.following} disabled={busy} onPress={own ? onEdit : onFollow} />}
         {!own && onMessage && !isClub(viewer) ? <>
           <ProfileButton label="Mesaj" name="Mesaj gönder" onPress={() => onMessage(profile)} />
-          <ProfileButton icon="share-outline" label="Profili paylaş" onPress={share} />
-        </> : <ProfileButton label="Paylaş" name="Profili paylaş" onPress={share} />}
+          <ProfileButton icon="share-outline" label="Profili paylaş" onPress={() => setSharing(true)} />
+        </> : <ProfileButton label="Paylaş" name="Profili paylaş" onPress={() => setSharing(true)} />}
       </View>
     </View>
     <View style={s.tabs} accessibilityRole="tablist" onLayout={e => onTabs(e.nativeEvent.layout.height)}>{(Object.keys(tabs) as ProfileTab[]).map(key =>
@@ -131,6 +149,7 @@ function PostRow({ open, user, post, sharer, onComment, onRepost, visit, onProfi
   here?: string; clubHere?: string;
 }) {
   const [tag, setTag] = useState<string>();
+  const [collecting, setCollecting] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [likers, setLikers] = useState(false);
   const [quotes, setQuotes] = useState(false);
@@ -170,7 +189,9 @@ function PostRow({ open, user, post, sharer, onComment, onRepost, visit, onProfi
   }
   const quotesPage = <Quotes id={post.id} user={user} close={closeQuotes} onSessionChanged={onSessionChanged}
     visit={id => { closeQuotes(); visit(id); }} />;
+  const item = post.category === 'lost_found' ? post.item_status : undefined;
   const content = <>
+    {item && <ItemNotice status={item} mine={post.author_id === user.id} />}
     {(!!post.body || post.has_source || images.length > 0) && <View style={s.content}>
       {!!post.body && <Pressable accessibilityRole="button" onPress={tap}>
         <PostBody post={post} visit={visit} search={setTag} />
@@ -227,12 +248,14 @@ function PostRow({ open, user, post, sharer, onComment, onRepost, visit, onProfi
         <Ionicons name="share-outline" size={20} color={colors.muted} />
       </Pressable>}
       {!post.archived && <Pressable style={[s.icon, s.save]} hitSlop={slop} accessibilityRole="button" accessibilityState={{ selected: post.saved }}
-        accessibilityLabel={post.saved ? 'Kaydedilenlerden kaldır' : 'Kaydet'} onPress={onSave}>
+        accessibilityLabel={post.saved ? 'Kaydedilenlerden kaldır' : 'Kaydet'} accessibilityHint="Koleksiyon seçmek için basılı tut"
+        onPress={onSave} onLongPress={() => setCollecting(true)} delayLongPress={300}>
         <Ionicons name={post.saved ? 'bookmark' : 'bookmark-outline'} size={19} color={post.saved ? colors.primary : colors.muted} />
       </Pressable>}
     </View>}
   </>;
   return <View style={s.post}>
+    {collecting && <MenuModal close={() => setCollecting(false)}><CollectionPicker post={post.id} close={() => setCollecting(false)} /></MenuModal>}
     {sharing && <RepostSheet post={post} quotes={quotesPage} onRepost={onRepost} close={() => setSharing(false)} />}
     {quotes && <Modal visible animationType="slide" onRequestClose={closeQuotes}>{quotesPage}</Modal>}
     {atPlace && !!post.place_id && <Modal visible animationType="slide" onRequestClose={() => setAtPlace(false)}>
@@ -267,7 +290,7 @@ function PostRow({ open, user, post, sharer, onComment, onRepost, visit, onProfi
         {page && post.username && <Text style={s.meta}>@{post.username}</Text>}
         {!!club?.by && <Text style={s.meta}>{club.by} paylaştı · Yalnızca ekip görür</Text>}
         {/* One line under the name; it wraps only when it has to. */}
-        {(!!post.category || !!post.expires_at || !!post.location || !!post.members_only) && <View style={s.facts}>{!!post.members_only && <Text style={s.meta}><Ionicons name="lock-closed-outline" size={13} /> Üyelere özel</Text>}<CategoryLabel post={post} />
+        {(!!post.category || !!post.expires_at || !!post.location || !!post.members_only) && <View style={s.facts}>{!!post.members_only && <Text style={s.meta}><Ionicons name="lock-closed-outline" size={13} /> Üyelere özel</Text>}{!item && <CategoryLabel post={post} />}
         <TimeLeft post={post} />
         {!!post.location && (post.place_id && post.place_id !== here ? <Pressable accessibilityRole="button" accessibilityLabel={post.location + ' mekânını aç'} hitSlop={8}
           onPress={() => setAtPlace(true)} style={({ pressed }) => [s.location, pressed && s.faded]}>
@@ -517,7 +540,7 @@ export function ClubScreen({ id, name, user, visit, close, onSessionChanged, emb
     <Posts club={id} visible={visible} view="posts" user={user} following={false} bottomSpace={bottomSpace} onLoaded={() => { if (!club) void load(); }} onPost={open}
       onFilter={() => {}} onCreate={() => {}} visit={visit} onSessionChanged={onSessionChanged} header={<>
         <View style={s.placeHead}>
-          <Photo name={club?.name ?? name} imageKey={club?.logo_key} size={64} />
+          <Photo zoom name={club?.name ?? name} imageKey={club?.logo_key} size={64} />
           <View style={s.main}>
             <Text style={type.heading} accessibilityRole="header">{club?.name ?? name}</Text>
             <Text style={type.small}>{club ? club.followers + ' takipçi' : ' '}</Text>
@@ -534,7 +557,7 @@ export function ClubScreen({ id, name, user, visit, close, onSessionChanged, emb
         </View>}
         {events.length > 0 && <View>
           <View style={s.clubInfo}><Text style={type.heading} accessibilityRole="header">Yaklaşan etkinlikler</Text></View>
-          {events.map(event => <EventCard key={event.id} event={event} busy={busy} changed={() => void load()} toggle={join => void run(async () => { await api.participate(event.id, join); await load(); })} />)}
+          {events.map(event => <EventCard key={event.id} user={user} event={event} busy={busy} onProfile={visit} changed={() => void load()} toggle={join => void run(async () => { await api.participate(event.id, join); await load(); })} />)}
         </View>}
         <View style={s.clubPosts}><Text style={type.heading} accessibilityRole="header">Duyurular</Text></View>
       </>} />
@@ -542,8 +565,10 @@ export function ClubScreen({ id, name, user, visit, close, onSessionChanged, emb
 }
 
 /** One list of posts: a feed, a collection, search results, the quotes of a post, or the posts of a profile. */
-export function Posts({ visible, user, author, following, collection, find, quotes, at, club, category, state, view, place: given, header, bottomSpace, onLoaded, onPost, onFilter, onExplore, onCreate, visit, onSessionChanged }:
-  Pick<Props, 'user' | 'author' | 'following' | 'collection' | 'bottomSpace' | 'onPost' | 'onFilter' | 'onExplore' | 'onCreate' | 'onSessionChanged'> & {
+export function Posts({ visible, user, author, following, collection, folder, find, quotes, at, club, category, state, view, place: given, header, bottomSpace, onLoaded, onPost, onFilter, onExplore, onCreate, onMessage, onClub, visit, onSessionChanged }:
+  Pick<Props, 'user' | 'author' | 'following' | 'collection' | 'bottomSpace' | 'onPost' | 'onFilter' | 'onExplore' | 'onCreate' | 'onMessage' | 'onClub' | 'onSessionChanged'> & {
+    /** One of the reader's collections of saved posts. */
+    folder?: string;
     /** Shows the posts that contain these words. */
     find?: string;
     /** Shows the posts that quote this one. */
@@ -562,14 +587,15 @@ export function Posts({ visible, user, author, following, collection, find, quot
     const last = campus ? saved<{ user: string; page: Timeline }>('feed') : undefined;
     if (last?.user !== user.id) return null;
     const live = last.page.posts.filter(row => !isOver(unwrap(row).post, serverNow()));
-    return { ...last.page, posts: live.map(withPending) };
+    return { ...last.page, posts: live.map(withPending), events: last.page.events?.filter(event => new Date(event.starts_at).getTime() > serverNow()) };
   });
   const online = useOnline();
   const wasOnline = useRef(online);
   const [menu, setMenu] = useState<{ post: Post; pinnedRepost?: Post }>();
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<'refresh' | 'more' | 'quiet' | null>(null);
-  const list = useRef<FlatList<Post>>(null);
+  const [joining, setJoining] = useState(false);
+  const list = useRef<FlatList<FeedRow>>(null);
   const { place, minHeight, onHeader, props } = useListPlace(given, list);
   const request = useRef(0);
   const stale = useRef(false);
@@ -593,7 +619,7 @@ export function Posts({ visible, user, author, following, collection, find, quot
     try {
       const page = await tracked(async () => {
         const before = more ? data?.posts[data.posts.length - 1]?.id : undefined;
-        const result = await (club ? api.clubPosts(club, before) : at ? api.placePosts(at.id, at.popular, before) : quotes ? api.quotes(quotes, before) : find ? api.searchPosts(find, before) : api.feed(author, following, before, view, undefined, category, state));
+        const result = await (club ? api.clubPosts(club, before) : at ? api.placePosts(at.id, at.popular, before) : quotes ? api.quotes(quotes, before) : find ? api.searchPosts(find, before) : api.feed(author, following, before, view, undefined, category, state, folder));
         return { ...result, posts: result.posts.map(withPending) };
       }, applyTimeline);
       if (request.current !== current) return;
@@ -603,8 +629,7 @@ export function Posts({ visible, user, author, following, collection, find, quot
         loadedAt.current = Date.now();
       }
       onLoaded(page.profile);
-      setData(old => !more || !old ? page :
-        { ...page, posts: [...old.posts, ...page.posts.filter(post => !old.posts.some(p => p.id === post.id))] });
+      setData(old => !more || !old ? page : withPage(old, page));
     } catch (err) {
       if (request.current === current) failed(err);
     } finally { if (request.current === current) setLoading(null); }
@@ -617,6 +642,7 @@ export function Posts({ visible, user, author, following, collection, find, quot
     void load(data ? 'quiet' : 'refresh');
     const stop = subscribe(event => {
       if (event.type === 'stale') stale.current = true;
+      else if (event.type === 'collections') { if (folder) void reload.current('quiet'); }
       else if (event.type === 'follow') stale.current = stale.current || following;
       else if (event.type === 'new') {
         if (collection || find || quotes || at || (author ? !own : event.only === 'profile')) return;
@@ -640,8 +666,7 @@ export function Posts({ visible, user, author, following, collection, find, quot
 
   useEffect(() => {
     if (!campus || !data) return;
-    const timer = setTimeout(() => save('feed', { user: user.id, page: {
-      ...data, posts: data.posts.slice(0, 30), has_more: data.has_more || data.posts.length > 30 } }), 1000);
+    const timer = setTimeout(() => save('feed', { user: user.id, page: firstPosts(data, 30) }), 1000);
     return () => clearTimeout(timer);
   }, [data]);
 
@@ -654,15 +679,33 @@ export function Posts({ visible, user, author, following, collection, find, quot
     else { setError(null); waiting.current = true; }
   }, [online]);
 
+  /** Renews the events that are on screen, so that nobody loses the place in the feed. A cancelled one goes away. */
+  async function renewEvents() {
+    const { activities } = await api.campusLife();
+    setData(old => old && { ...old, events: old.events?.flatMap(event => activities.find(next => next.id === event.id) ?? []) });
+  }
+  async function join(id: string, joins: boolean) {
+    if (joining) return;
+    setJoining(true);
+    try {
+      await api.participate(id, joins);
+      await renewEvents();
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) onSessionChanged();
+      Alert.alert('İşlem tamamlanamadı', errorMessage(err, 'Tekrar dene.'));
+    } finally { setJoining(false); }
+  }
+
   // The bar at the top already says that there is no connection.
   const failure = error && (online || !data) ? error : null;
+  const rows = useMemo(() => data ? feedRows(data) : [], [data]);
   const retry = <View style={s.notice}><ErrorMessage message={failure} />
     <Button label="Yenile" onPress={() => void load()} /></View>;
 
   return <>
     {menu && <PostMenu me={user} post={menu.post} pinnedRepost={menu.pinnedRepost} own={menu.post.author_id === user.id} close={() => setMenu(undefined)} />}
     <FlatList ref={list} {...props} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" style={s.list} contentContainerStyle={{ paddingBottom: bottomSpace, minHeight }}
-      data={data?.posts ?? []} keyExtractor={post => post.id}
+      data={rows} keyExtractor={row => row.key}
       scrollsToTop={visible} onScroll={event => {
         props.onScroll(event);
         if (visible && waiting.current && !loading && place.offset < NEAR_TOP) void load('quiet');
@@ -670,7 +713,14 @@ export function Posts({ visible, user, author, following, collection, find, quot
       refreshing={loading === 'refresh' && !!data} onRefresh={() => void load()}
       onEndReached={() => { if (data?.has_more && !loading && !error && !menu) void load('more'); }} onEndReachedThreshold={0.5}
       ListHeaderComponent={<View onLayout={onHeader}>{failure && retry}{header}</View>}
-      renderItem={({ item }) => {
+      renderItem={({ item: row }) => {
+        if ('event' in row) return <View style={s.event}>
+          <EventCard user={user} featured event={row.event} busy={joining} openClub={onClub} onProfile={visit} changed={() => void renewEvents().catch(failed)} toggle={joins => void join(row.event.id, joins)} />
+        </View>;
+        if ('listing' in row) return <FeedListing item={row.listing} me={user.id} message={onMessage}
+          closed={() => setData(old => old && { ...old, listings: old.listings?.filter(other => other.id !== row.listing.id) })}
+          onError={err => { if (err instanceof ApiError && (err.status === 401 || err.status === 403)) onSessionChanged(); }} />;
+        const item = row.post;
         // Saved and liked lists hold the row itself, so it must stay the one that can be removed.
         const { post, sharer } = collection ? { post: item, sharer: undefined } : unwrap(item);
         return <PostRow open={onPost} user={user} onSessionChanged={onSessionChanged} visit={visit} post={post} sharer={sharer} visible={visible}
@@ -685,6 +735,7 @@ export function Posts({ visible, user, author, following, collection, find, quot
           description={at.popular ? 'Son 90 günde bu mekânda gönderi paylaşılmamış.' : 'Gönderi oluştururken bu mekânı seçebilirsin.'} />
         : club ? <EmptyState icon="megaphone-outline" title="Henüz duyuru yok" description="Kulübün duyuruları burada görünür." />
         : quotes ? <EmptyState icon="chatbox-ellipses-outline" title="Alıntı yok" description="Alıntılar silinmiş veya gizlenmiş olabilir." />
+        : folder ? <EmptyState icon="bookmark-outline" title="Bu koleksiyon boş" description="Bir gönderinin yer imine basılı tutup bu koleksiyonu seçebilirsin." />
         : collection ? <EmptyState icon="albums-outline"
         title={collection === 'archive' ? 'Arşivin boş' : collection === 'liked' ? 'Beğendiğin gönderi yok' : 'Kaydedilen gönderi yok'}
         description={collection === 'archive' ? 'Arşivlediğin gönderileri yalnızca sen görebilirsin.' : 'Gönderilerdeki kalp ve yer imi düğmelerini kullanabilirsin.'} />
@@ -696,7 +747,7 @@ export function Posts({ visible, user, author, following, collection, find, quot
         {following && !category ? <Button label="Kampüsü keşfet" onPress={onExplore ?? (() => onFilter(false))} /> :
           (!author || own) && <Button label="Gönderi oluştur" onPress={onCreate} />}
       </EmptyState> : undefined}
-      ListFooterComponent={error ? (failure && data?.posts.length ? retry : undefined) :
+      ListFooterComponent={error ? (failure && rows.length ? retry : undefined) :
         !data ? <PostSkeleton profile={!!author} /> : loading === 'more' ? <ActivityIndicator style={s.notice} color={colors.primary} /> : undefined} />
   </>;
 }
@@ -704,7 +755,7 @@ export function Posts({ visible, user, author, following, collection, find, quot
 // While hidden, the feed skips its parent's renders, for example on every letter typed in the composer.
 export const SocialScreen = memo(function SocialScreen(screen: Props) {
   const { visible = true, user, onPost, bottomSpace, author, following, notice, backupPrompt, collection, onBlocked, onFilter, onProfile, onEdit,
-    onMessage, onExplore, onSection, onCreate, onSessionChanged } = screen;
+    onMessage, onClub, onExplore, start, onCreate, onSessionChanged } = screen;
   const [tab, setTab] = useState<ProfileTab>('posts');
   // Tabs stay mounted after the first visit, so each one keeps its rows and its place.
   const [opened, setOpened] = useState<ProfileTab[]>(['posts']);
@@ -726,13 +777,18 @@ export const SocialScreen = memo(function SocialScreen(screen: Props) {
     setFiltering(false);
   }, [visible]);
 
-  const [category, setCategory] = useState<Category>();
+  const [category, setCategory] = useState<Category | undefined>(start === 'lost_found' ? start : undefined);
+  // Everything but the posts: the events, the offers and the clubs of the campus.
+  const [section, setSection] = useState<FeedSectionId | undefined>(start === 'lost_found' ? undefined : start);
   const [state, setState] = useState<QuestionState>();
+  const [folders, setFolders] = useState<Collection[]>();
+  const [folder, setFolder] = useState<string>();
   const [filtering, setFiltering] = useState(false);
   // Shown once the server is known to have categories; the feed kept on the device tells it before the first answer.
   const [categorized, setCategorized] = useState(() => api.hasCategories()
     || (!author && !collection && saved<{ page: Timeline }>('feed')?.page.category !== undefined));
-  function filter(next?: Category, questions?: QuestionState) {
+  function filter(next?: Category, questions?: QuestionState, part?: FeedSectionId) {
+    setSection(part);
     setCategory(next);
     setState(questions);
   }
@@ -791,13 +847,14 @@ export const SocialScreen = memo(function SocialScreen(screen: Props) {
               {active && <View style={s.underline} />}
             </Pressable>;
           })}
-          {categorized && <Pressable accessibilityRole="button" accessibilityLabel="Kategoriye göre süz" accessibilityState={{ selected: !!category }}
+          {categorized && <Pressable accessibilityRole="button" accessibilityLabel="Kategoriye göre süz" accessibilityState={{ selected: !!category || !!section }}
             onPress={() => setFiltering(true)} style={({ pressed }) => [s.filter, pressed && s.faded]}>
-            <Ionicons name="options-outline" size={21} color={category ? colors.primary : colors.muted} />
+            <Ionicons name="options-outline" size={21} color={category || section ? colors.primary : colors.muted} />
           </Pressable>}
         </View>
-        {category && <View style={s.categories}><FilterBar value={category} state={state} onChange={filter} /></View>}
+        {(category || section) && <View style={s.categories}><FilterBar value={category} section={feedSections.find(({ id }) => id === section)} state={state} onChange={(next, questions) => filter(next, questions)} /></View>}
       </>}
+      {collection === 'saved' && <CollectionShelf rows={folders} value={folder} onRows={setFolders} onChange={setFolder} />}
       {author && profile && <ProfileHeader profile={profile} university={user.university_name} own={own} viewer={user}
         tab={tab} onTab={selectTab} onTabs={height => { tabsHeight.current = height; }} onPeople={setPeople} onOptions={options} onMessage={onMessage}
         onEdit={onEdit} busy={busy} onFollow={() => void run(async () => {
@@ -806,21 +863,24 @@ export const SocialScreen = memo(function SocialScreen(screen: Props) {
           publish({ type: 'follow', id: updated.id, following: updated.following });
         })} />}
     </>;
-  const shared = { user, author, following, collection, header, bottomSpace, onLoaded: setProfile, onPost, onFilter, onExplore, onCreate, visit, onSessionChanged };
+  const shared = { user, author, following, collection, header, bottomSpace, onLoaded: setProfile, onPost, onFilter, onExplore, onCreate, onMessage, onClub, visit, onSessionChanged };
 
   // The name of a club above a comment leads to its page. A student account has none.
   if (author && profile?.club_id) return <ClubScreen embedded visible={visible} bottomSpace={bottomSpace} id={profile.club_id} name={profile.display_name} user={user}
     visit={onProfile} onSessionChanged={onSessionChanged} />;
   return <>
     {filtering && <CategorySheet filter value={category}
-      // Lost items are posts, so the feed itself can show them.
-      places={onSection && shortcuts.filter(({ id }) => id !== 'lost_found').map(({ id, icon }) => ({ key: 'campus-' + id, icon, label: sections[id], onPress: () => { setFiltering(false); onSection(id); } }))}
+      // Following is about people and clubs; the rest belongs to the whole campus. A club account follows no clubs.
+      places={following ? [] : feedSections.filter(({ id }) => id !== 'clubs' || !isClub(user)).map(({ id, icon, label }) => ({ key: 'campus-' + id, icon, label, selected: section === id,
+        onPress: () => { setFiltering(false); filter(undefined, undefined, id); } }))}
       onChange={next => filter(next)} close={() => setFiltering(false)} />}
     {people && author && <Sheet title={people === 'followers' ? 'Takipçiler' : 'Takip edilenler'} close={() => setPeople(undefined)}>
       <People list={people} author={author} onProfile={visit} />
     </Sheet>}
     {report && author && <Report id={author} close={() => setReport(false)} />}
-    {!author ? <Posts {...shared} key={category + ':' + state} category={category} state={state} visible={visible} view={collection ?? 'posts'}
+    {section ? <FeedSection key={section} user={user} section={section} header={header} bottomSpace={bottomSpace} message={onMessage} openClub={onClub ?? (() => {})} onProfile={visit}
+      onError={err => { if (err instanceof ApiError && (err.status === 401 || err.status === 403)) onSessionChanged(); }} />
+    : !author ? <Posts {...shared} key={category + ':' + state + ':' + folder} folder={folder} category={category} state={state} visible={visible} view={collection ?? 'posts'}
       onLoaded={() => setCategorized(api.hasCategories())} /> : <View style={s.main}>
       {opened.map(key => {
         const active = tab === key;
@@ -868,6 +928,7 @@ const s = StyleSheet.create({
   active: { color: colors.ink, fontWeight: '700' },
   underline: { position: 'absolute', bottom: 0, width: 44, height: 3, borderRadius: 2, backgroundColor: colors.primary },
   post: { gap: 6, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 4, ...line },
+  event: { paddingTop: 12, paddingBottom: 4, ...line },
   columns: { flexDirection: 'row', gap: 12 },
   indent: { marginLeft: 52 },
   content: { gap: 8, marginTop: 3 },

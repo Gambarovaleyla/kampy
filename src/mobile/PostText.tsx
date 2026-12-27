@@ -51,17 +51,17 @@ export function PostInput({ value, onChangeText, inputRef, startRef, compact = f
 }
 
 export function PostBody({ post, visit, search }: {
-  post: { body: string | null; mentions?: Partial<Record<string, string>> }; visit: (id: string) => void; search: (tag: string) => void;
+  post: { body: string | null; mentions?: Partial<Record<string, string>> }; visit: (id: string) => void; /** Without it tags are plain text. */ search?: (tag: string) => void;
 }) {
   const parts = splitPost(post.body ?? '');
   return <Text style={type.body}>{parts.map((part, i) => {
     if (i % 2 === 0) return part;
     const name = part.slice(1);
     const id = post.mentions?.[name.toLowerCase()];
-    if (part[0] === '@' && !id) return part;
+    if (part[0] === '@' ? !id : !search) return part;
     return <Text key={i} accessibilityRole="link" style={s.link} onPress={e => {
       e.stopPropagation();
-      if (part[0] === '#') search(name);
+      if (part[0] === '#') search?.(name);
       else if (id) visit(id);
     }}>{part}</Text>;
   })}</Text>;

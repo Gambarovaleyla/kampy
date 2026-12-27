@@ -15,6 +15,27 @@ expectSocial($rows[0]['is_post_author'] && !$rows[1]['is_post_author'], 'owner l
 $written = $service->replies($viewer, ['author'=>'1'])['replies'][0];
 expectSocial($written['id'] === $root && $written['post_author'] === ['id'=>'2', 'display_name'=>'Deniz', 'username'=>'deniz'], 'post owner in the profile list');
 expectSocial(!array_key_exists('owner_id', $written) && !array_key_exists('owner_name', $written), 'clean reply fields');
+// Threads: the top ones with the number of answers, and the answers under each, also those to another answer.
+$tops = fn(array $params = [], ?array $who = null) => $service->replies($who ?? $viewer, $post + ['threads'=>'1'] + $params)['replies'];
+$under = fn(string $id, array $params = [], ?array $who = null) => $service->replies($who ?? $viewer, $post + ['under'=>$id] + $params);
+$deeper = $add($viewer, 'Yanıta yanıt', ['parent_id'=>$answer]);
+expectSocial(array_column($tops(), 'reply_count', 'id') === [$root => 2] && $tops()[0]['root_id'] === null, 'one thread');
+expectSocial(array_column($under($root)['replies'], 'root_id', 'id') === [$answer => $root, $deeper => $root], 'answers in the order they were written');
+expectSocial($tops(['only'=>$answer])[0]['id'] === $answer && $tops(['only'=>$root])[0]['reply_count'] === 2, 'one comment of a thread');
+expectSocial($under($root)['replies'][1]['parent']['id'] === $answer && !isset($thread()['replies'][0]['reply_count']), 'who was answered');
+$service->pinComment($other, $child + ['pinned'=>true]);
+expectSocial(array_column($tops(), 'id') === [$answer, $root] && array_column($under($root)['replies'], 'id') === [$answer, $deeper], 'a pinned answer is also on top');
+$service->pinComment($other, $child + ['pinned'=>false]);
+$long = $add($viewer, 'Uzun');
+$many = array_map(fn($n) => $add($viewer, "Yanıt $n", ['parent_id'=>$long]), range(1, 32));
+$first = $under($long);
+expectSocial($first['has_more'] && array_column($first['replies'], 'id') === array_slice($many, 0, 30), 'first answers');
+expectSocial(array_column($under($long, ['before'=>$first['next_cursor']])['replies'], 'id') === array_slice($many, 30), 'next answers');
+$service->deleteComment($viewer, ['comment_id'=>$long]);
+expectSocial(count($tops()) === 30 && $tops()[0]['id'] === end($many) && $tops()[0]['root_id'] === null, 'answers stay when the top is deleted');
+$service->reply($other, $post + ['body'=>'Devam', 'parent_id'=>end($many)]);
+expectSocial($tops()[0]['reply_count'] === 1, 'a thread of its own');
+$db->exec("DELETE FROM comments WHERE id >= $deeper");
 denied(fn() => $service->reply($viewer, ['post_id'=>'3','parent_id'=>$root,'body'=>'cross-post']), 404);
 denied(fn() => $add($viewer, 'invalid', ['parent_id'=>'0']), 422);
 denied(fn() => $service->editComment($other, $comment + ['body'=>'wrong']), 422);

@@ -1,4 +1,4 @@
-import type { Post, PostView, Reply, SocialProfile, Timeline } from './api';
+import type { Activity, Listing, Post, PostView, Reply, SocialProfile, Timeline } from './api';
 import type { Category, QuestionState } from './categories';
 
 /** Something that happened to a post. Every mounted list applies it in place instead of reloading. */
@@ -14,6 +14,8 @@ export type PostEvent =
   | { type: 'comment'; id: string; change: (reply: Reply) => Reply | undefined }
   | { type: 'commented'; reply: Reply }
   | { type: 'stale' }
+  /** The reader changed a collection of saved posts, or what is in it. */
+  | { type: 'collections' }
   | { type: 'new'; only?: 'profile' };
 
 type Listener = (event: PostEvent) => void;
@@ -125,6 +127,38 @@ export function applyTimeline(timeline: Timeline, event: PostEvent): Timeline {
     posts: category && event.type === 'patch' ? posts.filter(post => post.id !== event.id || inCategory(post, category, state)) : posts,
     profile: fewer ? { ...profile, post_count: Math.max(0, profile.post_count - 1) } : profile,
   };
+}
+
+export type FeedRow = { key: string; post: Post } | { key: string; event: Activity } | { key: string; listing: Listing };
+
+/** The rows of a list. In the feed of the campus the events and offers stand between the posts, at the time they were published. */
+export function feedRows({ posts, events = [], listings = [] }: Pick<Timeline, 'posts' | 'events' | 'listings'>): FeedRow[] {
+  const extras: { at: string; row: FeedRow }[] = [
+    ...events.map(event => ({ at: event.created_at ?? '', row: { key: 'event-' + event.id, event } })),
+    ...listings.map(listing => ({ at: listing.created_at ?? '', row: { key: 'listing-' + listing.id, listing } })),
+  ].sort((a, b) => a.at < b.at ? 1 : a.at > b.at ? -1 : 0);
+  const rows: FeedRow[] = [];
+  let next = 0;
+  for (const post of posts) {
+    while (next < extras.length && extras[next].at >= post.created_at) rows.push(extras[next++].row);
+    rows.push({ key: post.id, post });
+  }
+  return [...rows, ...extras.slice(next).map(extra => extra.row)];
+}
+
+const added = <T extends { id: string }>(old: T[] = [], more: T[] = []) => [...old, ...more.filter(row => !old.some(known => known.id === row.id))];
+
+/** The next page below what is already there. */
+export function withPage(old: Timeline, page: Timeline): Timeline {
+  return { ...page, posts: added(old.posts, page.posts), events: added(old.events, page.events), listings: added(old.listings, page.listings) };
+}
+
+/** The top of a list, to keep on the device. What was published before its last post belongs to the rest. */
+export function firstPosts(page: Timeline, count: number): Timeline {
+  if (page.posts.length <= count) return page;
+  const posts = page.posts.slice(0, count);
+  const recent = (row: { created_at?: string }) => (row.created_at ?? '') >= posts[count - 1].created_at;
+  return { ...page, posts, events: page.events?.filter(recent), listings: page.listings?.filter(recent), has_more: true };
 }
 
 /** Changes made while a request was on its way are applied to its response, so older data cannot undo them. */

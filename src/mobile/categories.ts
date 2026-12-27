@@ -14,6 +14,13 @@ export type ItemStatus = 'lost' | 'found' | 'returned';
 export const categoryKeys = Object.keys(categories) as Category[];
 export const itemLabels: Record<ItemStatus, string> = { lost: 'Kaybettim', found: 'Buldum', returned: 'Sahibine ulaştı' };
 
+/** What the line above a lost or found item says, and what a reader can do about it. */
+export const itemNotices: Record<ItemStatus, [title: string, note: string]> = {
+  lost: ['Kayıp eşya aranıyor', 'Gördüysen veya bulduysan haber ver.'],
+  found: ['Eşya bulundu, sahibi aranıyor', 'Seninse mesajla bir özelliğini söyle.'],
+  returned: ['Sahibine ulaştı', ''],
+};
+
 type Labelled = Pick<Post, 'category' | 'solved' | 'item_status'>;
 
 /** The line under the name of the author. General posts, and posts from older servers, have none. */

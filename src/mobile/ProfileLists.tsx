@@ -3,7 +3,7 @@ import { commentActions, deleteButtons, relativeTime } from './profileTools';
 import React, { ReactElement, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { api, CommentSort, errorMessage, LikeTarget, PeopleList, Person, Post, Reply, User } from './api';
+import { Activity, api, CommentTarget, errorMessage, LikeTarget, PeopleList, Person, Post, Reply, User } from './api';
 import { MenuModal, MenuPanel, Option } from './BottomSheet';
 import { BackButton, Button, ErrorMessage } from './components';
 import { useReconnect } from './ConnectionBar';
@@ -116,9 +116,10 @@ export function TagSheet({ tag, close, open }: { tag: string; close: () => void;
   </Sheet>;
 }
 
-type PeopleSource = { author: string; list: PeopleList; target?: never } | { target: LikeTarget; author?: never; list?: never };
+type PeopleSource = { author: string; list: PeopleList; target?: never; event?: never } | { target: LikeTarget; author?: never; list?: never; event?: never }
+  | { /** Who comes to this event. */ event: string; target?: never; author?: never; list?: never };
 
-export function People({ author, list, onProfile, bottomSpace, target, empty = 'Bu liste henüz boş.' }: PeopleSource & {
+export function People({ author, list, onProfile, bottomSpace, target, event, empty = 'Bu liste henüz boş.' }: PeopleSource & {
   bottomSpace?: number; empty?: string; onProfile: (id: string, person: Person) => void;
 }) {
   const [revision, setRevision] = useState(0);
@@ -133,7 +134,7 @@ export function People({ author, list, onProfile, bottomSpace, target, empty = '
   }
   return <Pages<Person> bottomSpace={bottomSpace} revision={revision} empty={blocked ? 'Engellediğin hesap yok.' : empty}
     fetchPage={async before => {
-      const result = target ? await api.likers(target, before) : await api.people(author, list, before);
+      const result = event !== undefined ? await api.participants(event, before) : target ? await api.likers(target, before) : await api.people(author, list, before);
       return { rows: result.people, has_more: result.has_more };
     }}
     render={item => <Pressable style={s.row} disabled={blocked} onPress={() => onProfile(item.id, item)}>
@@ -146,8 +147,6 @@ export function People({ author, list, onProfile, bottomSpace, target, empty = '
     </Pressable>} />;
 }
 
-const sorts = { newest: 'En yeni', oldest: 'En eski', popular: 'En çok beğenilen' } as const;
-
 type CommentChange = 'accept' | 'edit' | 'delete' | 'pin';
 
 /** The label changes at once in every list; which comment was chosen before comes with the next load. */
@@ -158,8 +157,8 @@ async function acceptAnswer(item: Reply) {
   publish({ type: 'patch', id: item.post_id, change: post => ({ ...post, solved: accepted }) });
 }
 
-function CommentMenu({ item, own, owner, question, close, changed }: {
-  item: Reply; own: boolean; owner: boolean; question: boolean; close: () => void; changed: (action: CommentChange) => void;
+function CommentMenu({ item, own, owner, question, event, close, changed }: {
+  item: Reply; own: boolean; owner: boolean; question: boolean; event: boolean; close: () => void; changed: (action: CommentChange) => void;
 }) {
   const [mode, setMode] = useState<'menu' | 'edit' | 'report'>('menu');
   const [body, setBody] = useState(item.body);
@@ -192,7 +191,7 @@ function CommentMenu({ item, own, owner, question, close, changed }: {
   const dismiss = () => { if (!busy) close(); };
   if (mode === 'menu') return <MenuModal close={dismiss}>
     <MenuPanel close={dismiss}>
-      {commentActions(own, owner, question).map(action => <Option key={action} icon={commentIcons[action]} label={labels[action]} disabled={busy}
+      {commentActions(own, owner, question, event).map(action => <Option key={action} icon={commentIcons[action]} label={labels[action]} disabled={busy}
         danger={action === 'delete' || action === 'report'} onPress={() => {
           if (action === 'delete') Alert.alert('Yorumu sil?', 'Yorum kaldırılacak. Altındaki yanıtlar kalacak.',
             deleteButtons(() => void apply('delete')));
@@ -219,20 +218,27 @@ const commentIcons = { accept: 'checkmark-circle-outline', edit: 'create-outline
 
 const SENDING = 'sending';
 
-export function Replies({ target, post, me, write = false, answer, focus, onAnswer, place, visible = true, onOpen, onCountChange, onRefresh, header, onProfile, onThread, bottomSpace }: {
-  onCountChange?: () => void; onRefresh?: () => void; post?: Post; me?: User; target: { author: string } | { post_id: string };
+/** The opened answers of one comment. */
+type Thread = { rows: Reply[]; more: boolean; loading: boolean };
+
+export function Replies({ target, post, event, me, write = false, answer, focus, onAnswer, place, visible = true, onOpen, onCountChange, onRefresh, header, onProfile, onThread, bottomSpace }: {
+  onCountChange?: () => void; onRefresh?: () => void; post?: Post; me?: User; target: CommentTarget;
+  /** The event whose comments these are. */
+  event?: Activity;
   header?: ReactElement; bottomSpace?: number; onProfile: (id: string) => void; onThread?: (id: string) => void;
   /** The comment to answer: `answer` is where the field starts, `onAnswer` is for lists without a field. */
   answer?: Reply; onAnswer?: (reply: Reply) => void; place?: Place; visible?: boolean;
   /** Opens the keyboard as soon as the comment field is there. */
-  write?: boolean; onOpen: (id: string) => void;
+  write?: boolean; /** Opens a post found under a tag. */ onOpen?: (id: string) => void;
   /** The comment a notification is about, shown above the others. */
   focus?: string;
 }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
-  const [sort, setSort] = useState<CommentSort>('newest');
+  const [threads, setThreads] = useState<Record<string, Thread>>({});
+  // Every comment that came as the top of a thread, to know where an answer belongs.
+  const tops = useRef(new Set<string>()).current;
   const [likers, setLikers] = useState<string>();
   const [parent, setParent] = useState(answer);
   const [menu, setMenu] = useState<Reply>();
@@ -241,16 +247,21 @@ export function Replies({ target, post, me, write = false, answer, focus, onAnsw
   const [focused, setFocused] = useState<Reply | 'gone'>();
   const author = 'author' in target ? target.author : undefined;
   useEffect(() => {
-    if (!focus || !post) return;
+    if (!focus || !(post || event)) return;
     let active = true;
     // Without the comment the thread is still useful, so a failed request is not reported.
-    api.comment(post.id, focus).then(found => { if (active) setFocused(found ? withPendingLike(found) : 'gone'); }).catch(() => {});
+    api.comment(target, focus).then(found => {
+      if (!active) return;
+      if (found?.root_id === null) tops.add(found.id);
+      setFocused(found ? withPendingLike(found) : 'gone');
+    }).catch(() => {});
     return () => { active = false; };
-  }, [focus, post?.id]);
-  useEffect(() => subscribe(event => {
-    setFocused(old => old && old !== 'gone' ? applyReplies([old], event)[0] : old);
-    setAdded(old => old.length ? applyReplies(old, event) : old);
-    if (author && event.type === 'stale') setRevision(v => v + 1);
+  }, [focus, post?.id, event?.id]);
+  useEffect(() => subscribe(change => {
+    setFocused(old => old && old !== 'gone' ? applyReplies([old], change)[0] : old);
+    setAdded(old => old.length ? applyReplies(old, change) : old);
+    if (change.type === 'comment') setThreads(old => Object.fromEntries(Object.entries(old).map(([id, thread]) => [id, { ...thread, rows: applyReplies(thread.rows, change) }])));
+    if (author && change.type === 'stale') setRevision(v => v + 1);
   }), [author]);
   useEffect(() => {
     if (visible) return;
@@ -259,7 +270,7 @@ export function Replies({ target, post, me, write = false, answer, focus, onAnsw
     setLikers(undefined);
   }, [visible]);
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
-  const writable = !!post && !post.archived && (post.can_reply ?? !post.comments_closed);
+  const writable = post ? !post.archived && (post.can_reply ?? !post.comments_closed) : !!event;
   useEffect(() => {
     if (!write || !writable) return;
     // Android ignores the focus while the sheet is still sliding in.
@@ -267,10 +278,33 @@ export function Replies({ target, post, me, write = false, answer, focus, onAnsw
     return () => clearTimeout(timer);
   }, [write, writable]);
 
+  /** Loads the answers under a comment, or the next page of them. */
+  async function openThread(top: string, append = false) {
+    const old = threads[top]?.rows ?? [];
+    setThreads(all => ({ ...all, [top]: { rows: all[top]?.rows ?? [], more: false, loading: true } }));
+    try {
+      const page = await api.replies(target, append ? old[old.length - 1]?.id : undefined, top);
+      const rows = page.replies.map(withPendingLike);
+      // Closed in the meantime, it stays closed.
+      setThreads(all => all[top] ? { ...all, [top]: { rows: append ? [...all[top].rows, ...rows.filter(row => !all[top].rows.some(item => item.id === row.id))] : rows,
+        more: page.has_more, loading: false } } : all);
+    } catch (err) {
+      setThreads(all => {
+        const { [top]: failed, ...rest } = all;
+        return failed?.rows.length ? { ...rest, [top]: { ...failed, more: true, loading: false } } : rest;
+      });
+      Alert.alert('Yanıtlar yüklenemedi', errorMessage(err, 'Tekrar dene.'));
+    }
+  }
+  function closeThread(top: string) {
+    setThreads(({ [top]: _, ...rest }) => rest);
+  }
+
   function reload() {
     onCountChange?.();
     setAdded([]);
     setRevision(v => v + 1);
+    for (const top of Object.keys(threads)) void openThread(top);
   }
 
   async function accept(item: Reply) {
@@ -284,23 +318,28 @@ export function Replies({ target, post, me, write = false, answer, focus, onAnsw
 
   async function send() {
     const body = text.trim();
-    if (!post || !me || !writable || busy || !body) return;
+    if (!me || !writable || busy || !body) return;
     const answered = parent;
+    const root = answered?.root_id !== undefined ? answered.root_id ?? answered.id : undefined;
+    // The answer goes into its thread when that one is in the list, otherwise on top, with the words it answers.
+    const under = root && tops.has(root) ? root : undefined;
     setBusy(true);
     setText('');
     setParent(undefined);
     const draft: Reply = {
-      id: SENDING, post_id: post.id, author_id: me.id, display_name: me.display_name, username: me.username, avatar_key: me.avatar_key,
-      body, original: post.body ?? '', created_at: new Date().toISOString(), edited_at: null, is_post_author: !post.club && post.author_id === me.id,
+      id: SENDING, post_id: post?.id ?? '', root_id: under ?? null, author_id: me.id, display_name: me.display_name, username: me.username, avatar_key: me.avatar_key,
+      body, original: post?.body ?? '', created_at: new Date().toISOString(), edited_at: null, is_post_author: post ? !post.club && post.author_id === me.id : !!event?.can_edit && (!event.club_id || me.account_type === 'club'),
       pinned: false, liked: false, like_count: 0,
       parent: answered ? { id: answered.id, display_name: answered.display_name, body: answered.body } : null,
-      post_author: { id: post.author_id, display_name: post.display_name, username: post.username },
+      ...post && { post_author: { id: post.author_id, display_name: post.display_name, username: post.username } },
     };
+    if (under && !threads[under]) void openThread(under);
     setAdded(old => [draft, ...old]);
     try {
-      const { id } = await api.reply(post.id, body, answered?.id);
+      const { id } = await api.reply(target, body, answered?.id);
       setAdded(old => old.map(item => item.id === SENDING ? { ...item, id } : item));
-      publish({ type: 'commented', reply: { ...draft, id } });
+      if (post) publish({ type: 'commented', reply: { ...draft, id } });
+      if (under) publish({ type: 'comment', id: under, change: reply => ({ ...reply, reply_count: (reply.reply_count ?? 0) + 1 }) });
       onCountChange?.();
     } catch (err) {
       setAdded(old => old.filter(item => item.id !== SENDING));
@@ -315,13 +354,6 @@ export function Replies({ target, post, me, write = false, answer, focus, onAnsw
     {header}
     <View style={s.pad}>
       <Text style={type.heading}>Yorumlar · {post.comment_count ?? 0}</Text>
-      <View style={s.actions} accessibilityRole="tablist">
-        {(Object.keys(sorts) as CommentSort[]).map(key => <Pressable key={key} accessibilityRole="tab"
-          accessibilityState={{ selected: sort === key }} onPress={() => { setAdded([]); setSort(key); }} disabled={busy}
-          style={[s.sort, sort === key && { backgroundColor: colors.tint }]}>
-          <Text style={[type.small, sort === key && s.blue]}>{sorts[key]}</Text>
-        </Pressable>)}
-      </View>
       {!post.comments_closed && post.can_reply === false && <Text style={type.bodyMuted}>
         {post.audience === 'followers' ? 'Yalnızca takipçiler yorum yapabilir.'
           : post.audience === 'following' ? 'Yalnızca gönderi sahibinin takip ettiği kişiler yorum yapabilir.'
@@ -332,12 +364,84 @@ export function Replies({ target, post, me, write = false, answer, focus, onAnsw
     </View>
   </> : header;
 
+  function comment(item: Reply, thread?: string): ReactElement {
+    const sending = item.id === SENDING;
+    const locked = sending || !!post?.archived;
+    const mine = !!me && item.post_author?.id === me.id;
+    const opened = thread ? undefined : threads[item.id];
+    const fresh = thread ? [] : added.filter(row => row.root_id === item.id && !opened?.rows.some(known => known.id === row.id));
+    const answers = [...opened?.rows ?? [], ...fresh];
+    const count = Math.max(item.reply_count ?? 0, answers.length);
+    return <View key={item.id} style={[s.row, { alignItems: 'flex-start' }, !!thread && s.nested, sending && { opacity: 0.6 }, item.id === focus && s.focused]}>
+      <Pressable onPress={() => onProfile(item.author_id)}><Photo name={item.display_name} imageKey={item.avatar_key} size={thread ? 30 : undefined} /></Pressable>
+      <View style={s.content}>
+        {onThread && <Pressable accessibilityRole="button" accessibilityHint="Gönderiyi açar" onPress={() => onThread(item.post_id)} style={s.quote}>
+          {item.post_author && <Text style={[type.small, s.blue]} numberOfLines={1}>
+            {mine ? 'Senin gönderin' : item.post_author.display_name + (item.post_author.username ? ' @' + item.post_author.username : '')}
+          </Text>}
+          <Text style={type.small} numberOfLines={2}>{item.original || 'Fotoğraflı gönderi'}</Text>
+        </Pressable>}
+        {item.accepted && <Text style={[type.small, s.accepted]}><Ionicons name="checkmark-circle" /> Doğru cevap</Text>}
+        {item.pinned && <Text style={[type.small, s.blue]}><Ionicons name="pin" /> Sabitlenmiş yorum</Text>}
+        <View style={s.actions}>
+          <Pressable style={s.content} onPress={() => onProfile(item.author_id)}>
+            <Text style={type.label}>{item.display_name}
+              <Text style={[type.small, s.plain]}>  {sending ? 'Gönderiliyor…' : relativeTime(item.created_at)}{item.edited_at ? ' · düzenlendi' : ''}</Text>
+            </Text>
+            {item.is_post_author && <Text style={[type.small, s.blue]}>{event ? 'Düzenleyen' : 'Gönderi sahibi'}</Text>}
+          </Pressable>
+          {!locked && <Pressable accessibilityRole="button" accessibilityLabel="Yorum seçenekleri"
+            style={s.more} hitSlop={8} disabled={busy} onPress={() => setMenu(item)}>
+            <Ionicons name="ellipsis-horizontal" size={19} color={colors.muted} />
+          </Pressable>}
+        </View>
+        {thread ? item.parent && item.parent.id !== thread && <Text style={[type.small, s.blue]} numberOfLines={1}>{item.parent.display_name} için yanıt</Text>
+          : item.parent && <View style={s.quote}>
+          <Text style={[type.small, s.blue]} numberOfLines={1}>{item.parent.display_name} için yanıt</Text>
+          <Text style={type.small} numberOfLines={2}>{item.parent.body}</Text>
+        </View>}
+        <PostBody post={item} visit={onProfile} search={onOpen && setTag} />
+        {!sending && <View style={s.actions}>
+          <Pressable accessibilityRole="button" accessibilityLabel={item.liked ? 'Yorum beğenisini kaldır' : 'Yorumu beğen'}
+            accessibilityState={{ selected: item.liked }} style={s.like} hitSlop={8} disabled={locked}
+            onPress={() => likeComment(item)}>
+            <Ionicons name={item.liked ? 'heart' : 'heart-outline'} color={item.liked ? colors.danger : colors.muted} size={18} />
+          </Pressable>
+          {item.like_count > 0 && <Pressable style={s.tool} disabled={locked} accessibilityRole="button"
+            accessibilityLabel="Yorumu beğenenler" onPress={() => setLikers(item.id)}>
+            <Text style={type.small}>{item.like_count} beğeni</Text>
+          </Pressable>}
+          {(writable || onAnswer) && <Pressable style={s.tool} disabled={busy} accessibilityRole="button" onPress={() => {
+            if (onAnswer) { onAnswer(item); return; }
+            setParent(item);
+            input.current?.focus();
+          }}><Text style={[type.small, s.answer]}>Yanıtla</Text></Pressable>}
+          {choosing && <Pressable style={s.tool} disabled={busy} accessibilityRole="button" onPress={() => void accept(item)}>
+            <Text style={[type.small, s.blue]}>Doğru cevap seç</Text>
+          </Pressable>}
+        </View>}
+        {!thread && !sending && count > 0 && <>
+          <Pressable style={s.answers} accessibilityRole="button" accessibilityState={{ expanded: !!opened }} disabled={opened?.loading}
+            onPress={() => { if (opened) closeThread(item.id); else void openThread(item.id); }}>
+            <View style={s.dash} />
+            <Text style={[type.small, s.answer]}>{opened ? 'Yanıtları gizle' : count === 1 ? '1 yanıtı gör' : count + ' yanıtı gör'}</Text>
+          </Pressable>
+          {opened && answers.map(row => comment(row, item.id))}
+          {opened?.loading && <ActivityIndicator color={colors.primary} />}
+          {opened?.more && <Pressable style={s.answers} accessibilityRole="button" onPress={() => void openThread(item.id, true)}>
+            <Text style={[type.small, s.answer]}>Diğer yanıtları göster</Text>
+          </Pressable>}
+        </>}
+      </View>
+    </View>;
+  }
+
   return <>
-    {tag && <TagSheet tag={tag} close={() => setTag(undefined)} open={onOpen} />}
+    {tag && onOpen && <TagSheet tag={tag} close={() => setTag(undefined)} open={onOpen} />}
     {likers && <Likers target={{ comment_id: likers }} close={() => setLikers(undefined)} onProfile={onProfile} />}
-    {menu && <CommentMenu item={menu} own={me?.id === menu.author_id} owner={!!me && me.id === (post?.author_id ?? menu.post_author?.id)}
+    {menu && <CommentMenu item={menu} own={me?.id === menu.author_id} owner={event ? !!event.can_edit : !!me && me.id === (post?.author_id ?? menu.post_author?.id)} event={!!event}
       question={post?.category === 'question'} close={() => setMenu(undefined)} changed={action => {
-        if (!post) {
+        if (!post && !event) {
           // Everything on screen is already updated, so the list keeps its place.
           setMenu(undefined);
           if (action === 'delete') publish({ type: 'patch', id: menu.post_id,
@@ -348,67 +452,15 @@ export function Replies({ target, post, me, write = false, answer, focus, onAnsw
         setMenu(undefined);
         reload();
       }} />}
-    <Pages<Reply> key={sort} lead={focused === 'gone' ? undefined : focused} added={added} onRefresh={onRefresh} bottomSpace={bottomSpace} header={top} revision={revision} place={place} visible={visible}
+    <Pages<Reply> lead={focused === 'gone' ? undefined : focused} added={added.filter(item => !item.root_id)} onRefresh={() => { setThreads({}); onRefresh?.(); }} bottomSpace={bottomSpace} header={top} revision={revision} place={place} visible={visible}
       apply={(rows, event) => applyReplies(rows, event, author)}
-      empty={!author ? 'Henüz yorum yok.' : author === me?.id ? 'Yazdığın yorumlar burada görünür.' : 'Bu öğrenci henüz yorum yapmadı.'}
+      empty={event ? 'Henüz yorum yok. İlk soruyu sen sorabilirsin.' : !author ? 'Henüz yorum yok.' : author === me?.id ? 'Yazdığın yorumlar burada görünür.' : 'Bu öğrenci henüz yorum yapmadı.'}
       fetchPage={async before => {
-        const result = await api.replies(target, before, sort);
+        const result = await api.replies(target, before);
+        for (const row of result.replies) tops.add(row.id);
         return { rows: result.replies.map(withPendingLike), has_more: result.has_more, cursor: result.next_cursor };
       }}
-      render={item => {
-        const sending = item.id === SENDING;
-        const locked = sending || !!post?.archived;
-        const mine = !!me && item.post_author?.id === me.id;
-        return <View style={[s.row, { alignItems: 'flex-start' }, sending && { opacity: 0.6 }, item.id === focus && s.focused]}>
-        <Pressable onPress={() => onProfile(item.author_id)}><Photo name={item.display_name} imageKey={item.avatar_key} /></Pressable>
-        <View style={s.content}>
-          {onThread && <Pressable accessibilityRole="button" accessibilityHint="Gönderiyi açar" onPress={() => onThread(item.post_id)} style={s.quote}>
-            {item.post_author && <Text style={[type.small, s.blue]} numberOfLines={1}>
-              {mine ? 'Senin gönderin' : item.post_author.display_name + (item.post_author.username ? ' @' + item.post_author.username : '')}
-            </Text>}
-            <Text style={type.small} numberOfLines={2}>{item.original || 'Fotoğraflı gönderi'}</Text>
-          </Pressable>}
-          {item.accepted && <Text style={[type.small, s.accepted]}><Ionicons name="checkmark-circle" /> Doğru cevap</Text>}
-          {item.pinned && <Text style={[type.small, s.blue]}><Ionicons name="pin" /> Sabitlenmiş yorum</Text>}
-          <View style={s.actions}>
-            <Pressable style={s.content} onPress={() => onProfile(item.author_id)}>
-              <Text style={type.label}>{item.display_name}
-                <Text style={[type.small, s.plain]}>  {sending ? 'Gönderiliyor…' : relativeTime(item.created_at)}{item.edited_at ? ' · düzenlendi' : ''}</Text>
-              </Text>
-              {item.is_post_author && <Text style={[type.small, s.blue]}>Gönderi sahibi</Text>}
-            </Pressable>
-            {!locked && <Pressable accessibilityRole="button" accessibilityLabel="Yorum seçenekleri"
-              style={s.more} hitSlop={8} disabled={busy} onPress={() => setMenu(item)}>
-              <Ionicons name="ellipsis-horizontal" size={19} color={colors.muted} />
-            </Pressable>}
-          </View>
-          {item.parent && <View style={s.quote}>
-            <Text style={[type.small, s.blue]} numberOfLines={1}>{item.parent.display_name} için yanıt</Text>
-            <Text style={type.small} numberOfLines={2}>{item.parent.body}</Text>
-          </View>}
-          <PostBody post={item} visit={onProfile} search={setTag} />
-          {!sending && <View style={s.actions}>
-            <Pressable accessibilityRole="button" accessibilityLabel={item.liked ? 'Yorum beğenisini kaldır' : 'Yorumu beğen'}
-              accessibilityState={{ selected: item.liked }} style={s.like} hitSlop={8} disabled={locked}
-              onPress={() => likeComment(item)}>
-              <Ionicons name={item.liked ? 'heart' : 'heart-outline'} color={item.liked ? colors.danger : colors.muted} size={18} />
-            </Pressable>
-            {item.like_count > 0 && <Pressable style={s.tool} disabled={locked} accessibilityRole="button"
-              accessibilityLabel="Yorumu beğenenler" onPress={() => setLikers(item.id)}>
-              <Text style={type.small}>{item.like_count} beğeni</Text>
-            </Pressable>}
-            {(writable || onAnswer) && <Pressable style={s.tool} disabled={busy} accessibilityRole="button" onPress={() => {
-              if (onAnswer) { onAnswer(item); return; }
-              setParent(item);
-              input.current?.focus();
-            }}><Text style={[type.small, s.answer]}>Yanıtla</Text></Pressable>}
-            {choosing && <Pressable style={s.tool} disabled={busy} accessibilityRole="button" onPress={() => void accept(item)}>
-              <Text style={[type.small, s.blue]}>Doğru cevap seç</Text>
-            </Pressable>}
-          </View>}
-        </View>
-      </View>;
-      }} />
+      render={item => comment(item)} />
     {writable && <>
       {parent && <View style={s.row}>
         <Text style={[type.label, s.blue, { flex: 1 }]} numberOfLines={1}>{parent.display_name} için yanıt</Text>
@@ -460,7 +512,9 @@ const s = StyleSheet.create({
   focused: { backgroundColor: colors.background },
   pad: { padding: 18, gap: 12 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
-  sort: { paddingHorizontal: 10, paddingVertical: 11, borderRadius: 16 },
+  nested: { paddingHorizontal: 0, paddingVertical: 8, gap: 10, borderBottomWidth: 0 },
+  answers: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 40 },
+  dash: { width: 24, height: 1, backgroundColor: colors.subtle },
   blue: { color: colors.primary, fontWeight: '600' },
   tool: { flexDirection: 'row', gap: 5, alignItems: 'center', minWidth: 44, minHeight: 44, justifyContent: 'center' },
   quote: { borderRadius: 12, padding: 14, backgroundColor: colors.background, borderLeftWidth: 3, borderLeftColor: colors.primary, marginBottom: 8 },

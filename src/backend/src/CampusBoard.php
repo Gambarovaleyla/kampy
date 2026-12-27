@@ -11,24 +11,38 @@ trait CampusBoard
     {
         $kind = $params['kind'] ?? null;
         if (!in_array($kind,['market','study','lost_found'],true)) throw new ApiError(422,'invalid_kind','Bir bölüm seç.');
-        $person = 'CAST(m.user_id AS CHAR) AS author_id,a.display_name,a.username,a.avatar_key';
-        if ($kind === 'lost_found') {
-            $sql = "SELECT CAST(p.id AS CHAR) AS id,p.item_status,p.body AS description,$person,
-                (SELECT storage_key FROM post_media WHERE post_id=p.id AND position=0 LIMIT 1) AS image_key
-                FROM posts p JOIN profiles a ON a.user_id=p.author_id JOIN student_memberships m ON m.user_id=p.author_id
-                AND m.university_id=p.university_id" . self::VISIBLE_MEMBER .
-                " AND p.category='lost_found' AND p.item_status IN ('lost','found') AND p.archived_at IS NULL AND p.removed_at IS NULL ORDER BY p.id DESC";
-        } else {
-            $filter = $kind === 'market' ? 'l.price_kurus IS NOT NULL' : 'l.course_code IS NOT NULL';
-            $sql = "SELECT CAST(l.id AS CHAR) AS id,l.title,l.description,l.price_kurus,l.item_condition,l.course_code,$person,
-                (SELECT storage_key FROM listing_media WHERE listing_id=l.id ORDER BY id LIMIT 1) AS image_key
-                FROM listings l JOIN profiles a ON a.user_id=l.author_id JOIN student_memberships m ON m.user_id=l.author_id
-                AND m.university_id=l.university_id" . self::VISIBLE_MEMBER .
-                " AND $filter AND l.status='open' AND (l.expires_at IS NULL OR l.expires_at>UTC_TIMESTAMP()) ORDER BY l.id DESC";
-        }
-        $q = $this->db->prepare($sql . ' LIMIT 100');
+        if ($kind !== 'lost_found') return ['items'=>$this->offers($viewer,[null,null],$kind)];
+        $q = $this->db->prepare('SELECT CAST(p.id AS CHAR) AS id,p.item_status,p.body AS description,' . $this->offerer() . ",
+            (SELECT storage_key FROM post_media WHERE post_id=p.id AND position=0 LIMIT 1) AS image_key
+            FROM posts p JOIN profiles a ON a.user_id=p.author_id JOIN student_memberships m ON m.user_id=p.author_id
+            AND m.university_id=p.university_id" . self::VISIBLE_MEMBER .
+            " AND p.category='lost_found' AND p.item_status IN ('lost','found') AND p.archived_at IS NULL AND p.removed_at IS NULL ORDER BY p.id DESC LIMIT 100");
         $q->execute($this->scope($viewer));
         return ['items'=>$q->fetchAll()];
+    }
+
+    private function offerer(): string
+    {
+        return 'CAST(m.user_id AS CHAR) AS author_id,a.display_name,a.username,a.avatar_key';
+    }
+
+    /**
+     * What is for sale and who looks for company to study, newest first. Without a kind it reads both.
+     * @param array{?string, ?string} $between
+     */
+    private function offers(array $viewer, array $between, ?string $kind = null): array
+    {
+        $filter = ['market'=>'l.price_kurus IS NOT NULL','study'=>'l.course_code IS NOT NULL'][$kind ?? ''] ?? '(l.price_kurus IS NOT NULL OR l.course_code IS NOT NULL)';
+        [$time,$args] = $this->published('l',$between);
+        $q = $this->db->prepare('SELECT CAST(l.id AS CHAR) AS id,l.title,l.description,l.price_kurus,l.item_condition,l.course_code,l.created_at,' . $this->offerer() . ",
+            (SELECT storage_key FROM listing_media WHERE listing_id=l.id ORDER BY id LIMIT 1) AS image_key
+            FROM listings l JOIN profiles a ON a.user_id=l.author_id JOIN student_memberships m ON m.user_id=l.author_id
+            AND m.university_id=l.university_id" . self::VISIBLE_MEMBER .
+            " AND $filter AND l.status='open' AND (l.expires_at IS NULL OR l.expires_at>UTC_TIMESTAMP())$time ORDER BY l.id DESC LIMIT 100");
+        $q->execute([...$this->scope($viewer),...$args]);
+        $rows = $q->fetchAll();
+        foreach ($rows as &$row) $row['created_at'] = str_replace(' ','T',$row['created_at']).'Z';
+        return $rows;
     }
 
     public function publishListing(array $viewer, array $input): array

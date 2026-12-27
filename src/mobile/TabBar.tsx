@@ -9,13 +9,13 @@ import { Photo } from './Photos';
 import { colors } from './theme';
 
 const tabs: { id: Tab; label: string; name: string; icon: IconName; active: IconName }[] = [
-  { id: 'home', label: 'Akış', name: 'Akış', icon: 'home-outline', active: 'home' },
-  { id: 'activities', label: 'Kampüs', name: 'Kampüs yaşamı', icon: 'calendar-outline', active: 'calendar' },
+  { id: 'home', label: 'Kampüs', name: 'Kampüs akışı', icon: 'home-outline', active: 'home' },
+  { id: 'activities', label: 'Etkinlikler', name: 'Etkinlikler', icon: 'calendar-outline', active: 'calendar' },
   { id: 'create', label: '', name: 'Paylaş', icon: 'add', active: 'add' },
   { id: 'messages', label: 'Mesajlar', name: 'Mesajlar', icon: 'chatbubbles-outline', active: 'chatbubbles' },
   { id: 'profile', label: 'Profil', name: 'Profil', icon: 'person-outline', active: 'person' },
 ];
-/** A club has no campus life of its own to browse and writes to nobody. */
+/** A club joins no events and writes to nobody. */
 const clubTabs = tabs.filter(item => item.id === 'home' || item.id === 'create' || item.id === 'profile')
   .map(item => item.id === 'create' ? { ...item, name: 'Duyuru veya etkinlik paylaş' } : item.id === 'profile' ? { ...item, label: 'Kulüp', name: 'Kulüp sayfası' } : item);
 

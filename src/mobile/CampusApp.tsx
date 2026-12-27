@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api, Audience, ApiError, Conversation, errorMessage, FeedbackType, Person, User } from './api';
 import { AccountMenu, EditProfilePanel, FeedbackPanel, HelpPanel, MenuPage, PasswordPanel } from './AccountPanels';
 import { BackupEmailPanel } from './BackupEmailPanel';
-import { CampusBoard, CreateMenu, CreateSheet, Section, sections, Shortcut } from './CampusBoard';
+import { CreateMenu, CreateSheet, EventsPage, EventTalk, Section } from './CampusBoard';
 import { Composer, Draft, emptyDraft } from './Composer';
 import { ConnectionBar, useReconnect } from './ConnectionBar';
 import { save, saved } from './device';
@@ -56,7 +56,6 @@ export function CampusApp({ user, onAccounts, onLogout, onSessionChanged, onUser
   const [draft, setDraft] = useState<Draft>(() => ({ ...emptyDraft, ...saved<Partial<Draft>>('draft'), photos: saved<string[]>('draft-photos') ?? [] }));
   const [usualAudience, setUsualAudience] = useState<Audience>();
   const menuPlace = useRef(newPlace());
-  const [refreshing, setRefreshing] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
@@ -72,11 +71,8 @@ export function CampusApp({ user, onAccounts, onLogout, onSessionChanged, onUser
   const [keyboardOpen, setKeyboardOpen] = useState(Keyboard.isVisible());
   const previousTab = useRef<Tab>('home');
   const [club, setClub] = useState<{ id: string; name: string }>();
-  // Raising `visit` opens the campus tab at the given section again.
-  const [section, setSection] = useState<Section>('events');
-  // The plus button of the campus page is for events. The one in the middle of the tab bar opens a menu for the rest.
-  const [adding, setAdding] = useState(false);
-  const [creating, setCreating] = useState<'menu' | Shortcut>();
+  // The plus button in the middle of the tab bar opens a menu with everything that can be made.
+  const [creating, setCreating] = useState<'menu' | Section>();
   // A club publishes from its own page, so the plus button opens "Yönet" there.
   const ownClub = isClub(user) ? user.club : null;
   const [managing, setManaging] = useState(false);
@@ -87,8 +83,16 @@ export function CampusApp({ user, onAccounts, onLogout, onSessionChanged, onUser
   const [detail, setDetail] = useState<{ id: string } & Parameters<OpenPost>[1]>();
   // The home feed stays mounted behind other screens; raising this starts it again from the top.
   const [homeRevision, setHomeRevision] = useState(0);
+  const [homeStart, setHomeStart] = useState<Section>();
+  const [talk, setTalk] = useState<EventTalk>();
   // The own profile is loaded on the first visit and then kept the same way.
   const [profileOpened, setProfileOpened] = useState(false);
+
+  /** Starts the feed again, limited to one section or with everything. */
+  function renewHome(start?: Section) {
+    setHomeStart(start);
+    setHomeRevision(value => value + 1);
+  }
 
   const openPost: OpenPost = (id, options) => setDetail({ id, ...options });
 
@@ -145,14 +149,13 @@ export function CampusApp({ user, onAccounts, onLogout, onSessionChanged, onUser
     const listener = BackHandler.addEventListener('hardwareBackPress', () => {
       if (loggingOut || publishing) return true;
       if (overlay) { goBack(); return true; }
-      if (tab === 'activities' && section !== 'events') { setSection('events'); return true; }
       const previous = backTab(tab, previousTab.current);
       if (!previous) return false;
       selectTab(previous);
       return true;
     });
     return () => listener.remove();
-  }, [tab, section, overlay, overlayParent, loggingOut, publishing]);
+  }, [tab, overlay, overlayParent, loggingOut, publishing]);
 
   useEffect(() => {
     let active = true;
@@ -191,9 +194,9 @@ export function CampusApp({ user, onAccounts, onLogout, onSessionChanged, onUser
       if (target.to !== 'chat') {
         setChat(undefined);
         setClub(undefined);
-        if (target.to === 'activities') { openBoard('events'); return; }
+        if (target.to === 'activities') { openEvents(target.talk); return; }
         if (target.to === 'club') { selectTab('activities'); setClub({ id: target.id, name: 'Kulüp' }); return; }
-        if (target.to === 'feed') { selectTab('home'); setHomeRevision(value => value + 1); return; }
+        if (target.to === 'feed') { selectTab('home'); renewHome(); return; }
         if (target.to === 'profile' && !target.id) { selectTab('profile'); return; }
         // Going back from the post or the profile leads to the inbox.
         setOverlayParent(target.to === 'profile' ? 'notifications' : null);
@@ -258,7 +261,7 @@ export function CampusApp({ user, onAccounts, onLogout, onSessionChanged, onUser
       setDraft(emptyDraft);
       save('draft', undefined);
       setJustPosted(true);
-      setHomeRevision(value => value + 1);
+      renewHome();
       publishPost({ type: 'new', only: 'profile' });
       setFollowing(false);
       setTab('home');
@@ -278,26 +281,34 @@ export function CampusApp({ user, onAccounts, onLogout, onSessionChanged, onUser
     setJustPosted(false);
     if (next === 'create' && tab !== 'create') previousTab.current = tab;
     if (next === 'profile') setProfileOpened(true);
-    if (next === 'activities') setSection('events');
-    setAdding(false);
+    setTalk(undefined);
     setTab(next);
   }
 
-  function openBoard(start: Section) {
+  function openEvents(next?: EventTalk) {
     selectTab('activities');
-    setSection(start);
+    setTalk(next);
     setRevision(value => value + 1);
+  }
+
+  /** Leads to what was just made. */
+  function openNew(section: Section) {
+    if (section === 'events') { openEvents(); return; }
+    renewHome(section);
+    setFollowing(false);
+    selectTab('home');
   }
 
   function restartHome() {
     // After blocking someone the copy on the device would still show their posts.
     save('feed', undefined);
-    setHomeRevision(value => value + 1);
+    renewHome();
     setFollowing(false);
     selectTab('home');
   }
 
   function filterHome(value: boolean) {
+    setHomeStart(undefined);
     setFollowing(value);
     setJustPosted(false);
   }
@@ -340,7 +351,7 @@ export function CampusApp({ user, onAccounts, onLogout, onSessionChanged, onUser
   function openNotification(target: Target) {
     if (target.to === 'post') openPost(target.id, { focus: target.comment });
     else if (target.to === 'profile') visit(target.id ?? user.id);
-    else if (target.to === 'activities') openBoard('events');
+    else if (target.to === 'activities') openEvents(target.talk);
     else if (target.to === 'feed') restartHome();
     else if (target.to === 'club') setClub({ id: target.id, name: 'Kulüp' });
   }
@@ -393,12 +404,9 @@ export function CampusApp({ user, onAccounts, onLogout, onSessionChanged, onUser
             <Text style={styles.cancelText}>Vazgeç</Text>
           </Pressable>
           <Button label="Paylaş" style={styles.publish} onPress={() => void publish()} loading={publishing} disabled={choosing || !ready} />
-        </> : campusLife && section !== 'events' ? <>
-          <BackButton onPress={() => setSection('events')} />
-          <Text numberOfLines={1} style={[type.heading, styles.flex]}>{sections[section]}</Text>
         </> : <>
-          {campusLife && <HeaderIcon icon="add" label="Etkinlik oluştur" onPress={() => setAdding(true)} />}
-          <View style={styles.flex}>{campusLife ? <Text style={[type.heading, styles.centered]} accessibilityRole="header">Kampüs</Text> : tab === 'home' ? <Brand size="small" /> : <Text style={type.title} numberOfLines={1}>Mesajlar</Text>}</View>
+          {campusLife && <View style={styles.headerIcon} />}
+          <View style={styles.flex}>{campusLife ? <Text style={[type.heading, styles.centered]} accessibilityRole="header">Etkinlikler</Text> : tab === 'home' ? <Brand size="small" /> : <Text style={type.title} numberOfLines={1}>Mesajlar</Text>}</View>
           {home && <HeaderIcon icon="search-outline" label="Keşfet" onPress={openExplore} />}
           {messaging && <HeaderIcon icon="create-outline" label="Yeni mesaj" onPress={() => setChat({})} />}
           <HeaderIcon icon="notifications-outline" label="Bildirimler" badge={unreadCount} onPress={() => { setOverlayParent(null); setOverlay('notifications'); }} />
@@ -420,10 +428,10 @@ export function CampusApp({ user, onAccounts, onLogout, onSessionChanged, onUser
           setTimeout(() => setCreating(next), 400);
         }} />}
       {creating && creating !== 'menu' && <CreateSheet section={creating} close={() => setCreating(undefined)} onError={handleError}
-        done={() => { setCreating(undefined); openBoard(creating); }} />}
+        done={() => { setCreating(undefined); openNew(creating); }} />}
       {chat && <MessageSheet user={user} start={chat.person} close={closeChat} onUnread={setUnreadChats} onSessionChanged={onSessionChanged}
         onProfile={id => { closeChat(); visit(id); }}
-        onBlocked={() => { closeChat(); publishPost({ type: 'stale' }); setHomeRevision(value => value + 1); if (overlay === 'member') goBack(); }} />}
+        onBlocked={() => { closeChat(); publishPost({ type: 'stale' }); renewHome(); if (overlay === 'member') goBack(); }} />}
       <View style={styles.flex}>
       <View style={[StyleSheet.absoluteFill, !home && styles.hidden]} pointerEvents={home ? 'auto' : 'none'}
         accessibilityElementsHidden={!home} importantForAccessibility={home ? 'auto' : 'no-hide-descendants'}>
@@ -439,7 +447,7 @@ export function CampusApp({ user, onAccounts, onLogout, onSessionChanged, onUser
             <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
           </Card>
         ) : null}
-        onFilter={filterHome} onExplore={openExplore} onSection={ownClub ? undefined : openBoard} onProfile={visit} onEdit={editProfile}
+        onFilter={filterHome} onExplore={openExplore} start={homeStart} onMessage={ownClub ? undefined : person => setChat({ person })} onClub={setClub} onProfile={visit} onEdit={editProfile}
         onCreate={() => selectTab('create')} onSessionChanged={onSessionChanged} />
       </View>
       {exploring && <View style={[StyleSheet.absoluteFill, styles.white, overlay !== 'explore' && styles.hidden]} pointerEvents={overlay === 'explore' ? 'auto' : 'none'}
@@ -470,9 +478,7 @@ export function CampusApp({ user, onAccounts, onLogout, onSessionChanged, onUser
       </View>
       : messaging ? <Conversations rows={conversations} onRows={setConversations} revision={chatRevision} bottomSpace={paddingBottom}
         onOpen={person => setChat({ person })} onNew={() => setChat({})} onSessionChanged={onSessionChanged} />
-      : campusLife ? <CampusBoard section={section} onSection={setSection} adding={adding} closeAdding={() => setAdding(false)} university={user.university_name}
-        refreshing={refreshing} onRefresh={() => { setRefreshing(true); setRevision(value => value + 1); }} bottomSpace={paddingBottom}
-        openClub={setClub} me={user.id} revision={revision} finish={setRefreshing} onError={handleError} message={person => setChat({ person })} />
+      : campusLife ? <EventsPage user={user} talk={talk} endTalk={() => setTalk(undefined)} revision={revision} bottomSpace={paddingBottom} openClub={setClub} onProfile={visit} onError={handleError} />
       : overlay === 'menu' ? <AccountMenu user={user} notice={accountNotice} place={menuPlace.current} bottomSpace={paddingBottom} loggingOut={loggingOut}
         onOpen={openFromMenu} onLogout={onLogout} onError={handleError} />
       : overlay === 'notificationSettings' ? <NotificationSettings club={!!ownClub} bottomSpace={paddingBottom} onError={handleError} />
@@ -481,7 +487,7 @@ export function CampusApp({ user, onAccounts, onLogout, onSessionChanged, onUser
 
         {overlay === 'backup' && <BackupEmailPanel user={user} onUpdated={onUserChanged} autoSend={backupAutoSend} />}
         {overlay === 'profileEdit' && <EditProfilePanel user={user} onError={handleError} onSaved={updated => {
-          onUserChanged(updated); setHomeRevision(value => value + 1); publishPost({ type: 'stale' }); setAccountNotice('Profilin güncellendi.'); goBack();
+          onUserChanged(updated); renewHome(); publishPost({ type: 'stale' }); setAccountNotice('Profilin güncellendi.'); goBack();
         }} />}
         {overlay === 'password' && <PasswordPanel onError={handleError} onSaved={updated => {
           onUserChanged(updated); menuPlace.current = newPlace(); setAccountNotice('Şifren güncellendi.'); goBack();
@@ -500,7 +506,7 @@ function HeaderIcon({ icon, label, onPress, badge = 0 }: { icon: IconName; label
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={badge ? `${label}, ${badge} okunmamış` : label} onPress={onPress} hitSlop={6}
       style={({ pressed }) => [styles.headerIcon, pressed && styles.pressed]}>
-      <Ionicons name={icon} size={icon === 'add' ? 31 : 26} color={colors.ink} />
+      <Ionicons name={icon} size={26} color={colors.ink} />
       {badge > 0 && <View style={styles.notificationBadge}><Text style={styles.notificationBadgeText}>{badge > 99 ? '99+' : badge}</Text></View>}
     </Pressable>
   );

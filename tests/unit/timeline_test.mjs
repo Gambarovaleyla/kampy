@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { applyPosts, applyProfile, applyReplies, applyTimeline, createToggle, publish, subscribe, tracked, unwrap, withLike, withQuote, withRepost } from '../../src/mobile/timeline.ts';
+import { applyPosts, applyProfile, applyReplies, applyTimeline, createToggle, feedRows, firstPosts, publish, subscribe, tracked, unwrap, withLike, withPage, withQuote, withRepost } from '../../src/mobile/timeline.ts';
 
 const post = (id, extra = {}) => ({ id, author_id: '1', body: 'Metin ' + id, liked: false, like_count: 2, saved: false, pinned: false,
   reposted: false, repost_count: 0, is_repost: false, source: null, ...extra });
@@ -10,6 +10,19 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 const tick = () => new Promise(resolve => setTimeout(resolve));
+
+// Events and offers stand between the posts at the time they were published, and each of them once.
+const timed = (id, minute) => ({ id, created_at: `2026-12-27T10:${minute}:00Z` });
+const top = { view: 'posts', profile: null, has_more: true, posts: [timed('9', '30'), timed('8', '20')], events: [timed('1', '25')], listings: [timed('1', '40'), timed('2', '20')] };
+const keys = page => feedRows(page).map(row => row.key);
+assert.deepEqual(keys(top), ['listing-1', '9', 'event-1', 'listing-2', '8']);
+const whole = withPage(top, { ...top, has_more: false, posts: [timed('8', '20'), timed('7', '10')], events: [timed('1', '25'), timed('3', '05')], listings: [] });
+assert.deepEqual(keys(whole), ['listing-1', '9', 'event-1', 'listing-2', '8', '7', 'event-3']);
+assert.equal(whole.has_more, false);
+assert.deepEqual([keys(firstPosts(whole, 2)), firstPosts(whole, 2).has_more], [keys(top), true]);
+assert.equal(firstPosts(whole, 3), whole);
+assert.deepEqual(keys({ posts: [], events: [timed('1', '25')] }), ['event-1']);
+assert.deepEqual(keys({ posts: [timed('9', '30')] }), ['9']);
 
 // Counts move once, never below zero, and the server's number wins.
 const liked = withLike(post('1'), true);

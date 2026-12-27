@@ -1,148 +1,199 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { ReactElement, useEffect, useState } from 'react';
+import React, { ReactElement, ReactNode, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Activity, api, Club, errorMessage, Listing, Person } from './api';
+import { Activity, api, Club, errorMessage, Listing, Person, User } from './api';
 import { MenuModal, MenuPanel, Option } from './BottomSheet';
-import { byDay, eventCategories, EventFilter, eventLook, eventTimes, matchesFilter, priceInKurus, roleLabels } from './campusLife';
+import { byDay, eventCategories, EventFilter, eventLook, eventTimes, matchesFilter, ownEvents, priceInKurus, roleLabels } from './campusLife';
 import { ClubAudience } from './ClubAudience';
 import { CategoryPicker, ChoiceRow } from './CategoryControls';
 import { ClubInvite } from './ClubApplication';
 import { Button, EmptyState, ErrorMessage, IconName } from './components';
 import { useReconnect } from './ConnectionBar';
-import { EventCard } from './EventCard';
+import { EventCard, EventDetail } from './EventCard';
 import { EventCreate, EventForm } from './EventCreate';
+import { OfferHead, tones } from './OfferParts';
 import { Photo, PhotoPreviews, pickPhotos } from './Photos';
 import { Sheet } from './ProfileLists';
+import { relativeTime } from './profileTools';
 import { colors, type } from './theme';
-import { publish } from './timeline';
+import { publish, subscribe } from './timeline';
 
 export { EventCard };
 
 export const sections = { events: 'Etkinlikler', clubs: 'Kulüpler', market: 'İkinci el', study: 'Ders arkadaşı', lost_found: 'Kayıp eşya' };
 export type Section = keyof typeof sections;
-/** Everything but the events, which have their own button on the campus page. */
+/** Everything but the events, which also have a page of their own. */
 export type Shortcut = Exclude<Section, 'events'>;
 /** `action` and `note` stand in the menu of the plus button in the tab bar. */
 export const shortcuts: { id: Shortcut; icon: IconName; back: string; ink: string; action: string; note: string }[] = [
-  { id: 'market', icon: 'bag-handle', back: '#FFE9E0', ink: '#BF3F0C', action: 'İkinci el ilanı', note: 'Kullanmadığın eşyayı sat' },
-  { id: 'study', icon: 'book', back: '#DDF6EA', ink: '#0B7A52', action: 'Ders arkadaşı ara', note: 'Birlikte çalışacak birini bul' },
-  { id: 'lost_found', icon: 'key', back: '#FFF0C9', ink: '#8A5A00', action: 'Kayıp eşya', note: 'Kaybettiğini veya bulduğunu paylaş' },
+  { id: 'market', ...tones.market, action: 'İkinci el ilanı', note: 'Kullanmadığın eşyayı sat' },
+  { id: 'study', ...tones.study, action: 'Ders arkadaşı ara', note: 'Birlikte çalışacak birini bul' },
+  { id: 'lost_found', ...tones.lost_found, action: 'Kayıp eşya', note: 'Kaybettiğini veya bulduğunu paylaş' },
   { id: 'clubs', icon: 'people', back: '#F1E8FF', ink: '#6D28D9', action: 'Kulüp aç', note: 'Kulübün için bir hesap aç' },
 ];
-const empty: Record<Section, [IconName, string, string]> = {
-  events: ['calendar-clear-outline', 'Yaklaşan etkinlik yok', 'Sol üstteki + ile ilk etkinliği sen oluşturabilirsin.'],
+/** Lost items are posts, so the categories of the feed already have them. */
+export type FeedSectionId = Exclude<Section, 'lost_found'>;
+export const feedSections: { id: FeedSectionId; label: string; icon: IconName }[] = (['events', 'market', 'study', 'clubs'] as const).map(id =>
+  ({ id, label: sections[id], icon: shortcuts.find(item => item.id === id)?.icon ?? 'calendar' }));
+const empty: Record<FeedSectionId, [IconName, string, string]> = {
+  events: ['calendar-clear-outline', 'Yaklaşan etkinlik yok', 'Alttaki + ile ilk etkinliği sen oluşturabilirsin.'],
   clubs: ['people-outline', 'Henüz kulüp yok', 'Kulübünü açmak için alttaki + düğmesinden Kulüp aç’ı seç.'],
   market: ['bag-handle-outline', 'Henüz ilan yok', 'Kullanmadığın bir şeyi alttaki + ile satışa koy.'],
   study: ['book-outline', 'Henüz ilan yok', 'Aynı derse çalışan birini alttaki + ile ara.'],
-  lost_found: ['key-outline', 'Kayıp eşya yok', 'Bir şey kaybettiysen veya bulduysan alttaki + ile paylaş.'],
 };
-const noFilter: EventFilter = { time: 'all', mine: false };
+const noFilter: EventFilter = { time: 'all' };
 
+type OpenClub = (club: { id: string; name: string }) => void;
 type Run = (action: () => Promise<unknown>) => void;
 type Load = { events: Activity[]; clubs: Club[]; items: Listing[] };
 
-/** Opens with the events of the whole campus. The header, with the plus button, belongs to the app around it. */
-export function CampusBoard({ me, university, section, onSection, adding, closeAdding, revision, refreshing, onRefresh, finish, onError, message, openClub, bottomSpace }: {
-  me: string; university: string; section: Section; onSection: (section: Section) => void; adding: boolean; closeAdding: () => void; bottomSpace: number;
-  revision: number; refreshing: boolean; onRefresh: () => void; finish: (refresh: boolean) => void;
-  openClub: (club: { id: string; name: string }) => void; onError: (err: unknown) => void; message: (person: Person) => void;
-}) {
+/** Loads one section of the campus and renews it after every change, also after one that was made somewhere else. */
+function useCampus(section: FeedSectionId, onError: (err: unknown) => void, revision = 0, mine = false) {
   const [data, setData] = useState<Load & { section: Section }>();
-  const [filter, setFilter] = useState(noFilter);
-  const [filtering, setFiltering] = useState(false);
-  const [searching, setSearching] = useState(false);
-  const [query, search] = useState('');
-  const [detail, setDetail] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
   const [refresh, reload] = useState(0);
   // The rows of another section are never shown under this title.
   const shown = data?.section === section ? data : undefined;
+  const again = () => reload(old => old + 1);
 
-  useEffect(() => { search(''); setSearching(false); setDetail(undefined); }, [section]);
-  useEffect(() => { if (adding) setFormError(null); }, [adding]);
   useEffect(() => {
     let active = true;
     setFailure(null);
     async function load(): Promise<Load> {
       if (section === 'events' || section === 'clubs') {
-        const life = await api.campusLife();
+        const life = await api.campusLife(mine);
         return { events: life.activities, clubs: life.clubs ?? [], items: [] };
       }
       return { events: [], clubs: [], items: (await api.board(section)).items };
     }
     load().then(next => { if (active) setData({ ...next, section }); })
       .catch(err => { if (active) { setFailure(errorMessage(err, 'Liste yüklenemedi.')); onError(err); } })
-      .finally(() => { if (active) finish(false); });
+      .finally(() => { if (active) setRefreshing(false); });
     return () => { active = false; };
   }, [section, revision, refresh]);
-  useReconnect(() => { if (failure) reload(old => old + 1); });
+  useEffect(() => subscribe(event => { if (event.type === 'new') again(); }), []);
+  useReconnect(() => { if (failure) again(); });
 
-  /** `form` keeps the message inside the page that is open. */
-  async function work(action: () => Promise<unknown>, form = false) {
+  /** The feed and the page of the events show the same things. */
+  const changed = () => publish({ type: 'new' });
+  async function work(action: () => Promise<unknown>) {
     if (busy) return;
     setBusy(true);
-    setFormError(null);
     try {
       await action();
-      if (form) closeAdding();
-      reload(old => old + 1);
+      changed();
     } catch (err) {
-      const text = err instanceof Error ? err.message : 'İşlem tamamlanamadı.';
-      if (form) setFormError(text);
-      else Alert.alert('İşlem tamamlanamadı', text);
+      Alert.alert('İşlem tamamlanamadı', errorMessage(err, 'Tekrar dene.'));
       onError(err);
     } finally { setBusy(false); }
   }
   const run: Run = action => void work(action);
-  const submit: Run = action => void work(action, true);
+  return { shown, busy, run, changed, failed: !!failure,
+    refreshControl: <RefreshControl refreshing={refreshing} tintColor={colors.primary} onRefresh={() => { setRefreshing(true); again(); }} />,
+    problem: failure && <View style={s.pad}><ErrorMessage message={failure} /><Button label="Yenile" variant="secondary" onPress={again} /></View>,
+    waiting: !shown && !failure && <ActivityIndicator color={colors.primary} style={s.pad} /> };
+}
 
-  const matches = (...texts: (string | null | undefined)[]) => texts.join(' ').toLocaleLowerCase('tr-TR').includes(query.trim().toLocaleLowerCase('tr-TR'));
+const finder = (query: string) => (...texts: (string | null | undefined)[]) =>
+  texts.join(' ').toLocaleLowerCase('tr-TR').includes(query.trim().toLocaleLowerCase('tr-TR'));
+
+function Nothing({ section, query }: { section: FeedSectionId; query: string }) {
+  const [icon, title, description] = empty[section];
+  return <EmptyState icon={query ? 'search-outline' : icon} title={query ? 'Sonuç yok' : title} description={query ? 'Farklı bir kelime dene.' : description} />;
+}
+
+type EventsProps = { user: User; bottomSpace: number; openClub: OpenClub; onProfile: (id: string) => void; onError: (err: unknown) => void };
+/** The event and the comment that a notification leads to. */
+export type EventTalk = { id: string; comment?: string };
+
+/** The events of the whole campus, and beside them one's own. */
+export function EventsPage(props: EventsProps & { revision: number; talk?: EventTalk; endTalk: () => void }) {
+  const [mine, setMine] = useState(false);
+  useEffect(() => { if (props.talk) setMine(false); }, [props.talk]);
+  return <>
+    <View accessibilityRole="tablist" style={s.tabs}>{['Genel', 'Etkinliklerim'].map((label, i) => {
+      const active = mine === Boolean(i);
+      return <Pressable key={label} accessibilityRole="tab" accessibilityState={{ selected: active }} style={s.tab} onPress={() => setMine(Boolean(i))}>
+        <Text style={[s.tabLabel, active && s.tabActive]}>{label}</Text>
+        {active && <View style={s.underline} />}
+      </Pressable>;
+    })}</View>
+    {/* The filter and the place in the list are kept while the own events are open. */}
+    <View style={mine ? s.away : s.flex}><AllEvents {...props} /></View>
+    {mine && <MyEvents {...props} />}
+  </>;
+}
+
+/** Every event of the campus under its day, with its own filter. New ones are made with the plus button in the tab bar. */
+function AllEvents({ user, revision, talk, endTalk, onError, openClub, onProfile, bottomSpace }: React.ComponentProps<typeof EventsPage>) {
+  const { shown, busy, run, changed, failed, refreshControl, problem, waiting } = useCampus('events', onError, revision);
+  const [filter, setFilter] = useState(noFilter);
+  const [filtering, setFiltering] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [query, search] = useState('');
+  const matches = finder(query);
+  const all = shown?.events ?? [];
+  const asked = talk && all.find(event => event.id === talk.id);
+  const rows = all.filter(event => matchesFilter(event, filter) && matches(event.title, event.category, event.description, event.location, event.organizer));
+  const chosen = [filter.time !== 'all' && eventTimes[filter.time], filter.category].filter(Boolean).join(' · ');
+  return <>
+    {asked && <EventDetail key={asked.id + ':' + talk.comment} user={user} event={asked} focus={talk.comment} busy={busy} changed={changed} close={endTalk}
+      onProfile={id => { endTalk(); onProfile(id); }} toggle={join => run(() => api.participate(asked.id, join))} />}
+    {filtering && <FilterSheet value={filter} categories={[...new Set([...Object.values(eventCategories), ...all.map(event => event.category)])]} onChange={setFilter}
+      close={() => setFiltering(false)} />}
+    <SectionList style={s.list} contentContainerStyle={{ paddingBottom: bottomSpace }} sections={byDay(rows)} keyExtractor={event => event.id} stickySectionHeadersEnabled={false}
+      refreshControl={refreshControl} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+      ListHeaderComponent={<>
+        <View style={s.bar}>
+          <Text style={[type.small, s.flex]} numberOfLines={1}>{user.university_name}</Text>
+          <Tool icon="search-outline" label="Etkinliklerde ara" on={searching} onPress={() => { if (searching) search(''); setSearching(!searching); }} />
+          <Tool icon="options-outline" label="Etkinlikleri filtrele" on={!!chosen} onPress={() => setFiltering(true)} />
+        </View>
+        {searching && <View style={s.searchLine}><Search value={query} onChange={search} label="Etkinlik, yer veya düzenleyen ara" focus /></View>}
+        {!!chosen && <View style={s.chosen}>
+          <Text style={[type.label, s.flex]} numberOfLines={1}>{chosen}</Text>
+          <Pressable accessibilityRole="button" hitSlop={10} onPress={() => setFilter(noFilter)}><Text style={s.link}>Temizle</Text></Pressable>
+        </View>}
+        {problem}
+      </>}
+      renderSectionHeader={({ section: day }) => <Text style={s.day} accessibilityRole="header">{day.title}</Text>}
+      renderItem={({ item }) => <EventCard user={user} event={item} featured={item === rows[0]} busy={busy} openClub={openClub} onProfile={onProfile} changed={changed} toggle={join => run(() => api.participate(item.id, join))} />}
+      ListEmptyComponent={waiting || (failed ? undefined : all.length && !query ? <EmptyState icon="options-outline" title="Bu filtreye uyan etkinlik yok" description="Başka bir gün veya kategori dene.">
+        <Button label="Tümünü göster" variant="secondary" onPress={() => setFilter(noFilter)} /></EmptyState> : shown && <Nothing section="events" query={query} />) || undefined} />
+  </>;
+}
+
+/** The coming events the student takes part in or manages. */
+function MyEvents({ user, revision, onError, openClub, onProfile, bottomSpace }: EventsProps & { revision: number }) {
+  const { shown, busy, run, changed, failed, refreshControl, problem, waiting } = useCampus('events', onError, revision, true);
+  return <SectionList style={s.list} contentContainerStyle={{ paddingBottom: bottomSpace }} sections={ownEvents(shown?.events ?? [])} keyExtractor={event => event.id}
+    stickySectionHeadersEnabled={false} refreshControl={refreshControl} ListHeaderComponent={<>{problem}</>}
+    renderSectionHeader={({ section: part }) => <Text style={s.day} accessibilityRole="header">{part.title}</Text>}
+    renderItem={({ item }) => <EventCard user={user} featured event={item} busy={busy} openClub={openClub} onProfile={onProfile} changed={changed} toggle={join => run(() => api.participate(item.id, join))} />}
+    ListEmptyComponent={waiting || (!failed && <EmptyState icon="calendar-clear-outline" title="Yaklaşan etkinliğin yok" description="Katıldığın ve düzenlediğin etkinlikler burada görünür." />) || undefined} />;
+}
+
+/** One section of the campus inside the feed, whose filter opens it. `header` is the top of the feed. */
+export function FeedSection({ user, section, header, onError, message, openClub, onProfile, bottomSpace }: {
+  user: User; section: FeedSectionId; header: ReactNode; bottomSpace: number; onError: (err: unknown) => void;
+  openClub: OpenClub; onProfile: (id: string) => void; /** Missing for clubs, which do not write to students. */ message?: (person: Person) => void;
+}) {
+  const { shown, busy, run, changed, failed, refreshControl, problem, waiting } = useCampus(section, onError);
+  const [query, search] = useState('');
+  const [detail, setDetail] = useState<string>();
+  const matches = finder(query);
   const clubs = shown?.clubs ?? [];
-  const refreshControl = <RefreshControl refreshing={refreshing} tintColor={colors.primary} onRefresh={onRefresh} />;
-  const problem = failure && <View style={s.pad}><ErrorMessage message={failure} /><Button label="Yenile" variant="secondary" onPress={() => reload(old => old + 1)} /></View>;
-  const waiting = !shown && !failure && <ActivityIndicator color={colors.primary} style={s.pad} />;
-  const nothing = shown && <EmptyState icon={query ? 'search-outline' : empty[section][0]} title={query ? 'Sonuç yok' : empty[section][1]}
-    description={query ? 'Farklı bir kelime dene.' : empty[section][2]} />;
-
-  if (section === 'events') {
-    const all = shown?.events ?? [];
-    const rows = all.filter(event => matchesFilter(event, filter) && matches(event.title, event.category, event.description, event.location, event.organizer));
-    const chosen = [filter.time !== 'all' && eventTimes[filter.time], filter.mine && 'Katıldıklarım', filter.category].filter(Boolean).join(' · ');
-    return <>
-      {adding && <EventCreate clubs={clubs.filter(club => club.mine)} busy={busy} error={formError} run={submit} close={closeAdding} />}
-      {filtering && <FilterSheet value={filter} categories={[...new Set([...Object.values(eventCategories), ...all.map(event => event.category)])]} onChange={setFilter}
-        onSection={id => { setFiltering(false); onSection(id); }} close={() => setFiltering(false)} />}
-      <SectionList style={s.list} contentContainerStyle={{ paddingBottom: bottomSpace }} sections={byDay(rows)} keyExtractor={event => event.id} stickySectionHeadersEnabled={false}
-        refreshControl={refreshControl} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
-        ListHeaderComponent={<>
-          <View style={s.bar}>
-            <View style={s.flex}>
-              <Text style={s.barTitle} accessibilityRole="header">Etkinlikler</Text>
-              <Text style={type.small} numberOfLines={1}>{university}</Text>
-            </View>
-            <Tool icon="search-outline" label="Etkinliklerde ara" on={searching} onPress={() => { if (searching) search(''); setSearching(!searching); }} />
-            <Tool icon="options-outline" label="Filtrele, diğer bölümleri aç" on={!!chosen} onPress={() => setFiltering(true)} />
-          </View>
-          {searching && <View style={s.searchLine}><Search value={query} onChange={search} label="Etkinlik, yer veya düzenleyen ara" focus /></View>}
-          {!!chosen && <View style={s.chosen}>
-            <Text style={[type.label, s.flex]} numberOfLines={1}>{chosen}</Text>
-            <Pressable accessibilityRole="button" hitSlop={10} onPress={() => setFilter(noFilter)}><Text style={s.link}>Temizle</Text></Pressable>
-          </View>}
-          {problem}
-        </>}
-        renderSectionHeader={({ section: day }) => <Text style={s.day} accessibilityRole="header">{day.title}</Text>}
-        renderItem={({ item }) => <EventCard event={item} featured={item === rows[0]} busy={busy} openClub={openClub} changed={() => reload(old => old + 1)} toggle={join => run(() => api.participate(item.id, join))} />}
-        ListEmptyComponent={waiting || (failure ? undefined : all.length && !query ? <EmptyState icon="options-outline" title="Bu filtreye uyan etkinlik yok" description="Başka bir gün veya kategori dene.">
-          <Button label="Tümünü göster" variant="secondary" onPress={() => setFilter(noFilter)} /></EmptyState> : nothing) || undefined} />
-    </>;
-  }
-
+  const events = (shown?.events ?? []).filter(event => matches(event.title, event.category, event.description, event.location, event.organizer));
   const items = (shown?.items ?? []).filter(item => matches(item.title, item.description, item.course_code, item.display_name));
   const opened = shown?.items.find(item => item.id === detail);
   let content: ReactElement | ReactElement[] | false | undefined;
-  if (section === 'clubs') {
+  if (section === 'events') {
+    content = events.map(event => <View key={event.id} style={s.event}>
+      <EventCard user={user} featured event={event} busy={busy} openClub={openClub} onProfile={onProfile} changed={changed} toggle={join => run(() => api.participate(event.id, join))} />
+    </View>);
+  } else if (section === 'clubs') {
     content = clubs.filter(club => matches(club.name, club.description)).map(club => <View key={club.id} style={s.row}>
       <Pressable accessibilityRole="button" accessibilityLabel={club.name + ' sayfası'} disabled={club.role === undefined} onPress={() => openClub(club)}
         style={({ pressed }) => [s.rowMain, pressed && s.faded]}>
@@ -159,48 +210,67 @@ export function CampusBoard({ me, university, section, onSection, adding, closeA
         <Text style={[type.label, !club.following && { color: colors.onPrimary }]}>{club.following ? 'Takipte' : 'Takip et'}</Text>
       </Pressable>
     </View>);
-  } else if (section === 'market') {
-    content = items.length > 0 && <View style={s.grid}>{items.map(item => <Pressable key={item.id} accessibilityRole="button" onPress={() => setDetail(item.id)}
-      style={({ pressed }) => [s.product, pressed && s.faded]}>
-      <Picture item={item} style={s.productPhoto} />
-      <Text style={s.name}>{price(item)}</Text>
-      <Text style={type.body} numberOfLines={1}>{item.title}</Text>
-      <Text style={type.small} numberOfLines={1}>{item.item_condition}</Text>
-    </Pressable>)}</View>;
   } else {
-    content = items.map(item => <Pressable key={item.id} accessibilityRole="button" onPress={() => setDetail(item.id)} style={({ pressed }) => [s.row, s.top, pressed && s.faded]}>
-      <Photo name={item.display_name} imageKey={item.avatar_key} size={44} />
-      <View style={s.flex}>
-        <Text style={type.small} numberOfLines={1}>{item.display_name} · {kindOf(item)}</Text>
-        {!!item.title && <Text style={s.name} numberOfLines={1}>{item.title}</Text>}
-        <Text style={type.body} numberOfLines={2}>{item.description}</Text>
-      </View>
-      {!!item.image_key && <View pointerEvents="none"><Picture item={item} style={s.thumb} /></View>}
-    </Pressable>);
+    content = items.map(item => <ListingRow key={item.id} item={item} onPress={() => setDetail(item.id)} />);
   }
   return <>
-    {opened && <ListingDetail item={opened} section={section} mine={opened.author_id === me} busy={busy} close={() => setDetail(undefined)}
-      finish={() => run(() => section === 'lost_found' ? api.setItemStatus(opened.id, 'returned') : api.closeListing(opened.id))}
-      message={() => {
-        setDetail(undefined);
-        // iOS may not open the chat while this page is still closing.
-        setTimeout(() => message({ id: opened.author_id, display_name: opened.display_name, username: opened.username, avatar_key: opened.avatar_key }), 400);
-      }} />}
+    {opened && <ListingDetail item={opened} mine={opened.author_id === user.id} busy={busy} close={() => setDetail(undefined)}
+      finish={() => run(() => api.closeListing(opened.id))}
+      message={message && (() => { setDetail(undefined); writeTo(opened, message); })} />}
     <ScrollView style={s.list} contentContainerStyle={{ paddingBottom: bottomSpace }} refreshControl={refreshControl} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+      {header}
       <View style={s.searchLine}><Search value={query} onChange={search} label={sections[section] + ' içinde ara'} /></View>
       {problem}{waiting}
-      {content && (!Array.isArray(content) || content.length > 0) ? content : !failure && nothing}
+      {content && (!Array.isArray(content) || content.length > 0) ? content : !failed && shown && <Nothing section={section} query={query} />}
       {section === 'market' && shown && <Text style={s.safety}>Kampüste kalabalık bir yerde buluş, ön ödeme yapma. Silah, ilaç, tütün, alkol ve sahte ürün ilanları yasaktır.</Text>}
     </ScrollView>
   </>;
 }
 
-const price = (item: Listing) => ((item.price_kurus ?? 0) / 100).toLocaleString('tr-TR', { minimumFractionDigits: (item.price_kurus ?? 0) % 100 ? 2 : 0 }) + ' ₺';
-const kindOf = (item: Listing) => item.course_code ?? item.item_condition ?? (item.item_status === 'lost' ? 'Kaybetti' : 'Buldu');
+// iOS may not open the chat while the page of the offer is still closing.
+const writeTo = (item: Listing, message: (person: Person) => void) => setTimeout(() => message({ id: item.author_id, display_name: item.display_name,
+  username: item.username, avatar_key: item.avatar_key }), 400);
 
-function Picture({ item, style }: { item: Listing; style: object }) {
-  return item.image_key ? <View pointerEvents="none"><Photo imageKey={item.image_key} label="İlan fotoğrafı" width={220} style={style} /></View>
-    : <View style={[style, s.noPhoto]}><Ionicons name="bag-handle-outline" size={34} color={colors.subtle} /></View>;
+function ListingRow({ item, onPress }: { item: Listing; onPress: () => void }) {
+  return <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [s.feedRow, s.row, s.top, pressed && s.faded]}>
+    <Photo name={item.display_name} imageKey={item.avatar_key} size={40} />
+    <View style={[s.flex, s.offer]}>
+      <View style={s.offerer}>
+        <Text style={[s.byline, s.shrink]} numberOfLines={1}>{item.display_name}</Text>
+        {!!item.created_at && <Text style={type.small}>{relativeTime(item.created_at)}</Text>}
+      </View>
+      <OfferHead item={item} lines={2} />
+      <Text style={type.body} numberOfLines={3}>{item.description}</Text>
+      {/* Below the words, as in a post. A tap on it opens the offer too. */}
+      {!!item.image_key && <View pointerEvents="none"><Photo imageKey={item.image_key} label="İlan fotoğrafı" style={s.listingPhoto} /></View>}
+    </View>
+  </Pressable>;
+}
+
+/** An offer between the posts of the feed. `closed` takes it out of there. */
+export function FeedListing({ item, me, closed, message, onError }: {
+  item: Listing; me: string; closed: () => void; /** Missing for clubs, which do not write to students. */ message?: (person: Person) => void; onError: (err: unknown) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  async function finish() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api.closeListing(item.id);
+      setOpen(false);
+      closed();
+    } catch (err) {
+      setBusy(false);
+      Alert.alert('İşlem tamamlanamadı', errorMessage(err, 'Tekrar dene.'));
+      onError(err);
+    }
+  }
+  return <>
+    {open && <ListingDetail item={item} mine={item.author_id === me} busy={busy} close={() => setOpen(false)} finish={() => void finish()}
+      message={message && (() => { setOpen(false); writeTo(item, message); })} />}
+    <ListingRow item={item} onPress={() => setOpen(true)} />
+  </>;
 }
 
 function Tool({ icon, label, on, onPress }: { icon: IconName; label: string; on: boolean; onPress: () => void }) {
@@ -218,28 +288,38 @@ function Search({ value, onChange, label, focus = false }: { value: string; onCh
 }
 
 /** Opens from the plus button in the tab bar, so nobody has to find a section first to add something to it. */
-export function CreateMenu({ onPost, onSection, close }: { onPost: () => void; onSection: (section: Shortcut) => void; close: () => void }) {
+export function CreateMenu({ onPost, onSection, close }: { onPost: () => void; onSection: (section: Section) => void; close: () => void }) {
   const row = (icon: IconName, back: string, ink: string, label: string, note: string, onPress: () => void) => <Pressable key={label} accessibilityRole="button" accessibilityLabel={label}
     accessibilityHint={note} onPress={onPress} style={({ pressed }) => [s.create, pressed && s.faded]}>
     <View style={[s.createIcon, { backgroundColor: back }]}><Ionicons name={icon} size={22} color={ink} /></View>
     <View style={s.flex}><Text style={s.name}>{label}</Text><Text style={type.small}>{note}</Text></View>
   </Pressable>;
   return <MenuModal close={close}><MenuPanel title="Ne paylaşmak istiyorsun?" close={close}>
-    {row('create', colors.hairline, colors.navy, 'Gönderi', 'Akışta kampüsünle paylaş', onPost)}
+    {row('create', colors.hairline, colors.navy, 'Gönderi', 'Kampüsünle paylaş', onPost)}
+    {row('calendar', '#E3EEFF', '#1D4FA8', 'Etkinlik oluştur', 'Kampüsünü bir araya getir', () => onSection('events'))}
     {shortcuts.map(item => row(item.icon, item.back, item.ink, item.action, item.note, () => onSection(item.id)))}
   </MenuPanel></MenuModal>;
 }
 
 /** The form that the menu leads to. It lies over the page where the button was pressed. */
-export function CreateSheet({ section, close, done, onError }: { section: Shortcut; close: () => void; done: () => void; onError: (err: unknown) => void }) {
+export function CreateSheet({ section, close, done, onError }: { section: Section; close: () => void; done: () => void; onError: (err: unknown) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Someone who helps a club can also publish the event in its name.
+  const [clubs, setClubs] = useState<Club[]>([]);
+  useEffect(() => {
+    if (section !== 'events') return;
+    let active = true;
+    api.campusLife().then(life => { if (active) setClubs((life.clubs ?? []).filter(club => club.mine)); }, () => { /* The event can still be one's own. */ });
+    return () => { active = false; };
+  }, [section]);
   async function publishIt(action: () => Promise<unknown>) {
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
       await action();
+      publish({ type: 'new' });
       done();
     } catch (err) {
       setBusy(false);
@@ -248,6 +328,7 @@ export function CreateSheet({ section, close, done, onError }: { section: Shortc
     }
   }
   if (section === 'clubs') return <ClubInvite close={close} />;
+  if (section === 'events') return <EventCreate clubs={clubs} busy={busy} error={error} run={action => void publishIt(action)} close={close} />;
   return <Sheet title={shortcuts.find(item => item.id === section)!.action} close={() => { if (!busy) close(); }}>
     <ScrollView contentContainerStyle={s.form} keyboardShouldPersistTaps="handled">
       <Publish section={section} clubs={[]} busy={busy} run={action => void publishIt(action)} /><ErrorMessage message={error} />
@@ -255,43 +336,37 @@ export function CreateSheet({ section, close, done, onError }: { section: Shortc
   </Sheet>;
 }
 
-/** Narrows the list of events. The other sections of the campus stand among the categories, and lead to their own list. */
-function FilterSheet({ value, categories, onChange, onSection, close }: {
-  value: EventFilter; categories: string[]; onChange: (value: EventFilter) => void; onSection: (section: Section) => void; close: () => void;
+/** Narrows the list of events by its own categories and by time. */
+function FilterSheet({ value, categories, onChange, close }: {
+  value: EventFilter; categories: string[]; onChange: (value: EventFilter) => void; close: () => void;
 }) {
   const icons: Record<keyof typeof eventTimes, IconName> = { all: 'infinite-outline', today: 'today-outline', week: 'calendar-outline', weekend: 'sunny-outline' };
   return <MenuModal close={close}><MenuPanel title="Filtrele" close={close}>
-    <CategoryPicker chosen={value.category} rows={[...shortcuts.map(({ id, icon }) => ({ key: id, icon, label: sections[id], onPress: () => onSection(id) })),
-      ...categories.map(category => ({ key: category, icon: eventLook(category).icon, label: category, selected: value.category === category,
-        onPress: () => onChange({ ...value, category: value.category === category ? undefined : category }) }))]} />
+    <CategoryPicker chosen={value.category} rows={categories.map(category => ({ key: category, icon: eventLook(category).icon, label: category, selected: value.category === category,
+        onPress: () => onChange({ ...value, category: value.category === category ? undefined : category }) }))} />
     <View style={s.split} />
     {(Object.keys(eventTimes) as (keyof typeof eventTimes)[]).map(time => <ChoiceRow key={time} icon={icons[time]} label={eventTimes[time]} selected={value.time === time} onPress={() => onChange({ ...value, time })} />)}
-    <View style={s.split} />
-    <ChoiceRow icon="checkmark-circle-outline" label="Katıldıklarım" selected={value.mine} onPress={() => onChange({ ...value, mine: !value.mine })} />
     <View style={s.filterEnd}><Button label="Sonuçları göster" onPress={close} /></View>
   </MenuPanel></MenuModal>;
 }
 
-function ListingDetail({ item, section, mine, busy, close, finish, message }: {
-  item: Listing; section: Section; mine: boolean; busy: boolean; close: () => void; finish: () => void; message: () => void;
+function ListingDetail({ item, mine, busy, close, finish, message }: {
+  item: Listing; mine: boolean; busy: boolean; close: () => void; finish: () => void; message?: () => void;
 }) {
-  const done = section === 'market' ? 'Satıldı' : section === 'study' ? 'İlanı kapat' : 'Sahibine ulaştı';
+  const section = item.price_kurus ? 'market' : 'study';
+  const done = section === 'market' ? 'Satıldı' : 'İlanı kapat';
   return <Sheet title={sections[section]} close={close}>
     <ScrollView contentContainerStyle={s.form}>
-      {!!item.image_key && <Photo imageKey={item.image_key} label="İlan fotoğrafı" style={s.photo} />}
-      <View style={s.words}>
-        {!!item.price_kurus && <Text style={type.title}>{price(item)}</Text>}
-        {!!item.title && <Text style={type.heading}>{item.title}</Text>}
-        <Text style={type.small}>{kindOf(item)}</Text>
-      </View>
+      <OfferHead item={item} />
       <Text style={type.body}>{item.description}</Text>
+      {!!item.image_key && <Photo imageKey={item.image_key} label="İlan fotoğrafı" style={s.photo} />}
       <View style={s.rowMain}><Photo name={item.display_name} imageKey={item.avatar_key} size={44} /><View style={s.flex}>
         <Text style={type.label}>{item.display_name}</Text>{!!item.username && <Text style={type.small}>@{item.username}</Text>}
       </View></View>
     </ScrollView>
-    <View style={s.dock}>{mine ? <Button variant="secondary" label={done} loading={busy} onPress={() => Alert.alert(done + '?', 'Bu paylaşım listeden kalkacak.', [
+    {(mine || message) && <View style={s.dock}>{mine ? <Button variant="secondary" label={done} loading={busy} onPress={() => Alert.alert(done + '?', 'Bu paylaşım listeden kalkacak.', [
       { text: 'Vazgeç', style: 'cancel' }, { text: 'Onayla', onPress: finish },
-    ])} /> : <Button label="Mesaj gönder" icon="chatbubble-outline" onPress={message} />}</View>
+    ])} /> : message && <Button label="Mesaj gönder" icon="chatbubble-outline" onPress={message} />}</View>}
   </Sheet>;
 }
 
@@ -362,7 +437,6 @@ const s = StyleSheet.create({
   create: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 64, paddingHorizontal: 14 },
   createIcon: { width: 46, height: 46, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   bar: { flexDirection: 'row', alignItems: 'center', paddingLeft: 16, paddingRight: 8, paddingTop: 4 },
-  barTitle: { ...type.title, fontSize: 24, lineHeight: 30 },
   tool: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   searchLine: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 6 },
   search: { flexDirection: 'row', alignItems: 'center', gap: 9, minHeight: 44, paddingHorizontal: 13, borderRadius: 14, backgroundColor: colors.background },
@@ -373,19 +447,26 @@ const s = StyleSheet.create({
   filterEnd: { paddingHorizontal: 8, paddingTop: 12 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 11 },
   top: { alignItems: 'flex-start' },
+  event: { paddingTop: 8 },
+  away: { display: 'none' },
+  tabs: { flexDirection: 'row', paddingHorizontal: 10, borderBottomWidth: 1, borderBottomColor: colors.hairline },
+  tab: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 46 },
+  tabLabel: { paddingVertical: 13, color: colors.muted, fontSize: 15, fontWeight: '600' },
+  tabActive: { color: colors.ink, fontWeight: '700' },
+  underline: { position: 'absolute', bottom: 0, width: 44, height: 3, borderRadius: 2, backgroundColor: colors.primary },
+  feedRow: { borderBottomWidth: 1, borderBottomColor: colors.hairline },
   rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
   name: { ...type.label, fontSize: 16, lineHeight: 21, fontWeight: '700', letterSpacing: -0.2 },
   pill: { minHeight: 36, paddingHorizontal: 15, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary },
   quiet: { backgroundColor: colors.hairline },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', paddingHorizontal: 16, rowGap: 18, paddingTop: 6 },
-  product: { width: '48.5%' },
-  productPhoto: { width: '100%', aspectRatio: 1, borderRadius: 18, marginBottom: 7 },
-  noPhoto: { backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center' },
-  thumb: { width: 64, height: 64, borderRadius: 14 },
+  offer: { gap: 8 },
+  offerer: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  byline: { ...type.label, fontSize: 15, lineHeight: 20, fontWeight: '700', letterSpacing: -0.2 },
+  shrink: { flexShrink: 1 },
+  listingPhoto: { width: '100%', aspectRatio: 1.35, borderRadius: 18 },
   safety: { ...type.small, paddingHorizontal: 16, paddingTop: 22 },
   form: { padding: 16, paddingTop: 6, paddingBottom: 32, gap: 16, width: '100%', maxWidth: 680, alignSelf: 'center' },
   fields: { gap: 14 },
-  words: { gap: 2 },
   photo: { width: '100%', aspectRatio: 1.1, borderRadius: 22 },
   dock: { padding: 16, borderTopWidth: 1, borderTopColor: colors.hairline, width: '100%', maxWidth: 680, alignSelf: 'center' },
   input: { ...type.body, backgroundColor: colors.background, paddingHorizontal: 16, paddingVertical: 13, borderRadius: 16, minHeight: 52 },

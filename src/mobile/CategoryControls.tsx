@@ -24,7 +24,7 @@ export function ChoiceRow({ icon, label, note, selected = false, more = false, o
 
 export type CategoryRow = { key: string; icon: IconName; label: string; selected?: boolean; onPress: () => void };
 
-/** One line that opens downwards and shows every category at once. The feed and the campus page share it. */
+/** One line that opens downwards and shows every category at once. The feed and the events share it. */
 export function CategoryPicker({ chosen, rows }: { chosen?: string; rows: CategoryRow[] }) {
   const [open, setOpen] = useState(false);
   return <>
@@ -47,7 +47,7 @@ const itemRows: [ItemStatus, IconName, string?][] = [
 export function CategorySheet({ filter = false, places = [], returned = false, value, status, onChange, close }: {
   /** Chooses what the feed shows, where no category means every post. */
   filter?: boolean;
-  /** Pages that stand among the categories of the filter. */
+  /** What else the feed can be limited to, among the categories of the filter. */
   places?: CategoryRow[];
   /** Only an item that was posted before can be back. */
   returned?: boolean;
@@ -58,16 +58,17 @@ export function CategorySheet({ filter = false, places = [], returned = false, v
     onChange(next, state);
     close();
   }
+  const place = places.find(row => row.selected);
   return <MenuModal close={close}>
     {item ? <MenuPanel key="item" title="Eşyayı kaybettin mi, buldun mu?" close={close}>
       {itemRows.filter(([key]) => returned || key !== 'returned').map(([key, icon, note]) => <ChoiceRow key={key} icon={icon} label={itemLabels[key]} note={note}
         selected={value === 'lost_found' && status === key} onPress={() => choose('lost_found', key)} />)}
     </MenuPanel> : <MenuPanel key="list" title={filter ? 'Filtrele' : 'Gönderin ne hakkında?'} close={close}>
       {filter ? <>
-        <CategoryPicker chosen={value && categories[value][0]} rows={[...places,
+        <CategoryPicker chosen={place?.label ?? (value && categories[value][0])} rows={[...places,
           ...categoryKeys.map(key => ({ key, icon: categories[key][1], label: categories[key][0], selected: value === key, onPress: () => choose(key) }))]} />
         <View style={s.split} />
-        <ChoiceRow icon="albums-outline" label="Tüm gönderiler" selected={!value} onPress={() => choose()} />
+        <ChoiceRow icon="albums-outline" label="Tümü" selected={!value && !place} onPress={() => choose()} />
       </> : categoryKeys.map(key => {
         const asks = key === 'lost_found';
         return <ChoiceRow key={key} icon={categories[key][1]} label={categories[key][0]} selected={value === key} more={asks}
@@ -97,15 +98,16 @@ export function CategoryButton({ value, status, returned, disabled = false, onCh
 const states: [QuestionState | undefined, string][] = [[undefined, 'Tümü'], ['open', 'Cevap bekleyen'], ['solved', 'Çözülmüş']];
 
 /** Says which posts the feed is limited to. Nothing is shown while it is not. */
-export function FilterBar({ value, state, onChange }: {
-  value: Category; state?: QuestionState; onChange: (value?: Category, state?: QuestionState) => void;
+export function FilterBar({ value, section, state, onChange }: {
+  value?: Category; /** Something else of the campus than posts, for example the events. */ section?: { label: string; icon: IconName }; state?: QuestionState; onChange: (value?: Category, state?: QuestionState) => void;
 }) {
-  const [name, icon] = categories[value];
+  const [name, icon] = section ? [section.label, section.icon] : value ? categories[value] : [];
+  if (!name || !icon) return null;
   return <View style={s.bar}>
     <View style={s.barLine}>
       <Ionicons name={icon} size={18} color={colors.ink} />
       <Text style={[type.label, s.main]} numberOfLines={1}>{name}</Text>
-      <Pressable accessibilityRole="button" accessibilityLabel="Tüm gönderileri göster" hitSlop={{ top: 6, bottom: 6, left: 12, right: 12 }}
+      <Pressable accessibilityRole="button" accessibilityLabel="Bütün paylaşımları göster" hitSlop={{ top: 6, bottom: 6, left: 12, right: 12 }}
         onPress={() => onChange()} style={({ pressed }) => [s.clear, pressed && s.faded]}>
         <Text style={s.link}>Tümünü göster</Text>
       </Pressable>
