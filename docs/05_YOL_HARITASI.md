@@ -69,7 +69,7 @@ Aşama ve paket numaraları korunuyor, yapım sırası bağımlılığa ve önce
 
 **Kod birleştirme:** `5bb50c4` commit'ine yeni dosyalar girdi, var olan dosyalardaki değişikliklerin çoğu girmedi. Mekân seçici, kategori ve süreli gönderi ekranları bu yüzden çalışma klasöründe uygulamaya bağlı değil. Tam sürüm ile sonradan yazılan etkinlik ve kampüs yaşamı kodu birleştirilir. **Bitti sayılır:** Paket 0–4 ekranları yeniden bağlı, etkinlik kodu korunmuş ve bütün testler geçiyor.
 
-Her paket şu şekilde biter: yeni numaralı göç (sıradaki `033`), otomatik testler, `AGENTS.md` kontrolleri, telefonda deneme, **senin onayınla** canlıya yükleme. Veritabanı güncellemesi PHP dosyalarından önce uygulanır, eski uygulama sürümü çalışmaya devam eder.
+Her paket şu şekilde biter: yeni numaralı göç (sıradaki `034`), otomatik testler, `AGENTS.md` kontrolleri, telefonda deneme, **senin onayınla** canlıya yükleme. Veritabanı güncellemesi PHP dosyalarından önce uygulanır, eski uygulama sürümü çalışmaya devam eder.
 
 ---
 
