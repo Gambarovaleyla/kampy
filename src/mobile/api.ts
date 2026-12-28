@@ -35,7 +35,19 @@ export type User = {
   account_type?: 'student' | 'club';
   /** Only a club account has one: its application, which becomes the page once it is `open`. */
   club?: ClubStatus | null;
+  /** Runs Kampy and sees the reports in the profile. Missing on older servers. */
+  admin?: boolean;
 };
+export type ReportKind = 'user' | 'post' | 'comment' | 'message' | 'activity' | 'listing' | 'club';
+export type ReportAction = 'remove' | 'suspend' | 'restore' | 'dismiss';
+/** Everything reported about one thing. `gone` when nobody sees it any more. */
+export type ReportedItem = {
+  id: string; type: ReportKind; total: number; status: 'pending' | 'reviewing' | 'resolved' | 'dismissed'; created_at: string | null;
+  title: string | null; body: string | null; images: string[]; gone: boolean;
+  owner: { id: string; display_name: string; username: string | null; avatar_key: string | null; university: string | null; suspended: boolean; club: boolean } | null;
+  reasons: { reason: string; display_name: string; username: string | null }[];
+};
+export type FeedbackItem = { id: string; feedback: FeedbackType; message: string; created_at: string; display_name: string; username: string | null; email: string };
 export type Session = { access_token: string; refresh_token: string; expires_at: number };
 export type Preferences = {
   campus_notifications: boolean;
@@ -771,6 +783,28 @@ export const api = {
   },
   async report(user_id: string, reason: string) {
     await authenticatedRequest('/report', { user_id, reason });
+  },
+  async reportActivity(activity_id: string, reason: string) {
+    await authenticatedRequest('/report', { activity_id, reason });
+  },
+  async reportListing(listing_id: string, reason: string) {
+    await authenticatedRequest('/report', { listing_id, reason });
+  },
+  async reportClub(club_id: string, reason: string) {
+    await authenticatedRequest('/report', { club_id, reason });
+  },
+  /** Only for whoever runs Kampy. */
+  async reports(state: 'open' | 'done', before?: string) {
+    return authenticatedRequest<{ reports: ReportedItem[]; has_more: boolean }>('/admin/reports?state=' + state + (before ? '&before=' + before : ''));
+  },
+  async handleReport(id: string, action: ReportAction) {
+    await authenticatedRequest('/admin/reports', { id, action });
+  },
+  async feedbackInbox(before?: string) {
+    return authenticatedRequest<{ feedback: FeedbackItem[]; has_more: boolean }>('/admin/feedback' + (before ? '?before=' + before : ''));
+  },
+  async closeFeedback(id: string) {
+    await authenticatedRequest('/admin/feedback', { id });
   },
   async post(id: string) {
     return (await authenticatedRequest<{ post: Post }>('/post?post_id=' + encodeURIComponent(id))).post;

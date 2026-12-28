@@ -81,6 +81,9 @@ Bu boş veritabanına sırasıyla şu SQL dosyalarını uygula:
 35. `src/backend/database/035_comment_threads.sql` (etkinlik yorumları ve yorumun altındaki yanıtlar; güncel PHP dosyalarından önce uygulanmalıdır)
 36. `src/backend/database/036_message_events.sql` (mesajda paylaşılan etkinlik; güncel PHP dosyalarından önce uygulanmalıdır)
 37. `src/backend/database/037_message_requests_collections.sql` (mesaj istekleri, sohbeti sessize alma ve koleksiyonlar; güncel PHP dosyalarından önce uygulanmalıdır)
+38. `src/backend/database/038_report_desk.sql` (kulüp şikâyeti, şikâyet ve destek mesajının sonucu; güncel PHP dosyalarından önce uygulanmalıdır)
+
+Şikâyetler, sunucudaki `.env` dosyasında `ADMIN_EMAILS` satırına yazılan adresin hesabında açılır. Adres, o hesabın kodla doğrulanmış öğrenci veya yedek e-postası olmalıdır. Bu adresle açılmış bir hesap öğrenci e-postası kuralından muaftır: posta kutusuna gelen kodu girince kampüsü açılır. Bu hesabın profilinde Şikâyetler sekmesi görünür: içerik kaldırılır, hesap dondurulur ve yeniden açılır, destek mesajları okunur. Adres Git'e yazılmaz.
 
 `028_clubs.sql`, `029_club_accounts.sql`, `030_activity_notifications.sql` ve `031_club_memberships.sql`, güncel PHP dosyalarından önce uygulanmalıdır. Kulüp, kayıt ekranında kendi e-postası ve şifresiyle hesap açar. E-posta kodu yalnızca adresi doğrular; kampüs içeriği başvuru onaylanana kadar kapalıdır. Kulüp hesabı duyuru, etkinlik ve yorum paylaşır, sayfayı ve ekibi yönetir; öğrencilere mesaj yazamaz, kimseyi takip edemez, ilan veremez ve kişi aramasında çıkmaz. Ekipteki öğrenciler kendi hesabıyla çalışır: yönetici sayfayı düzenler ve paylaşım yapar, editör yalnızca duyuru ve etkinlik paylaşır. Kulüp her duyuru ve etkinlikte "Herkes" veya "Sadece kulüp üyeleri" seçer. Öğrenci kulüp sayfasından üyelik ister, kulüp veya yöneticisi onaylar; takip etmek üyelik sayılmaz. Etkinliği düzenleyen (kulüp etkinliğinde kulüp hesabı ve ekibi) saati, yeri ve kontenjanı değiştirebilir veya etkinliği iptal edebilir; katılanlara ve bekleyenlere bildirim gider, hatırlatmalar yeni saate taşınır. Üyelere özel paylaşımı yalnızca onaylı üyeler ve ekip görür; bu paylaşımlar yeniden paylaşılamaz ve alıntılanamaz. E-postasını doğrulamış başvurulara `php src/backend/bin/clubs.php list` ile bakılır. `approve <id>` sayfayı açar, `reject <id> "<neden>"` başvuruyu geri çevirir veya açık sayfayı kapatır; sonuç kulübe e-postayla gider. Kulübün yönetimi değişince `email <id> <yeni adres>` hesabı yeni adrese taşır, eski şifreyi ve oturumları kapatır. Yeni yönetim "Şifremi unuttum" ile şifresini belirler.
 
@@ -198,7 +201,9 @@ Kesinti sonrası kurtarmayı etkinleştirmek için önce `src/backend/src/AuthSe
 | POST | `/api/v1/posts/comments` | Gönderi sahibi, `post_id` ve `closed`. Kapatınca mevcut yorumlar okunabilir, yeni yorum ve yanıt yazılamaz |
 | POST | `/api/v1/follow`, `/api/v1/like`, `/api/v1/save` | Takip, beğeni, kaydetme |
 | POST | `/api/v1/pin` | Yalnızca kendi gönderisini sabitleme |
-| POST | `/api/v1/block`, `/api/v1/report` | Hesabı engelleme, engeli kaldırma ve şikâyet |
+| POST | `/api/v1/block`, `/api/v1/report` | Hesabı engelleme, engeli kaldırma; hesabı, etkinliği, ilanı veya kulübü şikâyet (`user_id`, `activity_id`, `listing_id` veya `club_id`) |
+| GET/POST | `/api/v1/admin/reports` | Yalnızca yönetici: bekleyen ve sonuçlanan şikâyetler; `id` ve `action` (`remove`, `suspend`, `restore`, `dismiss`) |
+| GET/POST | `/api/v1/admin/feedback` | Yalnızca yönetici: destek mesajları ve tamamlandı işareti |
 | POST | `/api/v1/posts` | Metin (`body`) veya 1–4 fotoğraf (`images`). Tek fotoğraf için eski `image` alanı da kabul edilir. İsteğe bağlı `category`; `lost_found` için `item_status` (`lost` veya `found`) zorunludur. İsteğe bağlı `expires_in` (1, 6 veya 24 saat) süreli gönderi açar, sorularda ve yeniden paylaşımlarda kabul edilmez. İsteğe bağlı `place_id` bir kampüs mekânı seçer, `location` bu durumda mekânın adından yazılır |
 | GET | `/api/v1/photo?key=<anahtar>&size=<boy>` | Görünür fotoğrafın JPEG verisi. Boy: `small`, `medium` veya `large` |
 | GET | `/api/v1/image?key=<anahtar>` | Aynı fotoğraf JSON içinde, eski uygulama sürümleri için |

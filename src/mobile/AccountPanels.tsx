@@ -9,7 +9,7 @@ import { Place, useListPlace } from './place';
 import { PhotoPicker } from './Photos';
 import { Button, Card, Chip, ErrorMessage, ListRow, Notice, SectionLabel, TextField } from './components';
 import { colors, radius, spacing, type } from './theme';
-import { MIN_PASSWORD } from './validation';
+import { MIN_PASSWORD, passwordHint } from './validation';
 
 type ErrorHandler = (error: unknown) => void;
 
@@ -227,7 +227,7 @@ export function PasswordPanel({ onSaved, onError }: { onSaved: (user: User) => v
   return <>
     <Card>
       <TextField label="Mevcut şifre" value={current} onChangeText={setCurrent} password editable={!busy} autoComplete="current-password" />
-      <TextField label="Yeni şifre" value={password} onChangeText={setPassword} password editable={!busy} autoComplete="new-password" hint="En az 10 karakter." />
+      <TextField label="Yeni şifre" value={password} onChangeText={setPassword} password editable={!busy} autoComplete="new-password" hint={passwordHint} />
       <TextField label="Yeni şifre tekrar" value={confirmation} onChangeText={setConfirmation} password editable={!busy}
         error={confirmation && password !== confirmation ? 'Şifreler eşleşmiyor.' : null} />
     </Card>

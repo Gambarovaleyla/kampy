@@ -10,7 +10,7 @@ import { ClubSignUp } from './ClubSignUp';
 import { ForgotPasswordScreen } from './ForgotPasswordScreen';
 import { HelpPanel } from './AccountPanels';
 import { colors, radius, spacing, type } from './theme';
-import { emailPattern, MIN_PASSWORD } from './validation';
+import { emailPattern, MIN_PASSWORD, passwordHint } from './validation';
 
 type Step = 'login' | 'register' | 'forgot' | 'help';
 export type AuthNotice = { tone: 'success' | 'warning' | 'info'; message: string };
@@ -21,14 +21,14 @@ type Props = { onAuthenticated: (user: User, delivery?: CodeDelivery) => void; n
 export function AuthScreen({ onAuthenticated, notice, onCancel }: Props) {
   const [step, setStep] = useState<Step>('login');
   const [email, setEmail] = useState('');
-  const { top } = useSafeAreaInsets();
+  const { top, bottom } = useSafeAreaInsets();
   const login = () => setStep('login');
 
   if (step === 'login') {
     return <LoginScreen email={email} onEmail={setEmail} onForgot={() => setStep('forgot')}
       onRegister={() => setStep('register')} onAuthenticated={onAuthenticated} onHelp={() => setStep('help')} notice={notice} onCancel={onCancel} />;
   }
-  return <View style={[styles.flex, { paddingTop: top }]}>
+  return <View style={[styles.flex, { paddingTop: top, paddingBottom: bottom }]}>
     {step === 'help' ? <Screen onBack={login}><HelpPanel /></Screen>
       : step === 'forgot' ? <ForgotPasswordScreen initialEmail={email} onAuthenticated={user => onAuthenticated(user)} onBack={login} />
       : <RegisterScreen onBack={login} onLogin={login} onAuthenticated={onAuthenticated} />}
@@ -39,7 +39,7 @@ function LoginScreen({ email, onEmail, onForgot, onRegister, onAuthenticated, on
   email: string; onEmail: (value: string) => void; onForgot: () => void; onRegister: () => void;
   onAuthenticated: Props['onAuthenticated']; onHelp: () => void; notice?: AuthNotice; onCancel?: () => void;
 }) {
-  const { top } = useSafeAreaInsets();
+  const { top, bottom } = useSafeAreaInsets();
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -78,7 +78,7 @@ function LoginScreen({ email, onEmail, onForgot, onRegister, onAuthenticated, on
             </Pressable>
           </View>
         </View>
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, { paddingBottom: bottom + 18 }]}>
           <View style={styles.header}>
             <Text style={type.title} accessibilityRole="header">{onCancel ? 'Hesap ekle' : 'Kampüsüne giriş yap'}</Text>
             <Text style={type.bodyMuted}>{onCancel ? 'Diğer hesabın açık kalır, istediğinde ona dönersin.' : 'Öğrenci, kulüp veya yedek e-postanı kullanabilirsin.'}</Text>
@@ -197,7 +197,7 @@ function StudentSignUp({ onAuthenticated }: Pick<Props, 'onAuthenticated'>) {
           onBlur={() => setTouched(t => ({ ...t, password: true }))} placeholder={`En az ${MIN_PASSWORD} karakter`} password
           autoCapitalize="none" autoComplete="new-password" textContentType="newPassword" editable={!busy}
           error={touched.password ? passwordError : null}
-          hint={password.length > 0 && !passwordError ? 'Şifren uygun.' : `En az ${MIN_PASSWORD} karakter.`} />
+          hint={password.length > 0 && !passwordError ? 'Şifren uygun.' : passwordHint} />
 
         {backupOpen ? (
           <View style={styles.backupBox}>
@@ -242,7 +242,7 @@ const styles = StyleSheet.create({
   landscape: { width: '100%', aspectRatio: COVER_RATIO },
   brandRow: { position: 'absolute', left: 24, right: 22, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   help: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFFA8', borderRadius: 22 },
-  sheet: { marginTop: -22, backgroundColor: colors.surface, paddingHorizontal: 24, paddingTop: 32, paddingBottom: 18,
+  sheet: { marginTop: -22, backgroundColor: colors.surface, paddingHorizontal: 24, paddingTop: 32,
     width: '100%', maxWidth: 620, borderTopLeftRadius: 28, borderTopRightRadius: 28, gap: 24 },
   header: { gap: spacing.sm },
   form: { gap: spacing.lg + 2 },

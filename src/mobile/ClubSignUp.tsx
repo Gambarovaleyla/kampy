@@ -7,7 +7,7 @@ import { clubDraftProblem, findUniversities } from './campusLife';
 import { Button, ErrorMessage, TextField } from './components';
 import { Sheet } from './ProfileLists';
 import { colors, radius, spacing, type } from './theme';
-import { emailPattern, MIN_PASSWORD } from './validation';
+import { emailPattern, MIN_PASSWORD, passwordHint } from './validation';
 
 /** A club names its own campus here. Nothing of it opens before the approval. */
 export function ClubSignUp({ onAuthenticated }: { onAuthenticated: (user: User, delivery?: CodeDelivery) => void }) {
@@ -50,7 +50,7 @@ export function ClubSignUp({ onAuthenticated }: { onAuthenticated: (user: User, 
       placeholder="kulubunuz@gmail.com" keyboardType="email-address" autoCapitalize="none" autoCorrect={false} autoComplete="email" textContentType="emailAddress"
       hint="Kulübün kendi adresini yaz, öğrenci e-postası olmaz. Ekip değişince de sizde kalır." />
     <TextField label="Şifre" icon="lock-closed-outline" value={password} onChangeText={value => { setPassword(value); setError(null); }} editable={!busy}
-      placeholder={`En az ${MIN_PASSWORD} karakter`} password autoCapitalize="none" autoComplete="new-password" textContentType="newPassword" />
+      placeholder={`En az ${MIN_PASSWORD} karakter`} password autoCapitalize="none" autoComplete="new-password" textContentType="newPassword" hint={passwordHint} />
     <ErrorMessage message={error} />
     <Button label="Kulüp hesabını oluştur" loading={busy} onPress={() => void submit()} />
     <Text style={[type.small, s.center]}>Önce e-postanı bir kodla doğrularız, sonra başvurunu inceleriz.</Text>

@@ -89,3 +89,10 @@ assert.deepEqual(zoomTransform(0.4, 100, 50, 320, 720), { scale: 1, x: 0, y: 0 }
 assert.equal(zoomTransform(2, 50, 500, 320, 720, 16 / 9).y, 0);
 assert.equal(zoomTransform(12, 0, 0, 320, 720).scale, 5);
 console.log('Photo selection, double tap, animation and zoom checks passed.');
+
+// The drawing library reads ".66" as 0, which once took the colour out of the sky above the sign-in page and the profile.
+const { readdirSync, readFileSync: readSource } = await import('node:fs');
+const sources = new URL('../../src/mobile/', import.meta.url);
+for (const file of readdirSync(sources).filter(name => name.endsWith('.tsx'))) {
+  assert.doesNotMatch(readSource(new URL(file, sources), 'utf8'), /offset="\./, file);
+}

@@ -13,7 +13,7 @@ import { EventCard, EventDetail } from './EventCard';
 import { EventCreate, EventForm } from './EventCreate';
 import { OfferHead, tones } from './OfferParts';
 import { Photo, PhotoPreviews, pickPhotos } from './Photos';
-import { Sheet } from './ProfileLists';
+import { ReportForm, Sheet } from './ProfileLists';
 import { relativeTime } from './profileTools';
 import { colors, type } from './theme';
 import { publish, subscribe } from './timeline';
@@ -355,7 +355,9 @@ function ListingDetail({ item, mine, busy, close, finish, message }: {
 }) {
   const section = item.price_kurus ? 'market' : 'study';
   const done = section === 'market' ? 'Satıldı' : 'İlanı kapat';
+  const [reporting, setReporting] = useState(false);
   return <Sheet title={sections[section]} close={close}>
+    {reporting && <Sheet title="İlanı şikâyet et" close={() => setReporting(false)}><ReportForm kind="listing" id={item.id} close={() => setReporting(false)} /></Sheet>}
     <ScrollView contentContainerStyle={s.form}>
       <OfferHead item={item} />
       <Text style={type.body}>{item.description}</Text>
@@ -363,6 +365,7 @@ function ListingDetail({ item, mine, busy, close, finish, message }: {
       <View style={s.rowMain}><Photo name={item.display_name} imageKey={item.avatar_key} size={44} /><View style={s.flex}>
         <Text style={type.label}>{item.display_name}</Text>{!!item.username && <Text style={type.small}>@{item.username}</Text>}
       </View></View>
+      {!mine && <Button variant="ghost" icon="flag-outline" label="İlanı şikâyet et" onPress={() => setReporting(true)} />}
     </ScrollView>
     {(mine || message) && <View style={s.dock}>{mine ? <Button variant="secondary" label={done} loading={busy} onPress={() => Alert.alert(done + '?', 'Bu paylaşım listeden kalkacak.', [
       { text: 'Vazgeç', style: 'cancel' }, { text: 'Onayla', onPress: finish },

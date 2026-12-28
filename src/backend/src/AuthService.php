@@ -11,8 +11,16 @@ final class AuthService
 {
     // Public timing comparison value unrelated to any real account or credential.
     private const DUMMY_PASSWORD_HASH = '$2y$12$CeEpisn7khJcrRK5Xenr2uChXd1G.HT3WCNgV75dW0SkMlZvlL9g.';
-    public function __construct(private readonly PDO $db)
+
+    /** @param list<string> $admins The addresses that open the reports, from ADMIN_EMAILS. */
+    public function __construct(private readonly PDO $db, private readonly array $admins = [])
     {
+    }
+
+    /** @return list<string> */
+    public static function adminEmails(string $setting): array
+    {
+        return array_values(array_filter(array_map(static fn(string $email): string => strtolower(trim($email)), explode(',', $setting))));
     }
 
     public function register(array $input): array
@@ -54,7 +62,7 @@ final class AuthService
         } catch (Throwable $error) {
             $this->db->rollBack();
             if ($error instanceof PDOException && ($error->errorInfo[1] ?? null) === 1062) {
-                throw new ApiError(409, 'account_exists', 'Bu e-posta adresiyle bir hesap zaten mevcut.');
+                throw new ApiError(409, 'account_exists', 'Bu e-posta adresiyle bir hesap zaten var. Şifreni bilmiyorsan girişte “Şifremi unuttum” ile yeni şifre belirle.');
             }
             throw $error;
         }
@@ -73,12 +81,16 @@ final class AuthService
         // Students can also sign in with their backup address, e.g. after the school account is closed.
         $this->db->beginTransaction();
         try {
-            $query = $this->db->prepare("SELECT id, password_hash FROM users WHERE (email = ? OR backup_email = ?) AND account_status = 'active' FOR UPDATE");
+            $query = $this->db->prepare("SELECT id, password_hash, account_status FROM users WHERE (email = ? OR backup_email = ?) AND account_status IN ('active', 'suspended') FOR UPDATE");
             $query->execute([$email, $email]);
             $user = $query->fetch();
             $valid = password_verify($password, $user['password_hash'] ?? self::DUMMY_PASSWORD_HASH);
             if (!$user || !$valid) {
                 throw new ApiError(401, 'invalid_credentials', 'E-posta veya şifre hatalı.');
+            }
+            // Only whoever knows the password learns this.
+            if ($user['account_status'] === 'suspended') {
+                throw new ApiError(403, 'account_suspended', 'Hesabın bir şikâyet üzerine donduruldu.');
             }
             if (password_needs_rehash($user['password_hash'], PASSWORD_DEFAULT)) {
                 $update = $this->db->prepare('UPDATE users SET password_hash = ? WHERE id = ?');
@@ -218,6 +230,8 @@ final class AuthService
         $user['university_id'] = (int) $user['university_id'];
         $user['email_verified'] = $user['email_verified_at'] !== null;
         unset($user['email_verified_at']);
+        // Both addresses were confirmed with a code. One that still waits for its code opens nothing.
+        $user['admin'] = $user['email_verified'] && array_intersect([$user['email'], $user['backup_email']], $this->admins) !== [];
         $user['club'] = ClubAccounts::is($user) ? (new ClubAccounts($this->db))->status($user['id']) : null;
         return $user;
     }
@@ -262,14 +276,15 @@ final class AuthService
         $query = $this->db->prepare('SELECT 1 FROM users WHERE email = ? OR backup_email = ? LIMIT 1');
         $query->execute([$email, $email]);
         if ($query->fetchColumn()) {
-            throw new ApiError(409, 'account_exists', 'Bu e-posta adresiyle bir hesap zaten mevcut.');
+            throw new ApiError(409, 'account_exists', 'Bu e-posta adresiyle bir hesap zaten var. Şifreni bilmiyorsan girişte “Şifremi unuttum” ile yeni şifre belirle.');
         }
     }
 
     public static function newPassword(mixed $password): string
     {
-        if (!is_string($password) || strlen($password) < 10 || strlen($password) > 72 || str_contains($password, "\0")) {
-            throw new ApiError(422, 'invalid_password', 'Şifre 10-72 bayt uzunluğunda olmalı.');
+        // bcrypt reads no more than 72 bytes.
+        if (!is_string($password) || strlen($password) < 6 || strlen($password) > 72 || str_contains($password, "\0")) {
+            throw new ApiError(422, 'invalid_password', is_string($password) && strlen($password) > 72 ? 'Şifren çok uzun, daha kısa bir şifre seç.' : 'Şifre en az 6 karakter olmalı.');
         }
         return $password;
     }

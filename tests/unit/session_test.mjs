@@ -273,6 +273,13 @@ await posts.likeComment('7', true);
 await posts.editComment('7', 'Yeni');
 await posts.pinComment('7', false);
 await posts.reportComment('7', 'Spam');
+await posts.reportActivity('5', 'Spam');
+await posts.reportListing('6', 'Spam');
+await posts.reportClub('8', 'Spam');
+await posts.reports('done', '30');
+await posts.handleReport('30', 'suspend');
+await posts.feedbackInbox();
+await posts.closeFeedback('4');
 await posts.setCommentsClosed('42', true);
 await posts.deleteComment('7');
 assert.deepEqual(calls, [
@@ -285,6 +292,13 @@ assert.deepEqual(calls, [
   ['/replies/edit', 'POST', { comment_id: '7', body: 'Yeni' }],
   ['/replies/pin', 'POST', { comment_id: '7', pinned: false }],
   ['/replies/report', 'POST', { comment_id: '7', reason: 'Spam' }],
+  ['/report', 'POST', { activity_id: '5', reason: 'Spam' }],
+  ['/report', 'POST', { listing_id: '6', reason: 'Spam' }],
+  ['/report', 'POST', { club_id: '8', reason: 'Spam' }],
+  ['/admin/reports?state=done&before=30', 'GET', undefined],
+  ['/admin/reports', 'POST', { id: '30', action: 'suspend' }],
+  ['/admin/feedback', 'GET', undefined],
+  ['/admin/feedback', 'POST', { id: '4' }],
   ['/posts/comments', 'POST', { post_id: '42', closed: true }],
   ['/replies/delete', 'POST', { comment_id: '7' }],
 ].map(call => [...call, 'Bearer new']));

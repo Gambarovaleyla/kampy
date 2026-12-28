@@ -169,7 +169,7 @@ function Root() {
   }
 
   return (
-    <SafeAreaView style={styles.safe} edges={(user || error) && !adding ? undefined : ['bottom', 'left', 'right']}>
+    <SafeAreaView style={styles.safe} edges={(user || error) && !adding ? undefined : ['left', 'right']}>
       {accounts}
       {!user && error && !adding ? <View style={styles.center}>
           <EmptyState icon="cloud-offline-outline" title="Bağlantı kurulamadı" description={error} />

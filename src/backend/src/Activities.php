@@ -117,8 +117,7 @@ trait Activities
         $this->db->beginTransaction();
         try {
             $event = $this->ownActivity($viewer,$id);
-            $this->db->prepare("UPDATE activities SET status='cancelled' WHERE id=?")->execute([$id]);
-            $this->db->prepare('DELETE FROM activity_alerts WHERE activity_id=?')->execute([$id]);
+            $this->endActivity($id);
             $this->db->commit();
         } catch (Throwable $e) {
             $this->db->rollBack();
@@ -126,6 +125,12 @@ trait Activities
         }
         $this->tellParticipants($viewer,$event,'event_cancelled');
         return ['cancelled'=>true];
+    }
+
+    private function endActivity(string $id): void
+    {
+        $this->db->prepare("UPDATE activities SET status='cancelled' WHERE id=?")->execute([$id]);
+        $this->db->prepare('DELETE FROM activity_alerts WHERE activity_id=?')->execute([$id]);
     }
 
     /** Those who joined and those who wait, but not whoever pressed the button. */

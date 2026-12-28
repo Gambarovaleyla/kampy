@@ -295,19 +295,23 @@ trait CommentActions
         if ((string) $comment['author_id'] !== (string) $viewer['id'] && !$comment['manages']) {
             throw new ApiError(422, 'invalid_delete', 'Bu yorumu silemezsin.');
         }
+        $this->removeComment((string) $comment['id'], $comment['post_id']);
+        return ['success' => true];
+    }
+
+    /** A post forgets the comment that it pinned or accepted. Under an event there is no post. */
+    private function removeComment(string $id, mixed $post): void
+    {
         $this->db->beginTransaction();
         try {
-            $this->db->prepare('UPDATE comments SET removed_at = UTC_TIMESTAMP() WHERE id = ?')->execute([$comment['id']]);
-            $this->db->prepare('UPDATE posts SET pinned_comment_id = NULL WHERE id = ? AND pinned_comment_id = ?')
-                ->execute([$comment['post_id'], $comment['id']]);
-            $this->db->prepare('UPDATE posts SET accepted_comment_id = NULL WHERE id = ? AND accepted_comment_id = ?')
-                ->execute([$comment['post_id'], $comment['id']]);
+            $this->db->prepare('UPDATE comments SET removed_at = UTC_TIMESTAMP() WHERE id = ?')->execute([$id]);
+            $this->db->prepare('UPDATE posts SET pinned_comment_id = NULL WHERE id = ? AND pinned_comment_id = ?')->execute([$post, $id]);
+            $this->db->prepare('UPDATE posts SET accepted_comment_id = NULL WHERE id = ? AND accepted_comment_id = ?')->execute([$post, $id]);
             $this->db->commit();
         } catch (Throwable $error) {
             $this->db->rollBack();
             throw $error;
         }
-        return ['success' => true];
     }
 
     public function pinComment(array $viewer, array $input): array
@@ -325,12 +329,7 @@ trait CommentActions
     public function reportComment(array $viewer, array $input): array
     {
         $comment = $this->comment($viewer, $input);
-        $reason = is_string($input['reason'] ?? null) ? trim($input['reason']) : '';
-        if ((string) $comment['author_id'] === (string) $viewer['id'] || !preg_match('/^.{3,500}$/usD', $reason)) {
-            throw new ApiError(422, 'invalid_report', 'Başkasının yorumu için 3-500 karakterlik bir neden belirt.');
-        }
-        $this->db->prepare("INSERT INTO reports (reporter_id, target_type, target_id, reason) VALUES (?, 'comment', ?, ?)")
-            ->execute([$viewer['id'], $comment['id'], $reason]);
-        return ['success' => true];
+        if ((string) $comment['author_id'] === (string) $viewer['id']) throw new ApiError(422, 'invalid_report', 'Kendi yorumunu şikâyet edemezsin.');
+        return $this->fileReport($viewer, 'comment', (string) $comment['id'], $input['reason'] ?? null);
     }
 }

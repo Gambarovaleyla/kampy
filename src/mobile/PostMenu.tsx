@@ -143,7 +143,7 @@ export function PostMenu({ post, me, own, pinnedRepost, close }: {
   if (mode === 'send') return <MenuModal close={close}><SendSheet shared={{ post_id: post.id }} me={me} close={close} /></MenuModal>;
   return <MenuModal close={dismiss}>
     <SheetPage title={mode === 'report' ? 'Gönderiyi şikâyet et' : 'Gönderiyi düzenle'} close={dismiss}>
-      {mode === 'report' ? <ReportForm post id={post.id} close={close} /> : <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
+      {mode === 'report' ? <ReportForm kind="post" id={post.id} close={close} /> : <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
         <PostInput accessibilityLabel="Gönderi metni" value={body} onChangeText={setBody} multiline
           autoFocus editable={!busy} maxLength={2000} style={[type.body, s.input]} />
         <Text style={type.small}>{body.length} / 2000</Text>

@@ -3,12 +3,13 @@ import { commentActions, deleteButtons, relativeTime } from './profileTools';
 import React, { ReactElement, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Activity, api, CommentTarget, errorMessage, LikeTarget, PeopleList, Person, Post, Reply, User } from './api';
+import { Activity, api, CommentTarget, errorMessage, LikeTarget, PeopleList, Person, Post, Reply, ReportKind, User } from './api';
 import { MenuModal, MenuPanel, Option } from './BottomSheet';
 import { BackButton, Button, ErrorMessage } from './components';
 import { useReconnect } from './ConnectionBar';
 import { Photo } from './Photos';
 import { PostBody, PostInput } from './PostText';
+import { reportKinds } from './reports';
 import { colors, type } from './theme';
 import { applyReplies, PostEvent, publish, subscribe, tracked } from './timeline';
 import { likeComment, withPendingLike } from './postStore';
@@ -203,7 +204,7 @@ function CommentMenu({ item, own, owner, question, event, close, changed }: {
   </MenuModal>;
   return <MenuModal close={dismiss}>
     <SheetPage title={labels[mode]} close={dismiss}>
-      {mode === 'report' ? <ReportForm comment id={item.id} close={close} /> : <View style={s.pad}>
+      {mode === 'report' ? <ReportForm kind="comment" id={item.id} close={close} /> : <View style={s.pad}>
         <TextInput accessibilityLabel="Yorum metni" multiline autoFocus editable={!busy} maxLength={1000}
           value={body} onChangeText={setBody} style={[type.body, s.input]} />
         <Button label="Değişiklikleri kaydet" loading={busy} disabled={!body.trim() || body.trim() === item.body}
@@ -484,20 +485,25 @@ export function Replies({ target, post, event, me, write = false, answer, focus,
 }
 
 export function Report({ id, close }: { id: string; close: () => void }) {
-  return <Sheet title="Hesabı şikâyet et" close={close}><ReportForm id={id} close={close} /></Sheet>;
+  return <Sheet title="Hesabı şikâyet et" close={close}><ReportForm kind="user" id={id} close={close} /></Sheet>;
 }
 
-export function ReportForm({ id, close, post = false, comment = false, message = false }: { message?: boolean; comment?: boolean; post?: boolean; id: string; close: () => void }) {
+const sendReport: Record<ReportKind, (id: string, reason: string) => Promise<void>> = {
+  user: api.report, post: api.reportPost, comment: api.reportComment, message: api.reportMessage,
+  activity: api.reportActivity, listing: api.reportListing, club: api.reportClub,
+};
+
+export function ReportForm({ kind, id, close }: { kind: ReportKind; id: string; close: () => void }) {
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   async function send() {
     setBusy(true);
-    try { await (message ? api.reportMessage : comment ? api.reportComment : post ? api.reportPost : api.report)(id, reason.trim()); close(); Alert.alert('Şikâyetin alındı'); }
+    try { await sendReport[kind](id, reason.trim()); close(); Alert.alert('Şikâyetin alındı'); }
     catch (e) { Alert.alert('Şikâyet gönderilemedi', errorMessage(e, 'Tekrar dene.')); }
     finally { setBusy(false); }
   }
   return <View style={s.pad}>
-      <Text style={type.label}>Bu {message ? 'mesajı' : comment ? 'yorumu' : post ? 'gönderiyi' : 'hesabı'} neden şikâyet ediyorsun?</Text>
+      <Text style={type.label}>Bu {reportKinds[kind].what} neden şikâyet ediyorsun?</Text>
       <TextInput multiline maxLength={500} value={reason} onChangeText={setReason} style={[type.body, s.input]}
         placeholder="Ne olduğunu kısaca anlat…" accessibilityLabel="Şikâyet nedeni" />
       <Button label="Şikâyeti gönder" disabled={reason.trim().length < 3} loading={busy} onPress={() => void send()} />

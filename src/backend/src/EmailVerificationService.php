@@ -96,9 +96,10 @@ final class EmailVerificationService
         }
     }
 
-    /** A club proves only that the mailbox is its own. */
+    /** A club proves only that the mailbox is its own. So does whoever runs Kampy: the addresses in ADMIN_EMAILS need not belong to a school. */
     private function assertCampus(array $user): void
     {
+        if (in_array($user['email'], AuthService::adminEmails($this->config->get('ADMIN_EMAILS')), true)) return;
         if (!ClubAccounts::is($user) && StudentEmailRules::universityFor($this->db, $user['email']) !== (int) $user['university_id']) {
             throw new ApiError(422, 'student_domain_mismatch', 'Öğrenci e-posta adresin kayıtlı üniversitenle eşleşmiyor.');
         }

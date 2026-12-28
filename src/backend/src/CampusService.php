@@ -10,7 +10,7 @@ use Throwable;
 /** Everything is scoped to the viewer's own campus: the university comes from the verified membership, never from the client. */
 final class CampusService
 {
-    use Activities, CampusBoard, Clubs, CommentActions, SocialPosts, DirectMessages, Discover, Categories, Places, Collections;
+    use Activities, CampusBoard, Clubs, CommentActions, SocialPosts, DirectMessages, Discover, Categories, Places, Collections, Reports;
 
     public function __construct(private readonly PDO $db, private readonly ?AppleMaps $maps = null)
     {
@@ -413,7 +413,7 @@ final class CampusService
             $message = $this->db->prepare('SELECT 1 FROM messages x JOIN conversation_members me ON me.conversation_id = x.conversation_id AND me.user_id = ?
                 JOIN student_memberships m ON m.user_id = x.sender_id' . self::VISIBLE_MEMBER . ' AND x.image_key = ? AND x.removed_at IS NULL AND x.id > me.cleared_id');
             $message->execute([$viewer['id'], ...$this->scope($viewer), $key]);
-            if (!$listing->fetchColumn() && !$logo->fetchColumn() && !$message->fetchColumn()) throw new ApiError(404, 'photo_missing', 'Fotoğraf bulunamadı.');
+            if (!$listing->fetchColumn() && !$logo->fetchColumn() && !$message->fetchColumn() && !$this->reportedPhoto($viewer, $key)) throw new ApiError(404, 'photo_missing', 'Fotoğraf bulunamadı.');
         }
         return $key;
     }
@@ -509,29 +509,11 @@ final class CampusService
         return ['blocked' => true];
     }
 
-    public function report(array $viewer, array $input): array
-    {
-        $id = $this->id($input['user_id'] ?? null);
-        $reason = is_string($input['reason'] ?? null) ? trim($input['reason']) : '';
-        if ($id === (string) $viewer['id'] || !preg_match('/^.{3,500}$/usD', $reason)) {
-            throw new ApiError(422, 'invalid_report', 'Şikâyet nedenini 3-500 karakterle açıkla.');
-        }
-        $this->profile($viewer, $id);
-        $this->db->prepare("INSERT INTO reports (reporter_id, target_type, target_id, reason) VALUES (?, 'user', ?, ?)")
-            ->execute([$viewer['id'], $id, $reason]);
-        return ['success' => true];
-    }
-
     public function reportPost(array $viewer, array $input): array
     {
         $id = $this->id($input['post_id'] ?? null);
-        $reason = is_string($input['reason'] ?? null) ? trim($input['reason']) : '';
-        if ($this->postOwner($viewer, $id) === (string) $viewer['id'] || !preg_match('/^.{3,500}$/usD', $reason)) {
-            throw new ApiError(422, 'invalid_report', 'Başka bir gönderi için 3-500 karakterlik neden belirt.');
-        }
-        $this->db->prepare("INSERT INTO reports (reporter_id, target_type, target_id, reason) VALUES (?, 'post', ?, ?)")
-            ->execute([$viewer['id'], $id, $reason]);
-        return ['success' => true];
+        if ($this->postOwner($viewer, $id) === (string) $viewer['id']) throw new ApiError(422, 'invalid_report', 'Kendi gönderini şikâyet edemezsin.');
+        return $this->fileReport($viewer, 'post', $id, $input['reason'] ?? null);
     }
 
     private function ownedPost(array $viewer, array $input): string

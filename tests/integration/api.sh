@@ -7,15 +7,15 @@ curl --fail --silent --show-error "$base_url/universities" | php -r '$data=json_
 status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$base_url/feed")
 test "$status" = 401
 curl --fail --silent --show-error "$base_url/help" | php -r '$data=json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR); if (empty($data["data"]["faq"])) exit(1);'
-for route in preferences feedback notifications notifications/count people image photo replies activities club clubs clubs/members board places places/map; do
+for route in preferences feedback notifications notifications/count people image photo replies activities club clubs clubs/members board places places/map admin/reports admin/feedback; do
   status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$base_url/$route")
   test "$status" = 401
 done
-for route in pin save block report replies replies/accept posts/item activities activities/participation activities/edit activities/cancel clubs clubs/edit clubs/team clubs/join clubs/members clubs/follow board board/close places places/map; do
+for route in pin save block report replies replies/accept posts/item activities activities/participation activities/edit activities/cancel clubs clubs/edit clubs/team clubs/join clubs/members clubs/follow board board/close places places/map admin/reports admin/feedback; do
   status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' -X POST "$base_url/$route")
   test "$status" = 401
 done
-echo '40 API integration checks passed.'
+echo '44 API integration checks passed.'
 
 # The integration environment is a disposable Docker database. Never run this against production.
 if [[ "$base_url" == 'http://localhost:8000/api/v1' ]]; then

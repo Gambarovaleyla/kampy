@@ -322,16 +322,10 @@ trait DirectMessages
     public function reportMessage(array $viewer, array $input): array
     {
         $id = $this->id($input['message_id'] ?? null);
-        $reason = is_string($input['reason'] ?? null) ? trim($input['reason']) : '';
-        if (!preg_match('/^.{3,500}$/usD', $reason)) {
-            throw new ApiError(422, 'invalid_report', 'Şikâyet nedenini 3-500 karakterle açıkla.');
-        }
         $query = $this->db->prepare('SELECT 1 FROM messages x JOIN conversation_members me ON me.conversation_id = x.conversation_id
             WHERE x.id = ? AND me.user_id = ? AND x.sender_id <> me.user_id');
         $query->execute([$id, $viewer['id']]);
         if (!$query->fetchColumn()) throw new ApiError(404, 'message_missing', 'Mesaj bulunamadı.');
-        $this->db->prepare("INSERT INTO reports (reporter_id, target_type, target_id, reason) VALUES (?, 'message', ?, ?)")
-            ->execute([$viewer['id'], $id, $reason]);
-        return ['success' => true];
+        return $this->fileReport($viewer, 'message', $id, $input['reason'] ?? null);
     }
 }

@@ -330,7 +330,7 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
     {event && <EventById id={event} user={user} close={() => setEvent(undefined)} onProfile={onProfile} onError={e => { if (sessionLost(e)) onSessionChanged(); }} />}
     {(menu || report) && <MenuModal close={dismiss}>
       {report ? <SheetPage title={report.message ? 'Mesajı şikâyet et' : 'Hesabı şikâyet et'} close={dismiss}>
-        <ReportForm id={report.message ?? person.id} message={!!report.message} close={dismiss} />
+        <ReportForm kind={report.message ? 'message' : 'user'} id={report.message ?? person.id} close={dismiss} />
       </SheetPage> : menu === 'mute' ? <MenuPanel key="mute" title="Ne kadar sessiz kalsın?" close={dismiss}>
         <Option icon="time-outline" label="8 saat" onPress={() => void mute(8)} />
         <Option icon="calendar-outline" label="1 hafta" onPress={() => void mute(168)} />

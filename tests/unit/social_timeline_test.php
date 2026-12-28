@@ -10,6 +10,7 @@ require __DIR__ . '/../../src/backend/src/CommentActions.php';
 require __DIR__ . '/../../src/backend/src/DirectMessages.php';
 require __DIR__ . '/../../src/backend/src/Discover.php';
 require __DIR__ . '/../../src/backend/src/Collections.php';
+require __DIR__ . '/../../src/backend/src/Reports.php';
 require __DIR__ . '/../../src/backend/src/Categories.php';
 require __DIR__ . '/../../src/backend/src/Places.php';
 require __DIR__ . '/../../src/backend/src/AppleMaps.php';
@@ -50,7 +51,7 @@ $db->exec("CREATE TABLE profiles(user_id INTEGER, display_name, username, bio, e
     CREATE TABLE saved_posts(user_id INTEGER, post_id INTEGER, PRIMARY KEY(user_id,post_id));
     CREATE TABLE post_collections(id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT COLLATE NOCASE, UNIQUE(user_id,name));
     CREATE TABLE post_collection_items(collection_id INTEGER, post_id INTEGER, PRIMARY KEY(collection_id,post_id));
-    CREATE TABLE reports(reporter_id INTEGER, target_type, target_id INTEGER, reason);
+    CREATE TABLE reports(reporter_id INTEGER, target_type, target_id INTEGER, reason, status TEXT DEFAULT 'pending');
     CREATE TABLE comments(id INTEGER PRIMARY KEY, post_id INTEGER, author_id INTEGER, body, created_at DEFAULT CURRENT_TIMESTAMP, removed_at);
     CREATE TABLE users(id INTEGER, account_status, account_type TEXT DEFAULT 'student');
     CREATE TABLE student_memberships(user_id INTEGER, university_id INTEGER, status, expires_at);

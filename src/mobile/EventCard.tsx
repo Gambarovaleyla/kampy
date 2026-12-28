@@ -10,7 +10,7 @@ import { clock, Poster } from './EventPoster';
 import { Photo } from './Photos';
 import { MapPreview, needsPicture } from './MapPreview';
 import { openMap } from './openMap';
-import { People, Replies, Sheet } from './ProfileLists';
+import { People, Replies, ReportForm, Sheet } from './ProfileLists';
 import { SendSheet } from './SendSheet';
 import { colors, type } from './theme';
 import { publish } from './timeline';
@@ -102,6 +102,7 @@ export function EventDetail({ user, event, busy, toggle, changed, onProfile, foc
   const [editing, setEditing] = useState(false);
   const [coming, setComing] = useState(false);
   const [sending, setSending] = useState(false);
+  const [reporting, setReporting] = useState(false);
   const [talking, setTalking] = useState(!!focus && event.comment_count !== undefined);
   // The list with the number of comments is loaded again once, when the comments close.
   const written = useRef(false);
@@ -151,6 +152,7 @@ export function EventDetail({ user, event, busy, toggle, changed, onProfile, foc
     {sending && <Modal visible animationType="slide" onRequestClose={() => setSending(false)}>
       <SendSheet shared={{ activity_id: event.id }} me={user} close={() => setSending(false)} />
     </Modal>}
+    {reporting && <Sheet title="Etkinliği şikâyet et" close={() => setReporting(false)}><ReportForm kind="activity" id={event.id} close={() => setReporting(false)} /></Sheet>}
     {talking && <Sheet title="Yorumlar" close={endTalk}>
       <Replies me={user} event={event} target={{ activity_id: event.id }} focus={focus} onProfile={id => { if (written.current) changed(); onProfile(id); }}
         onCountChange={() => { written.current = true; }} />
@@ -167,6 +169,7 @@ export function EventDetail({ user, event, busy, toggle, changed, onProfile, foc
         <Fact icon="people-outline" title={event.participant_count + ' kişi katılıyor'} note={[!!known && 'Takip ettiğin ' + known + ' kişi gidiyor', event.capacity ? 'Kontenjan ' + event.capacity : 'Kontenjan sınırı yok'].filter(Boolean).join(' · ')} />
         {event.comment_count !== undefined && <Fact icon="chatbubble-outline" title={event.comment_count ? event.comment_count + ' yorum' : 'Yorumlar'} note="Soru sor veya yorum yaz" onPress={() => setTalking(true)} />}
         {event.can_send && <Fact icon="paper-plane-outline" title="Mesajla gönder" note="Kampüsünden birine gönder" onPress={() => setSending(true)} />}
+        {!event.can_edit && <Fact icon="flag-outline" title="Etkinliği şikâyet et" onPress={() => setReporting(true)} />}
       </View>
       {known !== undefined && <Coming event={event} onProfile={onProfile} all={() => setComing(true)} />}
       {!!event.place_id && <EventMap key={event.place_id} id={event.place_id} />}

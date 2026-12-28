@@ -5,6 +5,7 @@ import { ActivityIndicator, Alert, Animated, FlatList, Modal, Pressable, Share, 
 import { Activity, api, ApiError, ClubPage, Collection, errorMessage, PeopleList, Person, PlacePage, Post, PostView, Reply, serverNow, SocialProfile, Timeline, User } from './api';
 import { isClub } from './campusLife';
 import { PostBody } from './PostText';
+import { ReportDesk } from './ReportDesk';
 import { RepostSheet } from './RepostSheet';
 import { PostMenu } from './PostMenu';
 import { CampusArt } from './CampusArt';
@@ -16,7 +17,7 @@ import { Gallery, Photo } from './Photos';
 import { PostSkeleton } from './Skeleton';
 import { moveTo, newPlace, Place, useListPlace } from './place';
 import { useTap } from './ZoomPhoto';
-import { Likers, People, Replies, Report, Sheet, SheetPage, TagSheet } from './ProfileLists';
+import { Likers, People, Replies, Report, ReportForm, Sheet, SheetPage, TagSheet } from './ProfileLists';
 import { CategoryLabel, CategorySheet, FilterBar } from './CategoryControls';
 import { EventCard, FeedListing, FeedSection, FeedSectionId, feedSections } from './CampusBoard';
 import { MenuModal, MenuPanel, Option } from './BottomSheet';
@@ -55,8 +56,8 @@ type Props = {
 
 const NEAR_TOP = 80;
 const slop = { top: 4, bottom: 4, left: 8, right: 8 };
-type ProfileTab = 'posts' | 'replies';
-const tabs = { posts: 'Gönderiler', replies: 'Yanıtlar' } as const;
+type ProfileTab = 'posts' | 'replies' | 'reports';
+const tabs = { posts: 'Gönderiler', replies: 'Yanıtlar', reports: 'Şikâyetler' } as const;
 
 function ProfileHeader({ profile, university, own, viewer, busy, tab, onTab, onTabs, onEdit, onFollow, onMessage, onPeople, onOptions }: {
   profile: SocialProfile; university: string; own: boolean; busy: boolean; tab: ProfileTab;
@@ -119,7 +120,7 @@ function ProfileHeader({ profile, university, own, viewer, busy, tab, onTab, onT
         </> : <ProfileButton label="Paylaş" name="Profili paylaş" onPress={() => setSharing(true)} />}
       </View>
     </View>
-    <View style={s.tabs} accessibilityRole="tablist" onLayout={e => onTabs(e.nativeEvent.layout.height)}>{(Object.keys(tabs) as ProfileTab[]).map(key =>
+    <View style={s.tabs} accessibilityRole="tablist" onLayout={e => onTabs(e.nativeEvent.layout.height)}>{(Object.keys(tabs) as ProfileTab[]).filter(key => key !== 'reports' || (own && viewer.admin)).map(key =>
       <Pressable key={key} style={s.stat} accessibilityRole="tab" accessibilityState={{ selected: tab === key }}
         onPress={() => onTab(key)}>
         <Text style={[s.tab, tab === key && s.active]}>{tabs[key]}</Text>
@@ -467,6 +468,7 @@ export function ClubScreen({ id, name, user, visit, close, onSessionChanged, emb
   const managing = opened ?? manage;
   const setManaging = onManaging ?? setManage;
   const [busy, setBusy] = useState(false);
+  const [reporting, setReporting] = useState(false);
   const [detail, setDetail] = useState<{ id: string } & Parameters<OpenPost>[1]>();
   const open: OpenPost = (next, options) => setDetail({ id: next, ...options });
   const active = useRef(true);
@@ -523,6 +525,7 @@ export function ClubScreen({ id, name, user, visit, close, onSessionChanged, emb
   const framed = (content: ReactElement) => embedded ? content : <SheetPage title="Kulüp" close={close ?? (() => {})}>{content}</SheetPage>;
   if (gone) return framed(<EmptyState icon="people-outline" title="Bu kulüp artık görüntülenemiyor" description="Sayfası kapatılmış olabilir." />);
   return framed(<>
+    {reporting && <Sheet title="Kulübü şikâyet et" close={() => setReporting(false)}><ReportForm kind="club" id={id} close={() => setReporting(false)} /></Sheet>}
     {managing && club && <Modal visible animationType="slide" onRequestClose={() => setManaging(false)}>
       <ClubManage club={club} me={user.id} close={() => setManaging(false)} changed={next => {
         setClub(next);
@@ -553,6 +556,7 @@ export function ClubScreen({ id, name, user, visit, close, onSessionChanged, emb
             {!isClub(user) && !club.role && club.membership !== undefined && (club.membership === null ? <ProfileButton label="Üye ol" disabled={busy} onPress={() => join(true)} />
               : <ProfileButton label={club.membership === 'member' ? 'Üyesin' : 'İstek gönderildi'} disabled={busy} onPress={leave} />)}
             {!!club.role && <ProfileButton label="Yönet" primary onPress={() => setManaging(true)} />}
+            {!club.role && <ProfileButton icon="flag-outline" label="Kulübü şikâyet et" onPress={() => setReporting(true)} />}
           </View>
         </View>}
         {events.length > 0 && <View>
@@ -759,7 +763,7 @@ export const SocialScreen = memo(function SocialScreen(screen: Props) {
   const [tab, setTab] = useState<ProfileTab>('posts');
   // Tabs stay mounted after the first visit, so each one keeps its rows and its place.
   const [opened, setOpened] = useState<ProfileTab[]>(['posts']);
-  const places = useRef({ posts: newPlace(), replies: newPlace() }).current;
+  const places = useRef({ posts: newPlace(), replies: newPlace(), reports: newPlace() }).current;
   const tabsHeight = useRef(0);
   const [profile, setProfile] = useState<SocialProfile | null>(null);
   const [people, setPeople] = useState<PeopleList>();
@@ -886,7 +890,8 @@ export const SocialScreen = memo(function SocialScreen(screen: Props) {
         const active = tab === key;
         return <View key={key} style={[StyleSheet.absoluteFill, !active && s.hidden]} pointerEvents={active ? 'auto' : 'none'}
           accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}>
-          {key === 'replies' ? <Replies bottomSpace={bottomSpace} target={{ author }} me={user} header={header} place={places.replies} visible={visible && active}
+          {key === 'reports' ? own && user.admin && <ReportDesk me={user.id} header={header} place={places.reports} visible={visible && active} bottomSpace={bottomSpace} />
+            : key === 'replies' ? <Replies bottomSpace={bottomSpace} target={{ author }} me={user} header={header} place={places.replies} visible={visible && active}
             onProfile={visit} onOpen={onPost} onThread={id => onPost(id)} onAnswer={reply => onPost(reply.post_id, { write: true, answer: reply })} />
             : <Posts {...shared} view={key} place={places[key]} visible={visible && active} />}
         </View>;

@@ -93,6 +93,7 @@ try {
         'POST /api/v1/posts/archive', 'POST /api/v1/posts/report',
         'GET /api/v1/feed', 'POST /api/v1/follow', 'POST /api/v1/like', 'POST /api/v1/posts', 'GET /api/v1/activities',
         'GET /api/v1/photo', 'GET /api/v1/image', 'GET /api/v1/people', 'POST /api/v1/save', 'POST /api/v1/pin',
+        'GET /api/v1/admin/reports', 'POST /api/v1/admin/reports', 'GET /api/v1/admin/feedback', 'POST /api/v1/admin/feedback',
         'POST /api/v1/report', 'POST /api/v1/block', 'GET /api/v1/replies', 'POST /api/v1/replies'];
     if (!in_array($route, [
         'GET /api/v1/universities', 'GET /api/v1/help', 'POST /api/v1/auth/register', 'POST /api/v1/auth/login',
@@ -130,7 +131,7 @@ try {
     $token = in_array($route, $protectedRoutes, true) ? Request::bearerToken() : null;
 
     $db = Database::connect($config);
-    $auth = new AuthService($db);
+    $auth = new AuthService($db, AuthService::adminEmails($config->get('ADMIN_EMAILS')));
     $rateLimiter = new RateLimiter($db, $config->get('RATE_LIMIT_SECRET') ?: ($config->get('EMAIL_VERIFICATION_SECRET') ?: $config->get('DB_PASSWORD')));
     try {
         $session = $token !== null ? $auth->authenticatedUser($token) : null;
@@ -277,6 +278,14 @@ try {
                 respond($campus->block($viewer, Request::json()));
             case 'POST /api/v1/report':
                 respond($campus->report($viewer, Request::json()));
+            case 'GET /api/v1/admin/reports':
+                respond($campus->reports($viewer, $_GET));
+            case 'POST /api/v1/admin/reports':
+                respond($campus->handleReport($viewer, Request::json()));
+            case 'GET /api/v1/admin/feedback':
+                respond($campus->feedbackInbox($viewer, $_GET));
+            case 'POST /api/v1/admin/feedback':
+                respond($campus->closeFeedback($viewer, Request::json()));
             case 'GET /api/v1/replies':
                 respond($campus->replies($viewer, $_GET));
             case 'POST /api/v1/replies/like':

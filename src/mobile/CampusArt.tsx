@@ -30,7 +30,8 @@ export const CampusArt = React.memo(function CampusArt() {
     <Defs>
       <LinearGradient id="dawn" x1="0%" y1="0%" x2="0%" y2="100%">
         <Stop offset="0" stopColor={colors.border} />
-        <Stop offset=".66" stopColor="#F7FCFF" />
+        {/* Without the zero in front the library reads 0, and the sky loses its colour. */}
+        <Stop offset="0.66" stopColor="#F7FCFF" />
       </LinearGradient>
       <LinearGradient id="water" x1="0%" y1="0%" x2="0%" y2="100%">
         <Stop offset="0" stopColor="#88BFF2" />

@@ -25,6 +25,7 @@ final class AccountService
         $this->db->beginTransaction();
         try {
             $user = $this->lockUser($userId);
+            $this->assertVerified($user);
             $email = $inputEmail === null || (is_string($inputEmail) && trim($inputEmail) === '')
                 ? $user['pending_backup_email']
                 : AuthService::validEmail($inputEmail);
@@ -62,6 +63,7 @@ final class AccountService
         $this->db->beginTransaction();
         try {
             $user = $this->lockUser($userId);
+            $this->assertVerified($user);
             $email = $this->check($userId, 'backup_email', $code);
             if ($email !== null) {
                 if ($email !== $user['pending_backup_email']) {
@@ -93,7 +95,8 @@ final class AccountService
     }
 
     /**
-     * The code goes to the verified backup address when there is one, otherwise to the student address.
+     * The code goes to the verified backup address when there is one, otherwise to the student address. While the student address
+     * itself is not confirmed only its owner gets the code: someone else may have signed up with it.
      * The response never reveals whether an account exists.
      */
     public function forgotPassword(mixed $inputEmail): void
@@ -102,7 +105,7 @@ final class AccountService
         if (!$user) {
             return;
         }
-        $destination = $user['backup_email'] ?? $user['email'];
+        $destination = $user['email_verified_at'] === null ? $user['email'] : $user['backup_email'] ?? $user['email'];
         $code = sprintf('%06d', random_int(0, 999999));
         $this->db->beginTransaction();
         try {
@@ -141,12 +144,14 @@ final class AccountService
 
         $this->db->beginTransaction();
         try {
-            $this->lockUser($userId);
+            $account = $this->lockUser($userId);
             $matched = $this->check($userId, 'password_reset', $code) !== null;
             $session = null;
             if ($matched) {
                 $update = $this->db->prepare('UPDATE users SET password_hash = ? WHERE id = ?');
                 $update->execute([password_hash($password, PASSWORD_DEFAULT), $userId]);
+                // Whoever signed up with this address before its owner leaves no way back in.
+                if ($account['email_verified_at'] === null) $this->db->prepare('UPDATE users SET backup_email = NULL, pending_backup_email = NULL WHERE id = ?')->execute([$userId]);
                 $revoke = $this->db->prepare('UPDATE user_sessions SET revoked_at = UTC_TIMESTAMP() WHERE user_id = ? AND revoked_at IS NULL');
                 $revoke->execute([$userId]);
                 $session = $this->auth->newSession($userId);
@@ -164,20 +169,28 @@ final class AccountService
 
     private function findByLogin(string $email): array|false
     {
-        $query = $this->db->prepare("SELECT id, email, backup_email FROM users WHERE (email = ? OR backup_email = ?) AND account_status = 'active'");
+        $query = $this->db->prepare("SELECT id, email, backup_email, email_verified_at FROM users WHERE (email = ? OR backup_email = ?) AND account_status = 'active'");
         $query->execute([$email, $email]);
         return $query->fetch();
     }
 
     private function lockUser(string $userId): array
     {
-        $query = $this->db->prepare("SELECT email, backup_email, pending_backup_email FROM users WHERE id = ? AND account_status = 'active' FOR UPDATE");
+        $query = $this->db->prepare("SELECT email, backup_email, pending_backup_email, email_verified_at FROM users WHERE id = ? AND account_status = 'active' FOR UPDATE");
         $query->execute([$userId]);
         $user = $query->fetch();
         if (!$user) {
             throw new ApiError(404, 'account_not_found', 'Hesap bulunamadı.');
         }
         return $user;
+    }
+
+    /** A backup address opens the account, so the account has to belong to the owner of the student address first. */
+    private function assertVerified(array $user): void
+    {
+        if ($user['email_verified_at'] === null) {
+            throw new ApiError(403, 'email_verification_required', 'Önce kayıt olduğun e-posta adresini doğrulaman gerekiyor.');
+        }
     }
 
     private function assertFree(string $email, string $userId): void
