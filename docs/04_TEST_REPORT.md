@@ -2,47 +2,69 @@
 
 ## Test Stratejisi
 
-- Birim testi: öğrenci e-postası normalizasyonu ve geçersiz adreslerin reddedilmesi.
-- Birim testi: profil, geri bildirim ve yardım verilerinin doğrulanması.
-- Entegrasyon testi: API sağlık adresi, veritabanından üniversite kataloğu ve oturumsuz kampüs akışı isteğinin reddedilmesi.
-- Hesap entegrasyonu: oturum, profil düzenleme, benzersiz kullanıcı adı, tercih kalıcılığı, kişisel geri bildirim izolasyonu ve parola değişimi/oturum iptali.
-- Bildirim entegrasyonu: kampüs sınırı, engellenmiş hesaplar, bildirim tercihi, okunmamış sayaç, sahiplik kontrolü, push kuyruğu ve oturum yenileme/çıkış sırasında cihaz bağlantısı.
-- API güvenliği: istemci IP normalizasyonu, atomik istek sınırı, kimlikler arası izolasyon, `Retry-After` ve süre bitiminde sayaç sıfırlanması.
-- Statik kontroller: TypeScript tip kontrolü ve PHP sözdizimi denetimi.
+Hata çıkarsa kullanıcıyı en çok etkileyecek yerlerden başladık: kimin neyi görebildiği, oturum, etkinlik kontenjanı ve mesajlar.
+
+| Tür | Neyi kontrol eder | Yer |
+|---|---|---|
+| Sunucu birim testleri | Öğrenci e-postası, kampüs sınırı, akış, yorumlar, etkinlik ve bekleme listesi, kulüp yetkileri, mesaj istekleri, bildirimler, istek sınırı | `tests/unit/*_test.php` |
+| Uygulama birim testleri | Oturum yenileme, akışın güncellenmesi, tarih ve fiyat biçimi, kategoriler, bildirim yazıları, bağlantı kopması | `tests/unit/*.mjs` |
+| Entegrasyon testleri | Gerçek MySQL ve çalışan API ile kayıt, giriş, etkinlik, yorum, mesaj ve istek sınırı | `tests/integration` |
+| Statik kontroller | TypeScript tip kontrolü, bütün PHP dosyalarında sözdizimi kontrolü | CI |
+
+Örnek senaryolar:
+
+- **Kontenjan:** Bir kişilik etkinlikte ilk katılan `joined`, ikincisi `waitlisted` olur. İlki vazgeçince sıradaki otomatik geçer.
+- **Kendi etkinliği:** Etkinliği oluşturan kişi katılmak isterse 409 döner.
+- **Kampüs sınırı:** Başka üniversitedeki veya engellenmiş öğrenci aynı etkinliği isterse 404 alır.
+- **Engelleme:** Etkinliğe katılan kişi düzenleyeni engellerse yeri boşalır ve sıradaki geçer.
+- **Kulüp:** Duyuruyu yazan kişinin öğrenciliği bitse de duyuru kulüp adına görünmeye devam eder.
+- **Okul adresi:** Adres doğrulanmadan yedek e-posta eklenemez, şifre kodu yalnızca okul adresine gider.
+- **İstek sınırı:** Çok fazla giriş denemesinde 429 ve `Retry-After` döner. Bir kişinin sınırı başkasını etkilemez.
+
+`*_checks.php` dosyaları tek başına çalışmaz, ilgili testlerin içinden çağrılır.
 
 ## Çalıştırma Komutları
 
 ```bash
 npm ci
 npm run typecheck
-php tests/unit/student_email_test.php
-php tests/unit/account_validation_test.php
-php tests/unit/notification_validation_test.php
-php tests/unit/rate_limiter_test.php
+
+# PHP birim testleri
+for f in tests/unit/*_test.php; do php "$f" || exit 1; done
+
+# Uygulama birim testleri
+for f in tests/unit/*.mjs; do node --experimental-strip-types "$f" || exit 1; done
+
+# Entegrasyon testleri (Docker gerekir)
 docker compose up -d --build --wait
 bash tests/integration/api.sh
 docker compose exec -T api php < tests/integration/account_test.php
 docker compose exec -T api php < tests/integration/rate_limit_test.php
+docker compose down -v
 ```
+
+PHP tarafında `pdo_sqlite`, `gd`, `mbstring` ve `openssl` eklentileri açık olmalıdır.
 
 ## Test Sonuçları
 
-- TypeScript tip kontrolü başarılı.
-- Expo Android paketleme kontrolü başarılı (765 modül ve uygulama görselleri paketlendi).
-- PHP sözdizimi kontrolü: 28 dosya başarılı.
-- Öğrenci e-postası birim testi: 5 kontrol başarılı.
-- Hesap doğrulama birim testi: 10 kontrol başarılı.
-- Bildirim kimliği ve push cihaz anahtarı birim testi: 7 kontrol başarılı.
-- Rate limit istemci IP normalizasyonu: 7 kontrol başarılı.
-- PHPMailer 7.4.1 SMTP sınıfı yerel PHP ortamında yüklenerek doğrulandı.
-- Yardım uç noktası ve oturumsuz hesap/profil/geri bildirim isteklerinin reddedilmesi yerel PHP üzerinden doğrulandı.
-- Oturumsuz altı bildirim uç noktası yerel PHP üzerinden `unauthorized` yanıtı verdi.
-- PHP sağlık uç noktası yerel CLI üzerinden `status: ok` yanıtını verdi.
-- 19 Aralık 2026 canlı dağıtımında 012 ve 013 numaralı göçler uygulandı, PHP kaynakları yüklendi. Canlı `/health` ve `/help` uçları başarılı yanıt verdi; oturumsuz `/notifications/count` isteği `unauthorized` yanıtıyla reddedildi. Bildirim cron işinin başarılı çalışması `push-worker-last.log` kaydıyla doğrulandı.
-- Docker kurulu olmadığı için veritabanlı entegrasyon testleri ve uzak CI sonucu henüz doğrulanmadı.
+27 Aralık 2026, `f62c84f` commit'i, [GitHub Actions koşusu](https://github.com/Gambarovaleyla/kampy/actions/runs/52130240456):
+
+| Kontrol | Sonuç |
+|---|---|
+| TypeScript tip kontrolü | Geçti |
+| PHP sözdizimi | Geçti |
+| Sunucu birim testleri | 18 / 18 dosya geçti |
+| Uygulama birim testleri | 16 / 16 dosya geçti |
+| Entegrasyon testleri (Docker, MySQL 8) | 3 / 3 dosya geçti |
+
+Bu dosyalarda toplam 800 civarında doğrulama satırı var. Android paketi de aynı kodla hatasız oluşuyor.
+
+Canlı sunucuda sağlık adresi 200, oturumsuz istekler 401, olmayan adresler 404 dönüyor.
 
 ## Bilinen Kısıtlar
 
-SMTP ile gerçek e-posta teslimi ve uçtan uca doğrulama akışı otomatik test kapsamına henüz alınmadı. Kampüsler arası erişim ve gönderi oluşturma için ek veritabanı senaryoları yazılmalıdır.
-
-Kampy EAS projesi bağlandı ve canlı gönderim işleyicisi çalışıyor. Gerçek telefon push teslimi Android/iOS bildirim kimlik bilgileri yapılandırıldığında ve bir cihaz uygulamasıyla test edildiğinde doğrulanacaktır. Docker ile yazılan veritabanı entegrasyon testleri bu bilgisayarda Docker bulunmadığı için çalıştırılmadı.
+- Arayüz testleri yok. Ekranları telefonda elle deniyoruz. 27 Aralık'ta eklenen son özelliklerin (mesaj istekleri, koleksiyonlar, yeni ilan görünümü) telefon denemesi henüz bitmedi.
+- Aynı anda gelen iki katılma isteğini gerçekten paralel gönderen bir test yok. Kural veritabanı kilidiyle korunuyor ve sırayla gelen isteklerle test ediliyor.
+- Canlı sunucu MariaDB 10.11, testler MySQL 8 kullanıyor. Yeni sorguları yüklemeden önce canlı veritabanında çalıştırmadan, yalnızca hazırlatarak kontrol ediyoruz.
+- Gerçek e-posta gönderimi otomatik testte yok.
+- Uygulama kapalıyken gelen telefon bildirimi için Firebase ve Apple anahtarları gerekiyor, bu kısım gerçek telefonda doğrulanmadı.

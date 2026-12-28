@@ -38,6 +38,8 @@ jobs:
           php tests/unit/report_test.php
           php tests/unit/account_recovery_test.php
           php tests/unit/campus_rules_test.php
+          php tests/unit/demo_campus_test.php
+          php tests/unit/follow_requests_test.php
           php tests/unit/admin_address_test.php
           node --experimental-strip-types tests/unit/profile_tools_test.mjs
           node --experimental-strip-types tests/unit/timeline_test.mjs

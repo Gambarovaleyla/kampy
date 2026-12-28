@@ -75,7 +75,8 @@ final class CampusService
     {
         $page = $this->posts($viewer, $params);
         // Only the feed of the whole campus carries the events and offers as well.
-        if (array_diff(array_keys($params), ['before'])) return $page;
+        if (array_diff(array_keys($params), ['before', 'mix', 'skip'])) return $page;
+        if (isset($params['mix'])) return $page + $this->mixed($viewer, $page, $params);
         $moment = $this->db->prepare('SELECT created_at FROM posts WHERE id <= ? ORDER BY id DESC LIMIT 1');
         $at = function (string $id) use ($moment): ?string {
             $moment->execute([$id]);
@@ -88,12 +89,51 @@ final class CampusService
         return $page + ['events' => $this->activities($viewer, null, $between), 'listings' => $this->offers($viewer, $between)];
     }
 
+    /** The place of a row in the feed that is shuffled with this number. MySQL's CRC32 gives the same. */
+    private function mixAt(string $mix, string $row, string $id): int
+    {
+        return crc32("$mix:$row:$id");
+    }
+
+    /** What stands between the posts of a shuffled page, and the keys of all its rows in their order. */
+    private function mixed(array $viewer, array $page, array $params): array
+    {
+        $mix = $params['mix'];
+        $last = $page['posts'] ? end($page['posts'])['id'] : null;
+        $between = ['mix' => $mix, isset($params['before']) ? $this->mixAt($mix, 'p', $params['before']) : -1, $page['has_more'] ? $this->mixAt($mix, 'p', $last) : null];
+        $events = $this->activities($viewer, null, $between);
+        $listings = $this->offers($viewer, $between);
+        $extras = [];
+        foreach ($events as $row) $extras['event-' . $row['id']] = $this->mixAt($mix, 'a', $row['id']);
+        foreach ($listings as $row) $extras['listing-' . $row['id']] = $this->mixAt($mix, 'l', $row['id']);
+        asort($extras);
+        $order = [];
+        foreach ($page['posts'] as $post) {
+            $at = $this->justWrote($viewer, $post) ? -1 : $this->mixAt($mix, 'p', $post['id']);
+            while ($extras && current($extras) <= $at) {
+                $order[] = key($extras);
+                unset($extras[key($extras)]);
+            }
+            $order[] = $post['id'];
+        }
+        return ['events' => $events, 'listings' => $listings, 'mix' => $mix, 'order' => [...$order, ...array_keys($extras)]];
+    }
+
+    private function justWrote(array $viewer, array $post): bool
+    {
+        return $post['author_id'] === (string) $viewer['id'] && strtotime($post['created_at']) >= time() - 600;
+    }
+
     /**
-     * @param array{?string, ?string} $between From the first moment on, and before the second.
+     * @param array $between From the first moment on, and before the second. With a `mix`: behind the first place, up to the second.
      * @return array{string, list<string>}
      */
     private function published(string $row, array $between): array
     {
+        if (isset($between['mix'])) {
+            $at = "CRC32(CONCAT('$between[mix]:$row:', $row.id))";
+            return [" AND $at > $between[0]" . ($between[1] === null ? '' : " AND $at <= $between[1]"), []];
+        }
         $sql = '';
         foreach (['>=', '<'] as $i => $sign) if ($between[$i] !== null) $sql .= " AND $row.created_at $sign ?";
         return [$sql, array_values(array_filter($between, static fn(?string $time): bool => $time !== null))];
@@ -170,6 +210,20 @@ final class CampusService
                 $order = 'like_count + 3 * comment_count + 4 * repost_count DESC, p.id DESC';
             }
         }
+        $mix = $params['mix'] ?? null;
+        $skip = $params['skip'] ?? '';
+        if ($mix !== null || $skip !== '') {
+            // Both go into the SQL as they are.
+            if (!is_string($mix) || !preg_match('/^[1-9]\d{0,8}$/D', $mix) || !is_string($skip) || !preg_match('/^(\d{1,19}(,\d{1,19}){0,59})?$/D', $skip)
+                || array_diff(array_keys($params), ['mix', 'skip', 'before'])) {
+                throw new ApiError(422, 'invalid_order', 'Geçersiz sıralama.');
+            }
+            $at = "CRC32(CONCAT('$mix:p:', p.id))";
+            $order = "$at, p.id";
+            // The first page begins with what the reader has just written, and leaves what was seen a moment ago for the end.
+            if (!isset($params['before'])) $order = 'CASE WHEN p.author_id = ' . (int) $me . " AND p.created_at >= '" . gmdate('Y-m-d H:i:s', time() - 600) . "' THEN 0"
+                . ($skip === '' ? '' : " WHEN p.id IN ($skip) THEN 2") . " ELSE 1 END, $order";
+        }
         if (isset($params['tag'])) {
             if (!is_string($params['tag']) || !preg_match('/^[\p{L}\p{M}\p{N}_]{1,64}$/uD', $params['tag'])) {
                 throw new ApiError(422, 'invalid_tag', 'Etiket geçersiz.');
@@ -203,8 +257,12 @@ final class CampusService
             }
         }
         if (isset($params['before'])) {
-            $filter .= ' AND p.id < ?';
-            $args[] = $this->id($params['before']);
+            $before = $this->id($params['before']);
+            if ($mix !== null) {
+                $last = $this->mixAt($mix, 'p', $before);
+                $filter .= " AND ($at > $last OR ($at = $last AND p.id > ?))";
+            } else $filter .= ' AND p.id < ?';
+            $args[] = $before;
         }
         $query = $this->db->prepare("SELECT CAST(p.id AS CHAR) AS id, CAST(p.author_id AS CHAR) AS author_id,
             CAST(p.club_id AS CHAR) AS club_id, p.location, (SELECT CAST(pl.id AS CHAR) FROM places pl WHERE pl.id = p.place_id AND pl.hidden_at IS NULL) AS place_id, p.source_id, p.is_repost, p.audience, (" . self::CAN_REPLY . ") AS can_reply,
@@ -468,6 +526,7 @@ final class CampusService
         $id = $this->id($params['author'] ?? null);
         $this->profile($viewer, $id);
         $kind = $params['list'] ?? '';
+        if ($kind === 'waiting' && $id === (string) $viewer['id']) return $this->waitingFollowers($viewer, $params['before'] ?? null);
         $args = $this->scope($viewer);
         if ($kind === 'blocked' && $id === (string) $viewer['id']) {
             $from = "blocked_users f JOIN student_memberships m ON m.user_id = f.blocked_id
@@ -492,6 +551,42 @@ final class CampusService
         $q->execute($args);
         $rows = $q->fetchAll();
         return ['people' => array_slice($rows, 0, 30), 'has_more' => count($rows) > 30];
+    }
+
+    private const WAITING = 'follows f JOIN student_memberships m ON m.user_id = f.follower_id JOIN profiles a ON a.user_id = m.user_id' . self::VISIBLE_MEMBER
+        . ' AND f.following_id = ? AND NOT EXISTS (SELECT 1 FROM follows back WHERE back.follower_id = f.following_id AND back.following_id = f.follower_id)';
+
+    /** Who follows the viewer and is not followed back yet, the newest first. */
+    private function waitingFollowers(array $viewer, mixed $before): array
+    {
+        $args = [...$this->scope($viewer), $viewer['id']];
+        $older = '';
+        if ($before !== null) {
+            if (!is_string($before) || !preg_match('/^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)-([1-9]\d{0,19})$/D', $before, $part)) throw new ApiError(422, 'invalid_cursor', 'Geçersiz sayfa.');
+            $time = "$part[1]-$part[2]-$part[3] $part[4]:$part[5]:$part[6]";
+            $older = ' AND (f.created_at < ? OR (f.created_at = ? AND f.follower_id < ?))';
+            array_push($args, $time, $time, $part[7]);
+        }
+        $q = $this->db->prepare('SELECT CAST(a.user_id AS CHAR) AS id, a.display_name, a.username, a.avatar_key, f.created_at FROM ' . self::WAITING
+            . $older . ' ORDER BY f.created_at DESC, f.follower_id DESC LIMIT 31');
+        $q->execute($args);
+        $rows = $q->fetchAll();
+        $people = array_slice($rows, 0, 30);
+        $last = count($rows) > 30 ? $people[29] : null;
+        return ['people' => array_map(static fn(array $row): array => array_diff_key($row, ['created_at' => 0]) + ['following' => false], $people), 'has_more' => $last !== null,
+            'next_cursor' => $last ? preg_replace('/\D/', '', $last['created_at']) . '-' . $last['id'] : null];
+    }
+
+    /** The row on top of the inbox. A club has none, because students follow it on its page. */
+    public function followRequests(array $viewer): ?array
+    {
+        if (ClubAccounts::is($viewer)) return null;
+        $q = $this->db->prepare('SELECT COUNT(*) FROM ' . self::WAITING);
+        $q->execute([...$this->scope($viewer), $viewer['id']]);
+        $total = (int) $q->fetchColumn();
+        $people = $total ? array_slice($this->waitingFollowers($viewer, null)['people'], 0, 2) : [];
+        return ['total' => $total, 'people' => $people, 'names' => $people ? NotificationService::names(array_column($people, 'display_name'), $total) : '',
+            'unread' => (new NotificationService($this->db))->unreadFollows((string) $viewer['id'])];
     }
 
     public function block(array $viewer, array $input): array

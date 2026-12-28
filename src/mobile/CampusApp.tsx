@@ -457,7 +457,7 @@ export function CampusApp({ user, onAccounts, onLogout, onSessionChanged, onUser
       </View>}
       {inbox && <View style={[StyleSheet.absoluteFill, styles.white, overlay !== 'notifications' && styles.hidden]} pointerEvents={overlay === 'notifications' ? 'auto' : 'none'}
         accessibilityElementsHidden={overlay !== 'notifications'} importantForAccessibility={overlay === 'notifications' ? 'auto' : 'no-hide-descendants'}>
-        <NotificationPanel revision={notificationRevision} bottomSpace={paddingBottom} onCount={updateUnreadCount} onError={handleError} onOpen={openNotification} />
+        <NotificationPanel me={user.id} revision={notificationRevision} bottomSpace={paddingBottom} onCount={updateUnreadCount} onError={handleError} onOpen={openNotification} />
       </View>}
       {profileOpened && <View style={[StyleSheet.absoluteFill, !profile && styles.hidden]} pointerEvents={profile ? 'auto' : 'none'}
         accessibilityElementsHidden={!profile} importantForAccessibility={profile ? 'auto' : 'no-hide-descendants'}>

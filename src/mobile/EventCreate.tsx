@@ -107,7 +107,7 @@ export function EventForm({ event, clubs, only = false, busy, error = null, run,
         <Text style={[s.label, s.flex]}>Kontenjan</Text>
         {limited && <TextInput accessibilityLabel="Kontenjan" placeholder="Kaç kişi?" placeholderTextColor={colors.subtle} value={capacity} maxLength={5} keyboardType="number-pad"
           editable={!busy} autoFocus={!event} style={s.number} onChangeText={text => { onStart?.(); setCapacity(text.replace(/\D/g, '')); }} />}
-        <Switch accessibilityLabel="Kontenjan sınırı" value={limited} disabled={busy} onValueChange={value => { onStart?.(); setLimited(value); }} trackColor={{ true: colors.primary }} />
+        <Switch accessibilityLabel="Kontenjan sınırı" style={s.middle} value={limited} disabled={busy} onValueChange={value => { onStart?.(); setLimited(value); }} trackColor={{ true: colors.primary }} />
       </View>
       {!only && clubs.length > 0 && <>
         <View style={s.divider} />
@@ -205,6 +205,8 @@ function Turn({ label, value, turn }: { label: string; value: string; turn: (ste
 
 const s = StyleSheet.create({
   flex: { flex: 1 },
+  // On an iPhone a switch goes to the top of its row by itself.
+  middle: { alignSelf: 'center' },
   pressed: { opacity: 0.55 },
   page: { padding: 16, paddingTop: 6, paddingBottom: 32, width: '100%', maxWidth: 680, alignSelf: 'center' },
   form: { gap: 16 },

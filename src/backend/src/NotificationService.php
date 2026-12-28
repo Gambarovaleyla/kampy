@@ -125,8 +125,11 @@ final class NotificationService
         return $id;
     }
 
-    /** Newest activity first. The cursor holds the time and the id, because a row moves up when its group grows. */
-    public function inbox(string $userId, mixed $before = null): array
+    /**
+     * Newest activity first. The cursor holds the time and the id, because a row moves up when its group grows.
+     * @param bool $follows Without them for an app that shows the new followers in a row of their own.
+     */
+    public function inbox(string $userId, mixed $before = null, bool $follows = true): array
     {
         $args = [$userId];
         $older = '';
@@ -143,7 +146,7 @@ final class NotificationService
                 (SELECT media.storage_key FROM post_media media WHERE media.post_id = n.source_post_id
                     AND media.position = 0 AND media.media_type = 'image') AS image_key
             FROM notifications n LEFT JOIN posts o ON o.id = n.source_post_id
-            WHERE n.user_id = ?$older AND " . self::VISIBLE . ' ORDER BY n.active_at DESC, n.id DESC LIMIT 31');
+            WHERE n.user_id = ?$older" . ($follows ? '' : " AND n.type <> 'follow'") . ' AND ' . self::VISIBLE . ' ORDER BY n.active_at DESC, n.id DESC LIMIT 31');
         $query->execute($args);
         $rows = $query->fetchAll();
         $more = count($rows) > 30;
@@ -249,6 +252,19 @@ final class NotificationService
     {
         $query = $this->db->prepare('UPDATE notifications SET read_at = COALESCE(read_at, UTC_TIMESTAMP()), group_key = NULL WHERE id = ? AND user_id = ?');
         $query->execute([self::validId($id), $userId]);
+    }
+
+    public function unreadFollows(string $userId): bool
+    {
+        $query = $this->db->prepare("SELECT 1 FROM notifications n WHERE n.user_id = ? AND n.type = 'follow' AND n.read_at IS NULL AND " . self::VISIBLE . ' LIMIT 1');
+        $query->execute([$userId]);
+        return (bool) $query->fetchColumn();
+    }
+
+    public function markFollowsRead(string $userId): void
+    {
+        $query = $this->db->prepare("UPDATE notifications SET read_at = UTC_TIMESTAMP(), group_key = NULL WHERE user_id = ? AND type = 'follow' AND read_at IS NULL");
+        $query->execute([$userId]);
     }
 
     public function markAllRead(string $userId): void

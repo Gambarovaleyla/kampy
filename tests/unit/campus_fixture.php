@@ -35,6 +35,9 @@ final class CampusDatabase extends PDO
 $db = new CampusDatabase('sqlite::memory:', null, null, [PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC, PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 $db->sqliteCreateFunction('UTC_TIMESTAMP', fn() => gmdate('Y-m-d H:i:s'));
 $db->sqliteCreateFunction('SUBTIME', fn(string $time, string $less) => gmdate('Y-m-d H:i:s', strtotime($time . ' UTC') - (int) $less * 3600));
+// PDO hands whole numbers to SQLite with 32 bits, and half of these need one more.
+$db->sqliteCreateFunction('CRC32', fn(string $text): float => (float) crc32($text));
+$db->sqliteCreateFunction('CONCAT', fn(mixed ...$parts): string => implode('', $parts));
 $db->sqliteCreateFunction('GET_LOCK', fn() => 1);
 $db->sqliteCreateFunction('RELEASE_LOCK', fn() => 1);
 $db->exec("PRAGMA foreign_keys = ON;

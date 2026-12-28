@@ -101,7 +101,7 @@ export function NotificationSettings({ club, bottomSpace, onError }: { club: boo
         <Text style={type.label}>{title}</Text>
         <Text style={type.small}>{note}</Text>
       </View>
-      <Switch accessibilityLabel={title} disabled={disabled} value={!!preferences?.[key] && !disabled} trackColor={{ true: colors.primary }}
+      <Switch accessibilityLabel={title} style={s.middle} disabled={disabled} value={!!preferences?.[key] && !disabled} trackColor={{ true: colors.primary }}
         onValueChange={value => void change({ [key]: value }, value && (key === 'campus_notifications' || key === 'message_notifications'))} />
     </View>;
   }
@@ -157,6 +157,8 @@ export function NotificationSettings({ club, bottomSpace, onError }: { club: boo
 
 const s = StyleSheet.create({
   flex: { flex: 1 },
+  // On an iPhone a switch goes to the top of its row by itself.
+  middle: { alignSelf: 'center' },
   page: { gap: spacing.md, paddingHorizontal: spacing.lg, paddingTop: spacing.sm, width: '100%', maxWidth: 680, alignSelf: 'center' },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
   list: { padding: 0, gap: 0, overflow: 'hidden' },

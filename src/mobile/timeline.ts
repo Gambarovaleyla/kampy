@@ -1,4 +1,4 @@
-import type { Activity, Club, Listing, Post, PostView, Reply, SocialProfile, Timeline } from './api';
+import type { Activity, Club, Listing, Mix, Post, PostView, Reply, SocialProfile, Timeline } from './api';
 import type { Category, QuestionState } from './categories';
 
 /** Something that happened to a post. Every mounted list applies it in place instead of reloading. */
@@ -158,8 +158,20 @@ export function applyTimeline(timeline: Timeline, event: PostEvent): Timeline {
 
 export type FeedRow = { key: string; post: Post } | { key: string; event: Activity } | { key: string; listing: Listing };
 
-/** The rows of a list. In the feed of the campus the events and offers stand between the posts, at the time they were published. */
-export function feedRows({ posts, events = [], listings = [] }: Pick<Timeline, 'posts' | 'events' | 'listings'>): FeedRow[] {
+/** Another order for the feed of the campus. What the reader has on screen now does not come first again. */
+export function newMix(seen?: Pick<Timeline, 'posts'> | null): Mix {
+  return { seed: String(1 + Math.floor(Math.random() * 999999999)), skip: (seen?.posts ?? []).slice(0, 60).map(post => post.id) };
+}
+
+/** The rows of a list. In the feed of the campus the events and offers stand between the posts: where the server put them, or at the time they were published. */
+export function feedRows({ posts, events = [], listings = [], order }: Pick<Timeline, 'posts' | 'events' | 'listings' | 'order'>): FeedRow[] {
+  if (order) {
+    const found = new Map<string, FeedRow>();
+    for (const post of posts) found.set(post.id, { key: post.id, post });
+    for (const event of events) found.set('event-' + event.id, { key: 'event-' + event.id, event });
+    for (const listing of listings) found.set('listing-' + listing.id, { key: 'listing-' + listing.id, listing });
+    return order.flatMap(key => found.get(key) ?? []);
+  }
   const extras: { at: string; row: FeedRow }[] = [
     ...events.map(event => ({ at: event.created_at ?? '', row: { key: 'event-' + event.id, event } })),
     ...listings.map(listing => ({ at: listing.created_at ?? '', row: { key: 'listing-' + listing.id, listing } })),
@@ -177,13 +189,18 @@ const added = <T extends { id: string }>(old: T[] = [], more: T[] = []) => [...o
 
 /** The next page below what is already there. */
 export function withPage(old: Timeline, page: Timeline): Timeline {
-  return { ...page, posts: added(old.posts, page.posts), events: added(old.events, page.events), listings: added(old.listings, page.listings) };
+  return { ...page, posts: added(old.posts, page.posts), events: added(old.events, page.events), listings: added(old.listings, page.listings),
+    ...(page.order ? { order: [...new Set([...old.order ?? [], ...page.order])] } : {}) };
 }
 
 /** The top of a list, to keep on the device. What was published before its last post belongs to the rest. */
 export function firstPosts(page: Timeline, count: number): Timeline {
   if (page.posts.length <= count) return page;
   const posts = page.posts.slice(0, count);
+  if (page.order) {
+    const order = page.order.slice(0, page.order.indexOf(posts[count - 1].id) + 1);
+    return { ...page, posts, order, events: page.events?.filter(row => order.includes('event-' + row.id)), listings: page.listings?.filter(row => order.includes('listing-' + row.id)), has_more: true };
+  }
   const recent = (row: { created_at?: string }) => (row.created_at ?? '') >= posts[count - 1].created_at;
   return { ...page, posts, events: page.events?.filter(recent), listings: page.listings?.filter(recent), has_more: true };
 }

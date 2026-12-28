@@ -2,15 +2,58 @@
   "project_name": "Kampy - Üniversite Öğrencileri İçin Kampüs Sosyal Ağı",
   "live_url": "",
   "health_endpoint": "https://lulusolutions.com.tr/backend/kampy/api/v1/health",
-  "repo_url": "",
-  "ci_run_url": "",
+  "repo_url": "https://github.com/Gambarovaleyla/kampy",
+  "ci_run_url": "https://github.com/Gambarovaleyla/kampy/actions/runs/52130240456",
   "demo_video_url": "",
   "demo_timestamps": {
     "live_product_walkthrough": "",
     "core_logic_and_error_case": "",
     "ci_cd_and_ai_workflow": ""
   },
-  "tech_stack": ["Expo", "React Native", "TypeScript", "PHP", "MySQL", "Docker", "GitHub Actions"],
-  "ai_tools_used": ["Codex"],
-  "team_members": []
+  "tech_stack": [
+    "Expo",
+    "React Native",
+    "TypeScript",
+    "PHP",
+    "MySQL",
+    "MariaDB",
+    "Docker",
+    "GitHub Actions"
+  ],
+  "ai_tools_used": [
+    "Codex",
+    "Claude Code"
+  ],
+  "team_members": [
+    {
+      "name": "",
+      "student_id": "",
+      "github_username": "Gambarovaleyla",
+      "role": ""
+    },
+    {
+      "name": "Ömer Faruk Eren",
+      "student_id": "",
+      "github_username": "omerfrkrn",
+      "role": ""
+    },
+    {
+      "name": "Elif Basyigit",
+      "student_id": "",
+      "github_username": "elifbasyigit0307",
+      "role": ""
+    },
+    {
+      "name": "Emir Can Tahtalıoğlu",
+      "student_id": "",
+      "github_username": "EmirThtl",
+      "role": ""
+    },
+    {
+      "name": "Berkay",
+      "student_id": "",
+      "github_username": "",
+      "role": ""
+    }
+  ]
 }

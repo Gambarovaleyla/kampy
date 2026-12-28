@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { applyActivities, applyClub, applyPosts, applyProfile, applyReplies, applyTimeline, createChanges, createToggle, feedRows, firstPosts, publish, subscribe, tracked, unwrap, withLike, withPage, withQuote, withRepost } from '../../src/mobile/timeline.ts';
+import { applyActivities, applyClub, applyPosts, applyProfile, applyReplies, applyTimeline, createChanges, createToggle, feedRows, firstPosts, newMix, publish, subscribe, tracked, unwrap, withLike, withPage, withQuote, withRepost } from '../../src/mobile/timeline.ts';
 
 const post = (id, extra = {}) => ({ id, author_id: '1', body: 'Metin ' + id, liked: false, like_count: 2, saved: false, pinned: false,
   reposted: false, repost_count: 0, is_repost: false, source: null, ...extra });
@@ -23,6 +23,18 @@ assert.deepEqual([keys(firstPosts(whole, 2)), firstPosts(whole, 2).has_more], [k
 assert.equal(firstPosts(whole, 3), whole);
 assert.deepEqual(keys({ posts: [], events: [timed('1', '25')] }), ['event-1']);
 assert.deepEqual(keys({ posts: [timed('9', '30')] }), ['9']);
+
+// A shuffled feed keeps the order of the server, also when a row is replaced, and has every row once.
+const mixed = { ...top, posts: [timed('2', '10'), timed('9', '30')], events: [timed('1', '25')], listings: [timed('4', '40')], order: ['2', 'listing-4', '9', 'event-1'] };
+assert.deepEqual(keys(mixed), mixed.order);
+assert.deepEqual(keys({ ...mixed, posts: [timed('9', '30')] }), ['listing-4', '9', 'event-1']);
+const longer = withPage(mixed, { ...mixed, posts: [timed('9', '30'), timed('5', '50')], events: [], listings: [timed('6', '01')], order: ['9', 'listing-6', '5'], has_more: false });
+assert.deepEqual(keys(longer), ['2', 'listing-4', '9', 'event-1', 'listing-6', '5']);
+assert.deepEqual([keys(firstPosts(longer, 2)), firstPosts(longer, 2).has_more], [['2', 'listing-4', '9'], true]);
+assert.equal('order' in whole, false);
+const [one, two] = [newMix(), newMix({ posts: Array.from({ length: 80 }, (_, i) => post(String(i))) })];
+assert.match(one.seed, /^[1-9]\d{0,8}$/);
+assert.deepEqual([one.skip, two.skip.length, one.seed === two.seed], [[], 60, false]);
 
 // Counts move once, never below zero, and the server's number wins.
 const liked = withLike(post('1'), true);

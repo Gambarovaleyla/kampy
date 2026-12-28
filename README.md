@@ -1,12 +1,44 @@
 # Kampy
 
-Doğrulanmış üniversite öğrencileri için kampüs merkezli sosyal ağ.
+## Proje Özeti
+
+Kampy, üniversite öğrencileri için kampüs uygulamasıdır. Öğrenciler üniversite e-postalarıyla kayıt olur ve yalnızca kendi kampüslerini görür. Akış, etkinlikler, kulüpler, ikinci el ve kayıp eşya ilanları ile mesajlaşma aynı yerdedir.
+
+## Canlı Erişim
+
+- **API:** https://lulusolutions.com.tr/backend/kampy/api/v1
+- **Health Check:** https://lulusolutions.com.tr/backend/kampy/api/v1/health
+
+## Kurulum ve Çalıştırma
+
+Sunucu ve veritabanı (Docker gerekir):
+
+```bash
+docker compose up --build
+```
+
+API `http://localhost:8000/api/v1/health` adresinde açılır. Ortam ayarları için `.env.example` dosyasını `.env` adıyla kopyala. Kayıt sırasında e-posta kodu gönderebilmek için `EMAIL_VERIFICATION_SECRET` ve `SMTP_` ile başlayan değerler doldurulmalıdır.
+
+Mobil uygulama (Expo Go ile telefonda veya emülatörde açılır):
+
+```bash
+npm ci
+cp .env.example .env
+npx expo start
+```
+
+## Belgeler
+
+- [Gereksinimler](docs/01_PRD.md)
+- [Mimari](docs/02_ARCHITECTURE.md)
+- [YZ kullanım günlüğü](docs/03_AI_WORKFLOW.md)
+- [Test raporu](docs/04_TEST_REPORT.md)
 
 ## Altyapı
 
 - Mobil uygulama Expo SDK 58 / React Native 0.88 / TypeScript kullanır.
-- API, PHP 8.2+ ve PDO üzerine kurulur.
-- Veritabanı MySQL 8.0+ (InnoDB, UTF-8) kullanır.
+- API, PHP ve PDO üzerine kurulur. Docker ve CI PHP 8.3, canlı sunucu daha eski bir sürüm kullanır; bu yüzden trait içinde sabit gibi PHP 8.2 özellikleri kullanılmaz.
+- Veritabanı MySQL 8.0+ (InnoDB, UTF-8) kullanır. Canlı sunucuda MariaDB 10.11 çalışır.
 - Öğrenci doğrulaması öğrenci e-postasıyla yapılır; `student_memberships` tablosu ve erişim kontrolü bulunur.
 - Tasarımın mavi renk paleti `src/mobile/theme.ts` dosyasındadır.
 
@@ -95,6 +127,8 @@ Mevcut veritabanında önce yedek al ve henüz uygulanmamış göçleri sırayla
 
 Fotoğraf yükleme için PHP GD ve JPEG desteği gerekir. Sunucu, profil isteklerinde 2.900.000 bayta kadar JSON kabul eder. Fotoğraflar yeniden kodlanır ve web erişimine kapalı bir klasörde üç boyda (`small` 360 kare, `medium` 720, `large`) dosya olarak saklanır. Klasör `PHOTO_DIR` ile seçilir, boşsa `src` klasörünün yanındaki `var/photos` kullanılır. Klasöre yazılamazsa fotoğraf veritabanında kalır. **Veritabanı yedeği dosyadaki fotoğrafları içermez, bu klasörü de yedekle.**
 
+Uygulamayı dolu bir kampüsle göstermek için MCBÜ'ye uydurma öğrenciler eklenebilir. `php src/backend/bin/demo.php add` bunları ekleyen, `php src/backend/bin/demo.php remove` hepsini silen SQL'i yazdırır. `refresh` ise profilleri tutup kulüplerini, gönderilerini, etkinliklerini ve ilanlarını yeniden yazar. Sonuna bir hesap numarası eklenirse (`refresh 7`) o gerçek hesaba da örnek gönderiler, takipçiler, sohbetler ve bildirimler yazılır. Gönderi ve etkinliklerin yerleri OpenStreetMap'teki gerçek yerlerdir (© OpenStreetMap katkıcıları); öğrenciler silinince bu yerler listede kalır. Bu profiller ve kulüpler gerçek kişilere ait değildir ve şifreleri yoktur. `club kod 7 <e-posta>` 7 numaralı hesabı bir kulübe yönetici yapar; e-posta da verilirse kulüp hesabı "Şifremi unuttum" ile şifre belirleyip giriş yapabilir (`refresh` bu girişi siler). Uygulama gerçek öğrencilere açılmadan önce silinmelidir.
+
 Veritabanındaki eski fotoğraflar ilk görüntülendiğinde dosyaya kopyalanır. Hepsini kopyalamak için `php src/backend/bin/move-photos.php` çalıştır. Bu komut veritabanından bir şey silmez. `--clear` seçeneği, dosyası birebir aynı olan fotoğrafların veritabanı kopyasını boşaltır; önce yedek al.
 
 Paylaşılan bağlantılar `<adres>/p/<gönderi>` ve `<adres>/u/<profil>` biçiminde web adresleridir. Adres `EXPO_PUBLIC_LINK_URL` ile, boşsa API adresinden belirlenir. Sayfa içeriği göstermez, `kampy://` adresiyle uygulamayı açan bir düğme sunar. İçeriği yalnızca aynı kampüsteki doğrulanmış üyeler uygulamada görebilir.
@@ -170,7 +204,7 @@ Kesinti sonrası kurtarmayı etkinleştirmek için önce `src/backend/src/AuthSe
 | POST | `/api/v1/auth/logout-others` | Oturum |
 | GET | `/api/v1/help` | Açık |
 | GET / POST | `/api/v1/feedback` | Oturum (kişinin kendi mesajları) |
-| GET | `/api/v1/notifications`, `/api/v1/notifications/count` | Doğrulanmış öğrenci (bildirim kutusu ve okunmamış sayı; `unread_messages` yeni mesajı olan sohbet sayısıdır). Kutu 30'arlı gelir, `next_cursor` değeri `before` olarak gönderilir |
+| GET | `/api/v1/notifications`, `/api/v1/notifications/count` | Doğrulanmış öğrenci (bildirim kutusu ve okunmamış sayı; `unread_messages` yeni mesajı olan sohbet sayısıdır). Kutu 30'arlı gelir, `next_cursor` değeri `before` olarak gönderilir. `requests=1` ile yeni takipçiler satırların arasından çıkar ve ilk sayfada `requests` alanında toplanır; tamamı `/api/v1/people?author=<kendi id>&list=waiting` ile, seni takip eden ama senin takip etmediğin kişiler olarak gelir |
 | GET | `/api/v1/search` | Doğrulanmış öğrenci. `q` (2-64 karakter) ile kendi kampüsündeki kişiler ve etiketler; `q` yoksa son 30 günün popüler etiketleri ve takip önerileri |
 | GET | `/api/v1/places` | Doğrulanmış öğrenci. `q` ile arama, boşsa `recent` (son kullandıkların) ve popüler konumlar. Yalnızca haritadan seçilmiş yerler ve yalnızca kendi üniversitesi. Bir yer, üç farklı öğrenci kullanınca popüler listesine girer |
 | POST | `/api/v1/places` | Eski uygulama sürümleri için: `name`, `kind`, isteğe bağlı `campus` ile mekân. Aynı ad varsa var olan mekân döner. Haritada olmadığı için listelerde çıkmaz |
@@ -185,9 +219,9 @@ Kesinti sonrası kurtarmayı etkinleştirmek için önce `src/backend/src/AuthSe
 | GET / POST | `/api/v1/messages` | Doğrulanmış öğrenci. `user_id` ile aynı kampüsten bir öğrenciyle sohbet. `can_message` karşı tarafın mesaj iznini verir. Gönderirken `post_id` veya `activity_id` mesaja bir gönderi ya da yaklaşan bir etkinlik ekler |
 | POST | `/api/v1/messages/read`, `/api/v1/messages/clear` | Doğrulanmış öğrenci (okundu işaretleme, sohbeti yalnızca kendi listesinden silme) |
 | POST | `/api/v1/messages/delete`, `/api/v1/messages/report` | Kendi mesajını iki taraf için silme, karşı tarafın mesajını şikâyet etme |
-| POST | `/api/v1/notifications/read`, `/api/v1/notifications/read-all` | Doğrulanmış öğrenci (okundu işaretleme) |
+| POST | `/api/v1/notifications/read`, `/api/v1/notifications/read-all` | Doğrulanmış öğrenci (okundu işaretleme; `read` için `id` ya da bütün yeni takipçiler için `type: "follow"`) |
 | POST | `/api/v1/notifications/device`, `/api/v1/notifications/device/remove` | Doğrulanmış öğrenci (cihaz kaydı) |
-| GET | `/api/v1/feed` | Doğrulanmış öğrenci. Süzgeçsiz kampüs akışında `events` (yaklaşan etkinlikler) ve `listings` (açık ikinci el ve ders arkadaşı ilanları) da gelir; her sayfa kendi zaman aralığında yayınlananları taşır. `author` ile profil, `view=media` ile fotoğraflar, `view=saved`, `view=liked` ve `view=archive` ile yalnızca kendi listeleri. Yeniden paylaşımlar özgün gönderinin tamamını `original` alanında taşır; gönderi gizlendiyse veya silindiyse alan `null` olur. `category` ile kategori, sorularda `state=open` veya `state=solved` ile cevap durumu süzülür. `quotes` ile bir gönderinin görünür alıntıları listelenir; gönderilerdeki `quote_count` bunların sayısıdır. Süreli gönderinin bitişi `expires_at` alanındadır, seçilebilen süreler `durations` ile gelir |
+| GET | `/api/v1/feed` | Doğrulanmış öğrenci. Süzgeçsiz kampüs akışında `events` (yaklaşan etkinlikler) ve `listings` (açık ikinci el ve ders arkadaşı ilanları) da gelir; her sayfa kendi zaman aralığında yayınlananları taşır. `mix` (1–9 basamaklı sayı) ile bu akış karışık gelir: aynı sayı hep aynı sırayı verir, `order` satırların sırasını taşır, `before` son gönderiden devam eder. İlk sayfada kişinin son on dakikada yazdıkları üstte, `skip` ile bildirilen (en fazla 60) gönderiler sonda durur. `author` ile profil, `view=media` ile fotoğraflar, `view=saved`, `view=liked` ve `view=archive` ile yalnızca kendi listeleri. Yeniden paylaşımlar özgün gönderinin tamamını `original` alanında taşır; gönderi gizlendiyse veya silindiyse alan `null` olur. `category` ile kategori, sorularda `state=open` veya `state=solved` ile cevap durumu süzülür. `quotes` ile bir gönderinin görünür alıntıları listelenir; gönderilerdeki `quote_count` bunların sayısıdır. Süreli gönderinin bitişi `expires_at` alanındadır, seçilebilen süreler `durations` ile gelir |
 | GET | `/api/v1/people` | Takipçi ve takip listeleri, yalnızca kendi engellediği kişiler |
 | GET | `/api/v1/replies` | `post_id`, `activity_id` (etkinlik) veya `author` ile liste. `threads=1` yalnızca en üstteki yorumları `reply_count` ile, `under=<yorum>` bir yorumun yanıtlarını yazıldıkları sırayla verir. Bunları göndermeyen eski uygulama sürümleri düz liste alır ve `sort` kullanabilir: `newest` (varsayılan), `oldest` veya `popular`. Sonraki sayfada `next_cursor` değerini `before` olarak gönder. `mentions`, yorumda etiketlenen ve görülebilen üyeleri kullanıcı adı ve kimlikle verir. `post_author` gönderinin sahibidir. `post_id` ile birlikte `only` tek bir yorumu verir |
 | POST | `/api/v1/replies` | `post_id` veya `activity_id`, `body` (1–1000 karakter) ve isteğe bağlı aynı gönderiden veya etkinlikten `parent_id` |
@@ -218,15 +252,11 @@ Kesinti sonrası kurtarmayı etkinleştirmek için önce `src/backend/src/AuthSe
 
 Kampy yalnızca kampüs içidir: akış, gönderiler ve etkinlikler sadece öğrencinin kendi üniversitesindeki öğrencilere görünür; Türkiye geneli bir kapsam yoktur. Üniversite istemciden alınmaz, doğrulanmış üyelikten gelir. Kayıt formu `POST /api/v1/auth/student-email/check` ile adresin üniversitesini kayıttan önce gösterir; bu uç hesabın var olup olmadığını söylemez. Kayıt ilk öğrenci e-posta kodunu kendisi gönderir; kod uçları bekleme süresini `retry_after` ile bildirir. Oturumlar kısa ömürlü erişim belirteci ve her yenilemede değişen refresh token kullanır. Belirteçler veritabanında hash olarak tutulur.
 
-## İlk geliştirme durumu
-
-Veritabanı şeması, referans üniversiteleri ve aktivite kategorileri, üyelik durumu, kayıt/giriş ve oturum altyapısı, metin gönderileri, akış ve aktivite listeleme uçları, mobil giriş/kayıt ve ana sekmeler hazırlandı.
+## Kayıt ve üniversite listesi
 
 Kayıt yalnızca üniversitenin verdiği öğrenci e-posta adresiyle yapılır. Kayıtta isteğe bağlı yedek e-posta yazılabilir. Yedek adres her ihtimale karşıdır (öğrenci adresine erişilemediğinde giriş ve şifre sıfırlama için); mezuniyetten sonra kullanım sağlamaz, çünkü öğrenci doğrulaması her yıl öğrenci adresiyle yenilenmek zorundadır; bu adres `pending_backup_email` alanında bekler, uygulamada ayrı bir kodla doğrulanınca `backup_email` olur. Yedek adres hesap ayarlarından sonradan da eklenip değiştirilebilir. Üniversite, öğrenci adresinin alan adından `university_domains` kurallarıyla sunucuda belirlenir (öğrenciye özel alan adları veya belgelenmiş öğrenci kullanıcı adı kalıpları). Öğrenci adresine gönderilen altı haneli, on dakikalık kod hem e-posta sahipliğini hem öğrenciliği doğrular; doğrulama bir yıl geçerlidir ve süre dolunca aynı adrese yeni kodla yenilenir. Bir adres yalnızca bir hesapta (öğrenci ya da yedek olarak) kullanılabilir. Giriş öğrenci veya doğrulanmış yedek adresle yapılabilir. Şifre sıfırlama kodu doğrulanmış yedek adrese, yoksa öğrenci adresine gönderilir; şifre değişince bütün oturumlar kapatılır. Şifre sıfırlama ucu hesabın var olup olmadığını açığa vermez. E-posta sahipliği aktif öğrenci statüsünün resmî sorgusu değildir. Şu anda 138 üniversitenin öğrenci e-posta kuralı tanımlı (`006`, `009` ve `010`); kuralı olmayan üniversitelerin öğrencileri kayıt olamaz. Yeni kural yalnızca üniversitenin kendi sitesindeki bir kaynağa dayanarak eklenir; öğrenci ve personelin aynı alan adını paylaştığı yerlerde öğrenci numarası kalıbı (`student_local_part_pattern`) kullanılır.
 
 Üniversite kataloğu 18 Aralık 2026 tarihinde YÖK'ün [devlet](https://www.yok.gov.tr/university?type=1), [vakıf](https://www.yok.gov.tr/university?type=2) ve [vakıf meslek yüksekokulları](https://www.yok.gov.tr/university?type=3) dizininden çıkarılmıştır. YÖK ana sayfasında ayrı listelenen Milli Savunma Üniversitesi ile beraber 208 Türkiye merkezli kurum içerir. Mevcut üniversite kimlikleri korunur.
-
-Aktivite oluşturma/katılım, beğeni/yorum, ilan ve takas işlemleri, yönetim paneli ve moderasyonun API/arayüz geliştirmeleri sonraki adımlardır. İlgili temel ilişkisel tablolar mevcut.
 
 ## Bildirim sistemi
 
@@ -238,7 +268,7 @@ Beğeni, yorum, yanıt, bahsetme, takip, yeniden paylaşım, alıntı ve doğru 
 
 Yeni mesajlar bildirim kutusuna yazılmaz, yalnızca telefona bildirilir. Bildirimde gönderenin adı ve okunmamış mesaj sayısı bulunur, mesaj metni bulunmaz. Her sohbet için cihaz başına tek kayıt tutulur; gönderim sırası gelmeden okunan veya silinen mesajlar için bildirim gitmez. Öğrenci bunu bildirim ayarlarındaki "Mesajlar" ile kapatabilir. `021_message_push.sql`, güncel PHP dosyalarından önce uygulanmalıdır.
 
-19 Aralık 2026'da canlı veritabanına `012_account_preferences_feedback.sql` ve `013_notification_delivery.sql` uygulandı ve güncel PHP kaynakları yüklendi. Canlı PHP uygulamasının `bin/process-push.php` komutu her dakika cron ile çalışır; son başarılı çalışma zamanı özel dizindeki `push-worker-last.log` dosyasında bulunur. Expo push güvenliği etkinleştirildiyse `EXPO_PUSH_ACCESS_TOKEN` backend ortam değişkeninde tanımlanmalıdır. Yerel Docker ortamında gönderici `docker compose --profile push up -d --build` ile çalıştırılabilir.
+19 Aralık 2026'da canlı veritabanına `012_account_preferences_feedback.sql` ve `013_notification_delivery.sql` uygulandı ve güncel PHP kaynakları yüklendi. Canlı PHP uygulamasının `bin/process-push.php` komutu 15 dakikada bir cron ile çalışır; son başarılı çalışma zamanı özel dizindeki `push-worker-last.log` dosyasında bulunur. Expo push güvenliği etkinleştirildiyse `EXPO_PUSH_ACCESS_TOKEN` backend ortam değişkeninde tanımlanmalıdır. Yerel Docker ortamında gönderici `docker compose --profile push up -d --build` ile çalıştırılabilir.
 
 Kampy kendi [EAS projesine](https://expo.dev/accounts/jeuff/projects/kampy) bağlanmıştır. Telefonun arka planında bildirim alabilmesi için Android FCM ve iOS APNs bildirim bilgilerinin EAS üzerinde ayarlanması ve yeni cihaz uygulamasının paketlenmesi gerekir. `eas.json` içindeki `preview` profiliyle Android APK oluşturulabilir. Expo Go Android'de uzaktan push desteklenmez, ancak uygulama içi bildirim kutusu çalışır. [Expo push kurulum kılavuzu](https://docs.expo.dev/push-notifications/push-notifications-setup/)
 

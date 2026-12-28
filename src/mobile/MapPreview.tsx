@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
-import React, { ReactNode, useState } from 'react';
+import React, { ReactNode, useRef, useState } from 'react';
 import { Image, Platform, StyleSheet, Text, TurboModuleRegistry, View } from 'react-native';
 import type { MapPlace, OnAppleMap } from './api';
 import { regionOf } from './campusPlaces';
@@ -25,6 +25,8 @@ export function MapPreview({ latitude, longitude, map_id, map_image, height = 19
 }) {
   const MapView = nativeMaps()?.default;
   const [failed, setFailed] = useState<string>();
+  const map = useRef<InstanceType<Maps['default']>>(null);
+  const region = { latitude, longitude, latitudeDelta: 0.007, longitudeDelta: 0.007 };
   if (needsPicture() && map_image && map_image !== failed) return <View style={[s.box, s.picture]} accessibilityRole="image" accessibilityLabel="Harita">
     <Image source={{ uri: map_image }} style={StyleSheet.absoluteFill} onError={() => setFailed(map_image)} />
     <MapPin>{children}</MapPin>
@@ -33,7 +35,9 @@ export function MapPreview({ latitude, longitude, map_id, map_image, height = 19
   if (map_id && Platform.OS !== 'ios') return <NoMap text="Harita şu an gösterilemiyor." />;
   if (!MapView) return <NoMap text="Harita bu sürümde burada gösterilemiyor." />;
   return <View pointerEvents="none" style={[s.box, { height }]} accessibilityRole="image" accessibilityLabel="Harita">
-    <MapView style={StyleSheet.absoluteFill} region={{ latitude, longitude, latitudeDelta: 0.007, longitudeDelta: 0.007 }} liteMode
+    {/* An iPhone gets the region before the map has a size and then shows half the country, so it is told again. */}
+    <MapView key={latitude + ',' + longitude} ref={map} style={StyleSheet.absoluteFill} initialRegion={region} liteMode
+      onMapReady={Platform.OS === 'ios' ? () => map.current?.animateToRegion(region, 0) : undefined}
       scrollEnabled={false} zoomEnabled={false} rotateEnabled={false} pitchEnabled={false} toolbarEnabled={false} showsUserLocation={false} />
     <MapPin>{children}</MapPin>
   </View>;

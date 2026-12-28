@@ -171,6 +171,33 @@ check($left===[$late,$oldest],'offers of the last page');
 check($rest['listings'][0]['display_name']==='Elif' && isset($rest['listings'][0]['created_at']),'who offers it');
 check($feed(60)['events']===[] && $feed(60)['listings']===[],'another campus');
 foreach ([['following'=>'1'],['author'=>'2'],['club'=>'1'],['category'=>'general'],['view'=>'saved'],['tag'=>'x']] as $params) check(!isset($feed(3,$params)['events']),'other lists stay as they are');
+// Shuffled: every refresh brings other posts, and the pages of one shuffle hold everything exactly once.
+$pages = function (string $mix) use ($feed): array {
+    $all = [];
+    $next = [];
+    do {
+        $page = $feed(3,['mix'=>$mix] + $next);
+        check($page['mix']===$mix && count($page['order'])===count($page['posts'])+count($page['events'])+count($page['listings']),'every row has a place');
+        array_push($all,...$page['order']);
+        $next = ['before'=>end($page['posts'])['id']];
+    } while ($page['has_more']);
+    return $all;
+};
+$one = $pages('7');
+$sorted = $one;
+sort($sorted);
+$everything = [...array_map('strval',range(1,35)),"event-$party","event-$walk","listing-$newest","listing-$edge","listing-$late","listing-$oldest"];
+sort($everything);
+check($sorted===$everything && $pages('7')===$one && $pages('8')!==$one,'the whole feed, in an order of its own');
+$seen = array_column($feed(3,['mix'=>'7'])['posts'],'id');
+$other = array_column($feed(3,['mix'=>'8','skip'=>implode(',',$seen)])['posts'],'id');
+check(count($other)===30 && !array_intersect(array_slice($other,0,5),$seen),'what was seen comes last');
+$rest = array_column($feed(3,['mix'=>'8','before'=>end($other)])['posts'],'id');
+check(count(array_unique([...$other,...$rest]))===35,'and nothing is lost');
+$fresh = (string)$api->createPost($who(3),['body'=>'Şimdi yazdım'])['id'];
+check($feed(3,['mix'=>'7','skip'=>$fresh])['order'][0]===$fresh,'the own new post is on top');
+$db->exec("DELETE FROM posts WHERE id=$fresh");
+foreach ([['mix'=>'0'],['mix'=>"1'"],['mix'=>['1']],['mix'=>'7','skip'=>'1,x'],['skip'=>'1'],['mix'=>'7','following'=>'1'],['mix'=>'7','category'=>'general']] as $params) refused(fn()=>$feed(3,$params),'invalid_order');
 $db->exec("INSERT INTO blocked_users VALUES(3,1),(3,2)");
 check($feed(3)['listings']===[] && $ids($feed(3)['events'])===[$party,$walk],'blocked, but a club speaks for itself');
 $db->exec('DELETE FROM blocked_users');

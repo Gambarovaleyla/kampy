@@ -350,14 +350,22 @@ await posts.setCommentsClosed('42', false);
 await posts.updatePreferences({ notifications: { likes: 'off' }, pause_hours: 8 });
 await posts.notifications();
 await posts.notifications('20261226120000-9');
+await posts.markFollowsRead();
+await posts.waitingFollowers('5', '20261226120000-9');
+// This server does not shuffle, so the newest posts are asked for instead.
+await posts.feed(undefined, false, undefined, 'posts', undefined, undefined, undefined, undefined, { seed: '7', skip: ['1', '2'] });
 assert.equal((await posts.comment({ post_id: '42' }, '7')).id, '7');
 assert.equal(await posts.comment({ post_id: '42' }, '8'), undefined);
 assert.deepEqual(calls, [
   ['/preferences', 'POST', { comment_audience: 'following', watch_own_posts: true }, 'Bearer new'],
   ['/posts/comments', 'POST', { post_id: '42', closed: false }, 'Bearer new'],
   ['/preferences', 'POST', { notifications: { likes: 'off' }, pause_hours: 8 }, 'Bearer new'],
-  ['/notifications', 'GET', undefined, 'Bearer new'],
-  ['/notifications?before=20261226120000-9', 'GET', undefined, 'Bearer new'],
+  ['/notifications?requests=1', 'GET', undefined, 'Bearer new'],
+  ['/notifications?requests=1&before=20261226120000-9', 'GET', undefined, 'Bearer new'],
+  ['/notifications/read', 'POST', { type: 'follow' }, 'Bearer new'],
+  ['/people?author=5&list=waiting&before=20261226120000-9', 'GET', undefined, 'Bearer new'],
+  ['/feed?mix=7&skip=1%2C2', 'GET', undefined, 'Bearer new'],
+  ['/feed?', 'GET', undefined, 'Bearer new'],
   ['/replies?post_id=42&only=7&threads=1', 'GET', undefined, 'Bearer new'],
   ['/replies?post_id=42&only=8&threads=1', 'GET', undefined, 'Bearer new'],
 ]);

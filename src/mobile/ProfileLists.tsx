@@ -400,12 +400,12 @@ export function Replies({ target, post, event, me, write = false, answer, focus,
         </Pressable>}
         {item.accepted && <Text style={[type.small, s.accepted]}><Ionicons name="checkmark-circle" /> Doğru cevap</Text>}
         {item.pinned && <Text style={[type.small, s.blue]}><Ionicons name="pin" /> Sabitlenmiş yorum</Text>}
-        <View style={s.actions}>
+        <View style={s.head}>
           <Pressable style={s.content} onPress={() => onProfile(item.author_id)}>
             <Text style={type.label}>{item.display_name}
               <Text style={[type.small, s.plain]}>  {sending ? 'Gönderiliyor…' : relativeTime(item.created_at)}{item.edited_at ? ' · düzenlendi' : ''}</Text>
             </Text>
-            {item.is_post_author && <Text style={[type.small, s.blue]}>{event ? 'Düzenleyen' : 'Gönderi sahibi'}</Text>}
+            {item.is_post_author && !onThread && <Text style={[type.small, s.blue]}>{event ? 'Düzenleyen' : 'Gönderi sahibi'}</Text>}
           </Pressable>
           {!locked && <Pressable accessibilityRole="button" accessibilityLabel="Yorum seçenekleri"
             style={s.more} hitSlop={8} disabled={busy} onPress={() => setMenu(item)}>
@@ -413,7 +413,7 @@ export function Replies({ target, post, event, me, write = false, answer, focus,
           </Pressable>}
         </View>
         {thread ? item.parent && item.parent.id !== thread && <Text style={[type.small, s.blue]} numberOfLines={1}>{item.parent.display_name} için yanıt</Text>
-          : item.parent && <View style={s.quote}>
+          : item.parent && <View style={[s.quote, s.answered]}>
           <Text style={[type.small, s.blue]} numberOfLines={1}>{item.parent.display_name} için yanıt</Text>
           <Text style={type.small} numberOfLines={2}>{item.parent.body}</Text>
         </View>}
@@ -531,17 +531,20 @@ const s = StyleSheet.create({
   content: { flex: 1 },
   focused: { backgroundColor: colors.background },
   pad: { padding: 18, gap: 12 },
+  head: { flexDirection: 'row', gap: 6, alignItems: 'flex-start' },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
   nested: { paddingHorizontal: 0, paddingVertical: 8, gap: 10, borderBottomWidth: 0 },
   answers: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 40 },
   dash: { width: 24, height: 1, backgroundColor: colors.subtle },
   blue: { color: colors.primary, fontWeight: '600' },
   tool: { flexDirection: 'row', gap: 5, alignItems: 'center', minWidth: 44, minHeight: 44, justifyContent: 'center' },
-  quote: { borderRadius: 12, padding: 14, backgroundColor: colors.background, borderLeftWidth: 3, borderLeftColor: colors.primary, marginBottom: 8 },
+  // Round corners would bend the ends of the line.
+  quote: { borderTopRightRadius: 12, borderBottomRightRadius: 12, padding: 14, backgroundColor: colors.background, borderLeftWidth: 3, borderLeftColor: colors.primary, marginBottom: 8 },
+  answered: { marginTop: 8 },
   tagged: { padding: 18, gap: 8, borderBottomColor: colors.hairline, borderBottomWidth: 1 },
   accepted: { color: colors.success, fontWeight: '700' },
   plain: { fontWeight: '400' },
-  more: { width: 40, height: 28, alignItems: 'flex-end', justifyContent: 'center' },
+  more: { width: 40, height: 28, marginTop: -4, alignItems: 'flex-end', justifyContent: 'center' },
   like: { minWidth: 28, minHeight: 40, justifyContent: 'center' },
   answer: { fontWeight: '600' },
   write: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, paddingHorizontal: 12, paddingVertical: 8, borderTopWidth: 1, borderTopColor: colors.hairline },

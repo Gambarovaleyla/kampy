@@ -2,32 +2,42 @@
 
 ## Problem
 
-Üniversite öğrencileri kendi kampüslerindeki duyurulara, etkinliklere ve diğer öğrencilere dağınık sosyal medya kanallarından ulaşıyor. Kampy, öğrenci e-postası üzerinden doğrulama yaparak üniversiteye özel bir sosyal alan oluşturur.
+Kampüste olup biteni takip etmek zor. Etkinlik duyuruları bir WhatsApp grubunda, kulüp paylaşımları Instagram'da, ikinci el ilanları başka bir yerde, kayıp eşyalar ise çoğu zaman panoda kalıyor. Bu gruplara kimin girdiği de belli değil.
+
+Kampy bunların hepsini tek uygulamada topluyor. Kayıt yalnızca üniversitenin verdiği öğrenci e-postasıyla yapılıyor ve herkes yalnızca kendi kampüsünü görüyor.
 
 ## Hedef Kitle
 
-Türkiye'de desteklenen üniversitelerde öğrenci e-posta adresi bulunan öğrenciler.
+- Türkiye'de desteklenen bir üniversitede okuyan ve öğrenci e-postası olan öğrenciler.
+- Kampüste etkinlik düzenleyen veya duyuru yapan öğrenci kulüpleri.
 
 ## Kullanıcı Hikayeleri
 
-- Bir öğrenci olarak üniversite e-postamla kayıt olmak ve onay koduyla hesabımı doğrulamak istiyorum.
-- Bir öğrenci olarak kendi üniversitemdeki paylaşım akışını görmek ve metin gönderisi yayımlamak istiyorum.
-- Bir öğrenci olarak yaklaşan kampüs etkinliklerini incelemek istiyorum.
-- Bir öğrenci olarak doğruladığım yedek adres üzerinden hesabıma tekrar ulaşmak istiyorum.
-- Bir öğrenci olarak profilimi düzenlemek, şifremi değiştirmek ve diğer oturumlarımı kapatmak istiyorum.
-- Bir öğrenci olarak sık sorulan sorulara ulaşmak ve geri bildirim göndermek istiyorum.
-- Bir öğrenci olarak kampüsümdeki yeni paylaşımları bildirim kutusunda görmek ve cihaz bildirimlerini yönetmek istiyorum.
+- Bir öğrenci olarak üniversite e-postamla kayıt olup koda bakarak hesabımı doğrulamak istiyorum; böylece içeride yalnızca gerçek öğrenciler olur.
+- Bir öğrenci olarak kendi kampüsümün akışını görmek, gönderi paylaşmak ve başkalarının gönderilerine yorum yazmak istiyorum.
+- Bir öğrenci olarak yaklaşan etkinlikleri görüp tek dokunuşla katılmak istiyorum; kontenjan doluysa sıraya girip yer açılınca haber almak istiyorum.
+- Bir öğrenci olarak etkinlik oluşturup yerini haritadan seçmek ve kimlerin geldiğini görmek istiyorum.
+- Bir öğrenci olarak kullanmadığım eşyayı satışa koymak, ders arkadaşı aramak ve kaybettiğim eşyayı duyurmak istiyorum.
+- Bir öğrenci olarak aynı kampüsteki biriyle mesajlaşmak, tanımadığım kişilerin mesajını ise önce istek olarak görmek istiyorum.
+- Bir kulüp yöneticisi olarak kulübüm için ayrı hesap açıp duyuru ve etkinlik paylaşmak, bazılarını yalnızca üyelere göstermek istiyorum.
+- Bir öğrenci olarak rahatsız eden hesabı engellemek ve uygunsuz içeriği bildirmek istiyorum.
 
 ## MVP Kapsamı
 
-- Öğrenci e-postası alan adı ve üniversite eşleştirmesi, kayıt, giriş, doğrulama ve oturum yönetimi.
-- Hesap kurtarma, yedek e-posta doğrulaması ve şifre sıfırlama.
-- Üniversiteye göre sınırlandırılmış metin gönderileri ve etkinlik listeleme.
-- Mobil Expo istemcisi ve PHP/MySQL API.
-- Profil düzenleme, hesap tercihleri, yardım ve geri bildirim geçmişi.
-- Kampüs bildirimleri, okunmamış sayacı, okundu işlemleri ve Expo cihaz bildirim altyapısı.
+- **Hesap:** öğrenci e-postasıyla kayıt, kodla doğrulama, giriş, şifre sıfırlama, yedek e-posta, birden çok hesap arasında geçiş.
+- **Kampüs akışı:** yazı ve fotoğraf paylaşma, beğeni, yorum ve cevap, alıntı, yeniden paylaşım, kaydetme, koleksiyonlar, kategoriye göre süzme.
+- **Etkinlikler:** oluşturma, düzenleme, iptal, kontenjan ve bekleme listesi, katılanlar listesi, etkinlik yorumları.
+- **İlanlar:** ikinci el, ders arkadaşı ve kayıp eşya.
+- **Kulüpler:** kulüp hesabı, başvuru ve onay, ekip rolleri, üyelere özel paylaşım.
+- **Mesajlar:** birebir sohbet, fotoğraf, gönderi ve etkinlik paylaşma, mesaj istekleri, sessize alma.
+- **Bildirimler:** uygulama içi bildirim kutusu ve tür bazında ayarlar.
+- **Sunucu:** PHP API, MySQL veritabanı, Docker ile yerel kurulum ve canlı ortam.
 
 ## Kapsam Dışı
 
-- Gerçek zamanlı mesajlaşma, ilan/takas, etkinlik oluşturma ve katılım, beğeni/yorum ile yönetim paneli.
-- Üniversiteden resmî öğrenci statüsü sorgulama.
+- Video, hikâye ve canlı yayın.
+- Anlık soket bağlantısı. Sohbet açıkken yeni mesajlar kısa aralıklarla sorulur.
+- Uygulama içinde ödeme. İlanlarda alıcı ve satıcı kendi aralarında anlaşır.
+- Ayrı bir web yönetim paneli. Şikâyetler, yönetici hesabının profilindeki Şikâyetler sekmesinde incelenir.
+- Üniversitenin resmî öğrenci bilgi sisteminden sorgulama.
+- App Store ve Google Play yayını.

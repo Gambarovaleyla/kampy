@@ -155,12 +155,16 @@ try {
         $notifications = new \Kampy\NotificationService($db);
         switch ($route) {
             case 'GET /api/v1/notifications':
-                respond($notifications->inbox($userId, $_GET['before'] ?? null));
+                // An app that keeps the new followers on top asks for them apart. Only the first page carries them.
+                $requests = isset($_GET['requests']) && !isset($_GET['before']) ? (new CampusService($db))->followRequests($viewer) : null;
+                respond($notifications->inbox($userId, $_GET['before'] ?? null, !isset($_GET['requests'])) + ($requests ? ['requests' => $requests] : []));
             case 'GET /api/v1/notifications/count':
                 // One request keeps both badges up to date.
                 respond(['unread_count' => $notifications->unreadCount($userId), 'unread_messages' => (new CampusService($db))->unreadChats($viewer)]);
             case 'POST /api/v1/notifications/read':
-                $notifications->markRead($userId, Request::json()['id'] ?? null);
+                $read = Request::json();
+                if (($read['type'] ?? null) === 'follow') $notifications->markFollowsRead($userId);
+                else $notifications->markRead($userId, $read['id'] ?? null);
                 respond(['unread_count' => $notifications->unreadCount($userId)]);
             case 'POST /api/v1/notifications/read-all':
                 $notifications->markAllRead($userId);

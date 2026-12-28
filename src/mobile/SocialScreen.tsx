@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import React, { ReactElement, memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Animated, FlatList, Modal, Pressable, Share, StyleSheet, Text, View } from 'react-native';
-import { Activity, api, ApiError, ClubPage, Collection, errorMessage, PeopleList, Person, PlacePage, Post, PostView, Reply, serverNow, SocialProfile, Timeline, User } from './api';
+import { Activity, api, ApiError, ClubPage, Collection, errorMessage, Mix, PeopleList, Person, PlacePage, Post, PostView, Reply, serverNow, SocialProfile, Timeline, User } from './api';
 import { isClub, isGone } from './campusLife';
 import { PostBody } from './PostText';
 import { ReportDesk } from './ReportDesk';
@@ -33,7 +33,7 @@ import type { Category, QuestionState } from './categories';
 import { Button, Chip, EmptyState, ErrorMessage, IconName } from './components';
 import { followClub, followPerson, joinClub, participate, react, repost, withPending, withPendingClub, withPendingFollow, withPendingSeat } from './postStore';
 import { colors, type } from './theme';
-import { applyActivities, applyClub, applyPosts, applyProfile, applyTimeline, FeedRow, feedRows, firstPosts, publish, subscribe, tracked, unwrap, withPage } from './timeline';
+import { applyActivities, applyClub, applyPosts, applyProfile, applyTimeline, FeedRow, feedRows, firstPosts, newMix, publish, subscribe, tracked, unwrap, withPage } from './timeline';
 
 /** `post` lets the page open with what is already on screen, `write` also opens the keyboard, to `answer` a comment. */
 export type OpenPost = (id: string, options?: { post?: Post; write?: boolean; answer?: Reply; focus?: string }) => void;
@@ -467,7 +467,6 @@ export function ClubScreen({ id, name, user, visit, close, onSessionChanged, emb
   const [manage, setManage] = useState(false);
   const managing = opened ?? manage;
   const setManaging = onManaging ?? setManage;
-  const [busy, setBusy] = useState(false);
   const [reporting, setReporting] = useState(false);
   const [detail, setDetail] = useState<{ id: string } & Parameters<OpenPost>[1]>();
   const open: OpenPost = (next, options) => setDetail({ id: next, ...options });
@@ -585,6 +584,7 @@ export function Posts({ visible, user, author, following, collection, folder, fi
   const list = useRef<FlatList<FeedRow>>(null);
   const { place, minHeight, onHeader, props } = useListPlace(given, list);
   const request = useRef(0);
+  const mix = useRef<Mix>(undefined);
   const stale = useRef(false);
   // A new post exists, but the reader was further down when it arrived.
   const waiting = useRef(false);
@@ -601,16 +601,19 @@ export function Posts({ visible, user, author, following, collection, folder, fi
   async function load(mode: 'refresh' | 'more' | 'quiet' = 'refresh') {
     const current = ++request.current;
     const more = mode === 'more';
+    // Only the reader's own refresh shuffles the feed of the campus. What happens by itself keeps the order on screen.
+    const order = campus ? mode === 'refresh' || !mix.current ? newMix(data) : mix.current : undefined;
     setLoading(mode);
     setError(null);
     try {
       const page = await tracked(async () => {
         const before = more ? data?.posts[data.posts.length - 1]?.id : undefined;
-        const result = await (club ? api.clubPosts(club, before) : at ? api.placePosts(at.id, at.popular, before) : quotes ? api.quotes(quotes, before) : find ? api.searchPosts(find, before) : api.feed(author, following, before, view, undefined, category, state, folder));
+        const result = await (club ? api.clubPosts(club, before) : at ? api.placePosts(at.id, at.popular, before) : quotes ? api.quotes(quotes, before) : find ? api.searchPosts(find, before) : api.feed(author, following, before, view, undefined, category, state, folder, order));
         return { ...result, posts: result.posts.map(withPending), events: result.events?.map(withPendingSeat), profile: result.profile && withPendingFollow(result.profile) };
       }, applyTimeline);
       if (request.current !== current) return;
       if (!more) {
+        mix.current = order;
         stale.current = false;
         waiting.current = false;
         loadedAt.current = Date.now();

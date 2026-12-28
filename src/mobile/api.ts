@@ -95,7 +95,10 @@ export type CampusNotification = {
   club_id?: string | null;
   names?: string; action?: string; people?: Person[]; total?: number; comment_id?: string | null; excerpt?: string; image_key?: string | null;
 };
-export type NotificationInbox = { notifications: CampusNotification[]; unread_count: number; has_more?: boolean; next_cursor?: string | null };
+/** Who follows the reader and is not followed back yet. `people` holds the newest two of `total`. */
+export type FollowRequests = { total: number; people: Person[]; names: string; unread: boolean };
+/** `requests` comes with the first page only. Older servers and clubs have none, and older servers put new followers between the rows. */
+export type NotificationInbox = { notifications: CampusNotification[]; unread_count: number; has_more?: boolean; next_cursor?: string | null; requests?: FollowRequests };
 export type Person = Pick<User, 'id' | 'display_name' | 'username' | 'avatar_key'>;
 export type PeopleList = 'followers' | 'following' | 'blocked';
 export type PostView = 'posts' | 'saved' | 'liked' | 'archive';
@@ -129,7 +132,11 @@ export type Timeline = {
   place?: string | null;
   /** Only in the feed of the whole campus: the upcoming events and the open offers published between its posts. Missing on older servers. */
   events?: Activity[]; listings?: Listing[];
+  /** Only in the shuffled feed: the keys of all rows, as they follow each other. */
+  order?: string[];
   view: PostView; posts: Post[]; profile: SocialProfile | null; has_more: boolean };
+/** One order of the feed of the campus. The posts in `skip` were seen a moment ago and come last. */
+export type Mix = { seed: string; skip: string[] };
 export type LikeTarget = { post_id: string } | { comment_id: string };
 export type Audience = 'everyone' | 'following' | 'followers' | 'mentioned' | 'closed';
 export type FoundPerson = Person & Pick<User, 'department_name'> & { following: boolean };
@@ -535,7 +542,7 @@ export const api = {
     await authenticatedRequest('/feedback', { type, message });
   },
   async notifications(before?: string): Promise<NotificationInbox> {
-    return authenticatedRequest('/notifications' + (before ? '?before=' + before : ''));
+    return authenticatedRequest('/notifications?requests=1' + (before ? '&before=' + before : ''));
   },
   /** `messages` is the number of chats with something new; older servers do not send it. */
   async unreadCounts(): Promise<{ notifications: number; messages: number }> {
@@ -590,6 +597,14 @@ export const api = {
   async markNotificationRead(id: string): Promise<number> {
     return (await authenticatedRequest<{ unread_count: number }>('/notifications/read', { id })).unread_count;
   },
+  async markFollowsRead(): Promise<number> {
+    return (await authenticatedRequest<{ unread_count: number }>('/notifications/read', { type: 'follow' })).unread_count;
+  },
+  async waitingFollowers(author: string, before?: string) {
+    const query = new URLSearchParams({ author, list: 'waiting' });
+    if (before) query.set('before', before);
+    return authenticatedRequest<{ people: (Person & { following: boolean })[]; has_more: boolean; next_cursor: string | null }>('/people?' + query.toString());
+  },
   async markAllNotificationsRead(): Promise<number> {
     return (await authenticatedRequest<{ unread_count: number }>('/notifications/read-all', {})).unread_count;
   },
@@ -640,7 +655,7 @@ export const api = {
   },
   /** Posts from the student's own campus only. */
   async feed(author?: string, following = false, before?: string, view: PostView = 'posts', tag?: string,
-    category?: Category, state?: QuestionState, collection?: string): Promise<Timeline> {
+    category?: Category, state?: QuestionState, collection?: string, mix?: Mix): Promise<Timeline> {
     const query = new URLSearchParams();
     if (collection) query.set('collection', collection);
     if (category) query.set('category', category);
@@ -649,8 +664,12 @@ export const api = {
     if (view !== 'posts') query.set('view', view);
     if (author) query.set('author', author);
     if (following) query.set('following', '1');
+    if (mix) query.set('mix', mix.seed);
+    if (mix?.skip.length && !before) query.set('skip', mix.skip.join(','));
     if (before) query.set('before', before);
     const result = await authenticatedRequest<Timeline>('/feed?' + query.toString());
+    // An older server knows only the newest first.
+    if (mix && !result.order) return api.feed(author, following, before, view, tag, category, state, collection);
     if (typeof result.has_more !== 'boolean' || (author && result.profile?.id !== author)
         || (view !== 'posts' && result.view !== view)) {
       throw new ApiError(503, 'timeline_unavailable', 'Sunucu henüz yeni profil ve akış özelliklerini desteklemiyor.');
