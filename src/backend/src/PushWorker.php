@@ -83,7 +83,8 @@ final class PushWorker
             WHERE j.status = 'queued' AND j.next_attempt_at <= UTC_TIMESTAMP() AND s.revoked_at IS NULL AND s.refresh_expires_at > UTC_TIMESTAMP()
             AND r.account_status = 'active' AND r.email_verified_at IS NOT NULL AND v.is_enabled = 1 AND rm.status = 'verified' AND rm.expires_at > UTC_TIMESTAMP()
             AND n.read_at IS NULL AND COALESCE(pref.campus_notifications, 1) = 1
-            AND (n.source_activity_id IS NULL OR EXISTS (SELECT 1 FROM activities x WHERE x.id = n.source_activity_id AND x.starts_at > UTC_TIMESTAMP()))" . $this->awake() . ' AND ' . NotificationService::VISIBLE . '
+            AND (n.source_activity_id IS NULL OR EXISTS (SELECT 1 FROM activities x WHERE x.id = n.source_activity_id
+                AND x.starts_at > CASE WHEN n.type = 'event_joined' THEN UTC_TIMESTAMP() ELSE " . NotificationService::EVENT_SINCE . ' END))' . $this->awake() . ' AND ' . NotificationService::VISIBLE . '
             ORDER BY j.next_attempt_at LIMIT 100')->fetchAll();
         $about = (new NotificationService($this->db))->describe(array_values(array_unique(array_map('strval', array_column($jobs, 'notification_id')))));
         $jobs = array_values(array_filter($jobs, static fn(array $job): bool => isset($about[$job['notification_id']])));
@@ -125,11 +126,13 @@ final class PushWorker
             JOIN users u ON u.id=m.user_id JOIN users h ON h.id=a.organizer_id
             LEFT JOIN account_preferences pref ON pref.user_id=m.user_id
             WHERE r.sent_at IS NULL AND r.due_at<=UTC_TIMESTAMP() AND a.starts_at>UTC_TIMESTAMP()
-            AND a.status='scheduled' AND " . NotificationService::forReader('a', 'r.user_id') . " AND u.account_status='active' AND h.account_status='active'
-            AND m.status='verified' AND m.expires_at>UTC_TIMESTAMP() AND host.status='verified' AND host.expires_at>UTC_TIMESTAMP()
+            AND a.status='scheduled' AND " . NotificationService::forReader('a', 'r.user_id') . " AND u.account_status='active'
+            AND m.status='verified' AND m.expires_at>UTC_TIMESTAMP()
             AND s.revoked_at IS NULL AND s.refresh_expires_at>UTC_TIMESTAMP() AND COALESCE(pref.campus_notifications,1)=1
-            AND NOT EXISTS(SELECT 1 FROM blocked_users b WHERE (b.blocker_id=d.user_id AND b.blocked_id=a.organizer_id)
-                OR (b.blocked_id=d.user_id AND b.blocker_id=a.organizer_id))" . $this->awake() . " ORDER BY r.due_at LIMIT 100")->fetchAll();
+            AND (EXISTS(SELECT 1 FROM campus_clubs x WHERE x.id=a.club_id AND x.approved_at IS NOT NULL)
+                OR (a.club_id IS NULL AND h.account_status='active' AND host.status='verified' AND host.expires_at>UTC_TIMESTAMP()
+                    AND NOT EXISTS(SELECT 1 FROM blocked_users b WHERE (b.blocker_id=d.user_id AND b.blocked_id=a.organizer_id)
+                        OR (b.blocked_id=d.user_id AND b.blocker_id=a.organizer_id))))" . $this->awake() . " ORDER BY r.due_at LIMIT 100")->fetchAll();
         if (!$rows) return;
         $messages = [];
         foreach ($rows as $row) {

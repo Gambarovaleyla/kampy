@@ -1,7 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { api, deviceAccounts, Audience, errorMessage, FAQ, Feedback, FeedbackType, Preferences, User } from './api';
+import { api, deviceAccounts, Audience, errorMessage, FAQ, Feedback, FeedbackType, PreferenceChange, Preferences, User } from './api';
+import { withPreferences } from './notifications';
+import { createChanges } from './timeline';
 import { isClub } from './campusLife';
 import { AudienceOptions, audienceLabels, MenuModal, MenuPanel } from './BottomSheet';
 import { useReconnect } from './ConnectionBar';
@@ -119,14 +121,12 @@ export function AccountMenu({ user, notice, place, bottomSpace, loggingOut, onOp
     Alert.alert('Kaydedilemedi', errorMessage(err, fallback));
   }
 
-  async function saveInteraction(change: Partial<Preferences>) {
-    if (busy) return;
-    setBusy(true);
+  const changes = useRef(createChanges(api.updatePreferences, setPreferences, (old: Preferences, change: PreferenceChange) => withPreferences(old, change))).current;
+  async function saveInteraction(change: PreferenceChange) {
+    if (!preferences) return;
     setError(null);
-    try {
-      setPreferences(await api.updatePreferences(change));
-    } catch (err) { failed(err, 'Tercih kaydedilemedi.'); }
-    finally { setBusy(false); }
+    try { await changes.add(preferences, change); }
+    catch (err) { failed(err, 'Tercih kaydedilemedi.'); }
   }
 
   async function logoutOthers() {
@@ -179,7 +179,7 @@ export function AccountMenu({ user, notice, place, bottomSpace, loggingOut, onOp
     <SectionLabel>Gizlilik</SectionLabel>
     <Card style={styles.list}>
       {!club && preferences?.comment_audience && interactionRows.filter(row => preferences[row.key]).map(row => <View key={row.key}>
-        <ListRow icon={row.icon} title={row.title} value={audienceLabels[preferences[row.key] ?? 'everyone']} onPress={busy ? undefined : () => setAsking(row)} />
+        <ListRow icon={row.icon} title={row.title} value={audienceLabels[preferences[row.key] ?? 'everyone']} onPress={() => setAsking(row)} />
         {divider}
       </View>)}
       <ListRow icon="ban-outline" title="Engellenen hesaplar" onPress={() => onOpen('blocked')} />

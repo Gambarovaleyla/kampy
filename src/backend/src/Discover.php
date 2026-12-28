@@ -91,7 +91,7 @@ trait Discover
             $args[] = str_replace('_', '!_', $this->tag($tag)) . '%';
         }
         $query = $this->db->prepare('SELECT t.tag, COUNT(*) AS post_count FROM post_tags t JOIN posts p ON p.id = t.post_id
-            JOIN student_memberships m ON m.user_id = p.author_id AND m.university_id = p.university_id'
+            JOIN student_memberships m ON m.user_id = ' . $this->speaker($viewer) . ' AND m.university_id = p.university_id'
             . self::VISIBLE_MEMBER . ' AND p.removed_at IS NULL AND ' . self::LIVE . $this->readable($viewer) . $filter
             . ' GROUP BY t.tag ORDER BY COUNT(*) DESC, t.tag LIMIT ' . ($words ? 20 : 10));
         $query->execute($args);

@@ -34,6 +34,9 @@ final class NotificationService
         return strtr(self::FOR_READER, ['p.' => $row . '.', 'n.user_id' => $reader]);
     }
 
+    /** Events that began after this moment are still shown, so that latecomers find the place and the organizer sees who comes. They have no end of their own. */
+    public const EVENT_SINCE = "SUBTIME(UTC_TIMESTAMP(), '06:00:00')";
+
     /** The setting that decides about each type. Types without one are always delivered. */
     public const KINDS = [
         'post_like' => 'likes', 'comment_like' => 'likes', 'post_reply' => 'comments', 'comment_reply' => 'replies',
@@ -68,11 +71,13 @@ final class NotificationService
     /** The reader may see the event `ev` and has a place in it. Left open for the status of that place, `x`. */
     private const IN_EVENT = self::SEES_EVENT . "
                 AND EXISTS (SELECT 1 FROM activity_participants x WHERE x.activity_id = ev.id AND x.user_id = n.user_id";
-    private const EVENT_COMMENT = "ev.status = 'scheduled' AND ev.starts_at > UTC_TIMESTAMP() AND " . self::SEES_EVENT . '
+    private const EVENT_COMMENT = "ev.status = 'scheduled' AND ev.starts_at > " . self::EVENT_SINCE . ' AND ' . self::SEES_EVENT . '
                 AND EXISTS (SELECT 1 FROM comments c WHERE c.id = e.comment_id AND c.removed_at IS NULL)';
-    private const SHOWN = " m.status = 'verified' AND m.expires_at > UTC_TIMESTAMP() AND u.account_status = 'active'
-        AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.blocker_id = n.user_id AND b.blocked_id IN (e.actor_id, p.author_id))
-            OR (b.blocked_id = n.user_id AND b.blocker_id IN (e.actor_id, p.author_id)))
+    /** The club speaks and not whoever pressed the button, so it does not matter whether that person is still a student or blocked the reader. */
+    private const CLUB_SPEAKS = "(n.source_club_id IS NOT NULL AND n.type <> 'club_request')";
+    private const SHOWN = ' (' . self::CLUB_SPEAKS . " OR (m.status = 'verified' AND m.expires_at > UTC_TIMESTAMP() AND u.account_status = 'active'
+            AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.blocker_id = n.user_id AND b.blocked_id = e.actor_id) OR (b.blocked_id = n.user_id AND b.blocker_id = e.actor_id))))
+        AND (p.id IS NULL OR p.club_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.blocker_id = n.user_id AND b.blocked_id = p.author_id) OR (b.blocked_id = n.user_id AND b.blocker_id = p.author_id)))
         AND (n.type IN ('follow', 'club_role', 'club_request', 'club_member', 'event_joined', 'event_changed', 'event_cancelled', 'event_comment', 'event_reply') OR (p.id IS NOT NULL AND p.removed_at IS NULL AND (" . self::LIVE_POST . " OR p.author_id = n.user_id)
             AND " . self::FOR_READER . "))
         AND CASE n.type
@@ -326,7 +331,7 @@ final class NotificationService
             $this->db->prepare("INSERT INTO notifications (user_id, type, data, source_post_id, source_club_id, group_key, active_at)
                 SELECT u.id, 'club_post', '{}', ?, ?, ?, UTC_TIMESTAMP()" . self::LISTENERS
                 . " AND $audience$rest")
-                ->execute([$postId, $club, "club_post:$postId", ...$this->listenerValues($actor, 'club_post'), $club, ...$told]);
+                ->execute([$postId, $club, "club_post:$postId", ...$this->listenerValues($actor, 'club_post', $club), $club, ...$told]);
             $this->db->prepare("INSERT INTO notification_entries (notification_id, actor_id)
                 SELECT id, ? FROM notifications WHERE type = 'club_post' AND source_post_id = ?")->execute([$actor['id'], $postId]);
             if ($rings) $this->db->prepare("INSERT INTO notification_push_jobs (notification_id, device_token_id, next_attempt_at)
@@ -413,7 +418,7 @@ final class NotificationService
     {
         $told = [];
         try {
-            foreach ($this->listeners($actor, $type, $recipients) as $userId => $phone) {
+            foreach ($this->listeners($actor, $type, $recipients, $club) as $userId => $phone) {
                 $this->storeSafely((string) $userId, (string) $actor['id'], $type, $postId, $commentId, $entryComment, $phone, $club, $activity);
                 $told[] = (string) $userId;
             }
@@ -432,19 +437,21 @@ final class NotificationService
             (SELECT 1 FROM follows f WHERE f.follower_id = u.id AND f.following_id = ?))))
         AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.blocker_id = u.id AND b.blocked_id = ?) OR (b.blocked_id = u.id AND b.blocker_id = ?))";
 
-    private function listenerValues(array $actor, string $type): array
+    private function listenerValues(array $actor, string $type, ?string $club): array
     {
-        return [self::KINDS[$type] ?? '', $actor['id'], $actor['university_id'], $actor['id'], $actor['id'], $actor['id']];
+        // Nobody has blocked 0: what a club says also reaches someone who blocked the writer, or whom the writer blocked.
+        $blocker = $club !== null && $type !== 'club_request' ? '0' : $actor['id'];
+        return [self::KINDS[$type] ?? '', $actor['id'], $actor['university_id'], $actor['id'], $blocker, $blocker];
     }
 
     /** @return array<int|string, bool> Whether each recipient also wants it on the phone, by user id. */
-    private function listeners(array $actor, string $type, array $recipients): array
+    private function listeners(array $actor, string $type, array $recipients, ?string $club): array
     {
         $recipients = array_values(array_unique(array_map('strval', $recipients)));
         if (!$recipients) return [];
         $marks = implode(',', array_fill(0, count($recipients), '?'));
         $query = $this->db->prepare('SELECT u.id, COALESCE(pref.campus_notifications, 1)' . self::LISTENERS . " AND u.id IN ($marks)");
-        $query->execute([...$this->listenerValues($actor, $type), ...$recipients]);
+        $query->execute([...$this->listenerValues($actor, $type, $club), ...$recipients]);
         return array_map('boolval', $query->fetchAll(PDO::FETCH_KEY_PAIR));
     }
 

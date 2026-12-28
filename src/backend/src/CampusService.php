@@ -47,10 +47,20 @@ final class CampusService
         return [$viewer['university_id'], $viewer['id'], $viewer['id']];
     }
 
-    /** Keeps what a club shares with its members away from everyone else. */
+    /** Keeps what a club shares with its members away from everyone else, and everything of a closed club from everyone. */
     private function readable(array $viewer, string $row = 'p'): string
     {
-        return ' AND ' . NotificationService::forReader($row, (string) (int) $viewer['id']);
+        return " AND ($row.club_id IS NULL OR EXISTS (SELECT 1 FROM campus_clubs x WHERE x.id = $row.club_id AND x.approved_at IS NOT NULL)) AND "
+            . NotificationService::forReader($row, (string) (int) $viewer['id']);
+    }
+
+    /**
+     * Whose membership decides whether a post or event is shown. What the team wrote for a club belongs to the club: it stays when
+     * the writer graduates or blocks someone. The reader's own membership then keeps it on the campus.
+     */
+    private function speaker(array $viewer, string $row = 'p', string $author = 'author_id'): string
+    {
+        return "CASE WHEN $row.club_id IS NULL THEN $row.$author ELSE " . (int) $viewer['id'] . ' END';
     }
 
     private function id(mixed $value): string
@@ -203,9 +213,9 @@ final class CampusService
             EXISTS (SELECT 1 FROM post_watches w WHERE w.post_id = p.id AND w.user_id = ?) AS watching,
             EXISTS (SELECT 1 FROM posts r WHERE r.source_id = p.id AND r.is_repost = 1 AND r.author_id = ?
                 AND r.removed_at IS NULL AND r.archived_at IS NULL) AS reposted,
-            (SELECT COUNT(*) FROM posts r JOIN student_memberships m ON m.user_id = r.author_id AND m.university_id = r.university_id"
+            (SELECT COUNT(*) FROM posts r JOIN student_memberships m ON m.user_id = " . $this->speaker($viewer, 'r') . " AND m.university_id = r.university_id"
                 . self::VISIBLE_MEMBER . " AND r.source_id = p.id AND r.removed_at IS NULL AND (r.archived_at IS NULL OR r.archived_at > UTC_TIMESTAMP())) AS repost_count,
-            (SELECT COUNT(*) FROM posts r JOIN student_memberships m ON m.user_id = r.author_id AND m.university_id = r.university_id"
+            (SELECT COUNT(*) FROM posts r JOIN student_memberships m ON m.user_id = " . $this->speaker($viewer, 'r') . " AND m.university_id = r.university_id"
                 . self::VISIBLE_MEMBER . " AND r.source_id = p.id AND r.is_repost = 0 AND r.removed_at IS NULL AND (r.archived_at IS NULL OR r.archived_at > UTC_TIMESTAMP())) AS quote_count,
             p.body, p.created_at, p.edited_at, p.comments_closed, NOT " . self::LIVE . " AS archived,
             CASE WHEN p.archived_at > UTC_TIMESTAMP() THEN p.archived_at END AS expires_at, a.display_name, a.username, a.avatar_key,
@@ -219,8 +229,8 @@ final class CampusService
             " . $this->solvedSql() . " AS solved
             FROM posts p JOIN profiles a ON a.user_id = p.author_id LEFT JOIN campus_clubs cl ON cl.id = p.club_id
             LEFT JOIN post_media media ON media.post_id = p.id AND media.position = 0 AND media.media_type = 'image'
-            JOIN student_memberships m ON m.user_id = p.author_id AND m.university_id = p.university_id"
-            . self::VISIBLE_MEMBER . " AND p.removed_at IS NULL AND (p.club_id IS NULL OR cl.approved_at IS NOT NULL)" . $this->readable($viewer) . " $filter ORDER BY $order LIMIT 31");
+            JOIN student_memberships m ON m.user_id = " . $this->speaker($viewer) . " AND m.university_id = p.university_id"
+            . self::VISIBLE_MEMBER . " AND p.removed_at IS NULL" . $this->readable($viewer) . " $filter ORDER BY $order LIMIT 31");
         $query->execute($args);
         $posts = $query->fetchAll();
         $more = count($posts) > 30;
@@ -363,7 +373,7 @@ final class CampusService
             $args[] = $viewer['id'];
         }
         $query = $this->db->prepare('SELECT p.author_id FROM posts p JOIN student_memberships m
-            ON m.user_id = p.author_id AND m.university_id = p.university_id'
+            ON m.user_id = ' . $this->speaker($viewer) . ' AND m.university_id = p.university_id'
             . self::VISIBLE_MEMBER . ' AND p.removed_at IS NULL AND p.id = ?' . $visibility . $this->readable($viewer));
         $query->execute($args);
         $owner = $query->fetchColumn();
@@ -394,11 +404,11 @@ final class CampusService
         }
         $q = $this->db->prepare('SELECT 1 FROM campus_images i
             JOIN profiles a ON a.user_id = i.owner_id
-            JOIN student_memberships m ON m.user_id = i.owner_id'
+            LEFT JOIN posts p ON p.id = i.post_id AND p.author_id = i.owner_id
+            JOIN student_memberships m ON m.user_id = CASE WHEN p.club_id IS NULL THEN i.owner_id ELSE ' . (int) $viewer['id'] . ' END'
             . self::VISIBLE_MEMBER . ' AND i.storage_key = ? AND (
                 (i.post_id IS NULL AND (a.avatar_key = i.storage_key OR a.cover_key = i.storage_key))
-                OR EXISTS (SELECT 1 FROM posts p WHERE p.id = i.post_id AND p.author_id = i.owner_id
-                    AND p.university_id = m.university_id AND p.removed_at IS NULL' . $this->readable($viewer) . '
+                OR (p.id IS NOT NULL AND p.university_id = m.university_id AND p.removed_at IS NULL' . $this->readable($viewer) . '
                     AND (' . self::LIVE . ' OR p.author_id = ?)))');
         $q->execute([...$this->scope($viewer), $key, $viewer['id']]);
         if (!$q->fetchColumn()) {
@@ -501,11 +511,13 @@ final class CampusService
             $this->db->prepare('INSERT INTO blocked_users (blocker_id, blocked_id) VALUES (?, ?)')->execute([$me, $id]);
             $this->db->prepare('DELETE FROM follows WHERE (follower_id = ? AND following_id = ?)
                 OR (follower_id = ? AND following_id = ?)')->execute([$me, $id, $id, $me]);
+            $moved = $this->leaveEachOther((string) $me, $id);
             $this->db->commit();
         } catch (Throwable $error) {
             $this->db->rollBack();
             throw $error;
         }
+        foreach ($moved as [$event, $promoted]) $this->tellPromoted($event, $promoted);
         return ['blocked' => true];
     }
 

@@ -3,7 +3,7 @@ import * as Clipboard from 'expo-clipboard';
 import React, { ReactElement, memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Animated, FlatList, Modal, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import { Activity, api, ApiError, ClubPage, Collection, errorMessage, PeopleList, Person, PlacePage, Post, PostView, Reply, serverNow, SocialProfile, Timeline, User } from './api';
-import { isClub } from './campusLife';
+import { isClub, isGone } from './campusLife';
 import { PostBody } from './PostText';
 import { ReportDesk } from './ReportDesk';
 import { RepostSheet } from './RepostSheet';
@@ -31,9 +31,9 @@ import { MapPreview, needsPicture } from './MapPreview';
 import { openMap } from './openMap';
 import type { Category, QuestionState } from './categories';
 import { Button, Chip, EmptyState, ErrorMessage, IconName } from './components';
-import { react, repost, withPending } from './postStore';
+import { followClub, followPerson, joinClub, participate, react, repost, withPending, withPendingClub, withPendingFollow, withPendingSeat } from './postStore';
 import { colors, type } from './theme';
-import { applyPosts, applyProfile, applyTimeline, FeedRow, feedRows, firstPosts, publish, subscribe, tracked, unwrap, withPage } from './timeline';
+import { applyActivities, applyClub, applyPosts, applyProfile, applyTimeline, FeedRow, feedRows, firstPosts, publish, subscribe, tracked, unwrap, withPage } from './timeline';
 
 /** `post` lets the page open with what is already on screen, `write` also opens the keyboard, to `answer` a comment. */
 export type OpenPost = (id: string, options?: { post?: Post; write?: boolean; answer?: Reply; focus?: string }) => void;
@@ -475,7 +475,10 @@ export function ClubScreen({ id, name, user, visit, close, onSessionChanged, emb
 
   async function load() {
     try {
-      const next = await api.club(id);
+      const next = await tracked(async () => {
+        const page = await api.club(id);
+        return { club: withPendingClub(page.club), activities: page.activities.map(withPendingSeat) };
+      }, (page, event) => ({ club: applyClub(page.club, event), activities: applyActivities(page.activities, event) }));
       if (!active.current) return;
       setClub(next.club);
       setEvents(next.activities);
@@ -489,36 +492,17 @@ export function ClubScreen({ id, name, user, visit, close, onSessionChanged, emb
     void load();
     return () => { active.current = false; };
   }, [id]);
+  useEffect(() => subscribe(event => {
+    if (event.type === 'stale') return void load();
+    if (event.type === 'club') setClub(old => old && applyClub(old, event));
+    if (event.type === 'activity') setEvents(old => applyActivities(old, event));
+  }), [id]);
 
-  async function run(work: () => Promise<unknown>) {
-    if (busy) return;
-    setBusy(true);
-    try { await work(); }
-    catch (e) { Alert.alert('İşlem tamamlanamadı', errorMessage(e, 'Tekrar dene.')); }
-    finally { setBusy(false); }
-  }
-  function follow(following: boolean) {
-    void run(async () => {
-      await api.followClub(id, following);
-      setClub(old => old && { ...old, following, followers: Math.max(0, old.followers + (following ? 1 : -1)) });
-      publish({ type: 'stale' });
-    });
-  }
-
-  function join(member: boolean) {
-    void run(async () => {
-      const membership = await api.joinClub(id, member);
-      setClub(old => old && { ...old, membership });
-      if (member) return;
-      // What was only for the members leaves the lists.
-      publish({ type: 'stale' });
-      await load();
-    });
-  }
   function leave() {
-    const waiting = club?.membership === 'pending';
+    if (!club) return;
+    const waiting = club.membership === 'pending';
     Alert.alert(waiting ? 'İsteği geri al?' : 'Üyelikten ayrıl?', waiting ? 'Kulüp isteğini artık görmez.' : 'Üyelere özel duyuru ve etkinlikleri artık göremezsin.', [
-      { text: 'Vazgeç', style: 'cancel' }, { text: waiting ? 'Geri al' : 'Ayrıl', style: 'destructive', onPress: () => join(false) },
+      { text: 'Vazgeç', style: 'cancel' }, { text: waiting ? 'Geri al' : 'Ayrıl', style: 'destructive', onPress: () => joinClub(club, false) },
     ]);
   }
 
@@ -552,16 +536,16 @@ export function ClubScreen({ id, name, user, visit, close, onSessionChanged, emb
         {club && <View style={s.clubInfo}>
           <Text style={type.body}>{club.description}</Text>
           <View style={s.profileActions}>
-            {!isClub(user) && <ProfileButton label={club.following ? 'Takibi bırak' : 'Takip et'} primary={!club.following && !club.role} disabled={busy} onPress={() => follow(!club.following)} />}
-            {!isClub(user) && !club.role && club.membership !== undefined && (club.membership === null ? <ProfileButton label="Üye ol" disabled={busy} onPress={() => join(true)} />
-              : <ProfileButton label={club.membership === 'member' ? 'Üyesin' : 'İstek gönderildi'} disabled={busy} onPress={leave} />)}
+            {!isClub(user) && <ProfileButton label={club.following ? 'Takibi bırak' : 'Takip et'} primary={!club.following && !club.role} onPress={() => followClub(club)} />}
+            {!isClub(user) && !club.role && club.membership !== undefined && (club.membership === null ? <ProfileButton label="Üye ol" onPress={() => joinClub(club, true)} />
+              : <ProfileButton label={club.membership === 'member' ? 'Üyesin' : 'İstek gönderildi'} onPress={leave} />)}
             {!!club.role && <ProfileButton label="Yönet" primary onPress={() => setManaging(true)} />}
             {!club.role && <ProfileButton icon="flag-outline" label="Kulübü şikâyet et" onPress={() => setReporting(true)} />}
           </View>
         </View>}
         {events.length > 0 && <View>
           <View style={s.clubInfo}><Text style={type.heading} accessibilityRole="header">Yaklaşan etkinlikler</Text></View>
-          {events.map(event => <EventCard key={event.id} user={user} event={event} busy={busy} onProfile={visit} changed={() => void load()} toggle={join => void run(async () => { await api.participate(event.id, join); await load(); })} />)}
+          {events.map(event => <EventCard key={event.id} user={user} event={event} onProfile={visit} changed={() => void load()} toggle={join => participate(event.id, join)} />)}
         </View>}
         <View style={s.clubPosts}><Text style={type.heading} accessibilityRole="header">Duyurular</Text></View>
       </>} />
@@ -591,14 +575,13 @@ export function Posts({ visible, user, author, following, collection, folder, fi
     const last = campus ? saved<{ user: string; page: Timeline }>('feed') : undefined;
     if (last?.user !== user.id) return null;
     const live = last.page.posts.filter(row => !isOver(unwrap(row).post, serverNow()));
-    return { ...last.page, posts: live.map(withPending), events: last.page.events?.filter(event => new Date(event.starts_at).getTime() > serverNow()) };
+    return { ...last.page, posts: live.map(withPending), events: last.page.events?.filter(event => !isGone(event, serverNow())) };
   });
   const online = useOnline();
   const wasOnline = useRef(online);
   const [menu, setMenu] = useState<{ post: Post; pinnedRepost?: Post }>();
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<'refresh' | 'more' | 'quiet' | null>(null);
-  const [joining, setJoining] = useState(false);
   const list = useRef<FlatList<FeedRow>>(null);
   const { place, minHeight, onHeader, props } = useListPlace(given, list);
   const request = useRef(0);
@@ -624,7 +607,7 @@ export function Posts({ visible, user, author, following, collection, folder, fi
       const page = await tracked(async () => {
         const before = more ? data?.posts[data.posts.length - 1]?.id : undefined;
         const result = await (club ? api.clubPosts(club, before) : at ? api.placePosts(at.id, at.popular, before) : quotes ? api.quotes(quotes, before) : find ? api.searchPosts(find, before) : api.feed(author, following, before, view, undefined, category, state, folder));
-        return { ...result, posts: result.posts.map(withPending) };
+        return { ...result, posts: result.posts.map(withPending), events: result.events?.map(withPendingSeat), profile: result.profile && withPendingFollow(result.profile) };
       }, applyTimeline);
       if (request.current !== current) return;
       if (!more) {
@@ -647,7 +630,9 @@ export function Posts({ visible, user, author, following, collection, folder, fi
     const stop = subscribe(event => {
       if (event.type === 'stale') stale.current = true;
       else if (event.type === 'collections') { if (folder) void reload.current('quiet'); }
-      else if (event.type === 'follow') stale.current = stale.current || following;
+      else if (event.type === 'follow' || event.type === 'club') return;
+      // The list of followed people and clubs, and the number of them in the own profile.
+      else if (event.type === 'followed') stale.current = stale.current || following || own;
       else if (event.type === 'new') {
         if (collection || find || quotes || at || (author ? !own : event.only === 'profile')) return;
         // New posts belong at the top; anyone reading further down keeps their place.
@@ -655,7 +640,7 @@ export function Posts({ visible, user, author, following, collection, folder, fi
         else waiting.current = true;
       } else {
         setData(old => old && applyTimeline(old, event));
-        if (event.type === 'pin' && own && pins && place.offset < NEAR_TOP) void reload.current('quiet');
+        if (event.type === 'pin' && event.saved && own && pins && place.offset < NEAR_TOP) void reload.current('quiet');
       }
     });
     return () => { stop(); request.current++; };
@@ -685,19 +670,11 @@ export function Posts({ visible, user, author, following, collection, folder, fi
 
   /** Renews the events that are on screen, so that nobody loses the place in the feed. A cancelled one goes away. */
   async function renewEvents() {
-    const { activities } = await api.campusLife();
+    const activities = (await api.campusLife()).activities.map(withPendingSeat);
     setData(old => old && { ...old, events: old.events?.flatMap(event => activities.find(next => next.id === event.id) ?? []) });
   }
-  async function join(id: string, joins: boolean) {
-    if (joining) return;
-    setJoining(true);
-    try {
-      await api.participate(id, joins);
-      await renewEvents();
-    } catch (err) {
-      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) onSessionChanged();
-      Alert.alert('İşlem tamamlanamadı', errorMessage(err, 'Tekrar dene.'));
-    } finally { setJoining(false); }
+  function signedOut(err: unknown) {
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) onSessionChanged();
   }
 
   // The bar at the top already says that there is no connection.
@@ -719,11 +696,9 @@ export function Posts({ visible, user, author, following, collection, folder, fi
       ListHeaderComponent={<View onLayout={onHeader}>{failure && retry}{header}</View>}
       renderItem={({ item: row }) => {
         if ('event' in row) return <View style={s.event}>
-          <EventCard user={user} featured event={row.event} busy={joining} openClub={onClub} onProfile={visit} changed={() => void renewEvents().catch(failed)} toggle={joins => void join(row.event.id, joins)} />
+          <EventCard user={user} featured event={row.event} openClub={onClub} onProfile={visit} changed={() => void renewEvents().catch(failed)} toggle={joins => participate(row.event.id, joins, signedOut)} />
         </View>;
-        if ('listing' in row) return <FeedListing item={row.listing} me={user.id} message={onMessage}
-          closed={() => setData(old => old && { ...old, listings: old.listings?.filter(other => other.id !== row.listing.id) })}
-          onError={err => { if (err instanceof ApiError && (err.status === 401 || err.status === 403)) onSessionChanged(); }} />;
+        if ('listing' in row) return <FeedListing item={row.listing} me={user.id} message={onMessage} onError={signedOut} />;
         const item = row.post;
         // Saved and liked lists hold the row itself, so it must stay the one that can be removed.
         const { post, sharer } = collection ? { post: item, sharer: undefined } : unwrap(item);
@@ -861,10 +836,8 @@ export const SocialScreen = memo(function SocialScreen(screen: Props) {
       {collection === 'saved' && <CollectionShelf rows={folders} value={folder} onRows={setFolders} onChange={setFolder} />}
       {author && profile && <ProfileHeader profile={profile} university={user.university_name} own={own} viewer={user}
         tab={tab} onTab={selectTab} onTabs={height => { tabsHeight.current = height; }} onPeople={setPeople} onOptions={options} onMessage={onMessage}
-        onEdit={onEdit} busy={busy} onFollow={() => void run(async () => {
-          const updated = await api.follow(profile.id, !profile.following);
-          setProfile(updated);
-          publish({ type: 'follow', id: updated.id, following: updated.following });
+        onEdit={onEdit} busy={busy} onFollow={() => followPerson(profile, err => {
+          if (err instanceof ApiError && (err.status === 401 || err.status === 403)) onSessionChanged();
         })} />}
     </>;
   const shared = { user, author, following, collection, header, bottomSpace, onLoaded: setProfile, onPost, onFilter, onExplore, onCreate, onMessage, onClub, visit, onSessionChanged };

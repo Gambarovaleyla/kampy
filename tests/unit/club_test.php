@@ -155,7 +155,8 @@ check(!str_contains(json_encode($seen, JSON_UNESCAPED_UNICODE), 'Deniz') && $see
 check($api->post($who(3), ['post_id' => $post])['post']['club'] === ['id' => $club, 'role' => 'manager', 'by' => 'Deniz'], 'the team knows');
 check($inbox(1)[0]['type'] === 'club_post' && $inbox(1)[0]['names'] === 'Doğa Kulübü' && $inbox(1)[0]['post_id'] === $post, 'followers hear about it');
 check(array_column($inbox(5), 'type') === ['mention'] && $inbox(5)[0]['names'] === 'Doğa Kulübü', 'once, in the name of the club');
-check($inbox(6) === [] && $inbox(7) === [] && $inbox(8) === [] && !in_array('club_post', array_column($inbox(4), 'type'), true), 'nobody else');
+check($inbox(7)[0]['type'] === 'club_post', 'whoever blocked the writer still follows the club');
+check($inbox(6) === [] && $inbox(8) === [] && !in_array('club_post', array_column($inbox(4), 'type'), true), 'nobody else');
 check(!str_contains(json_encode([$inbox(1), $inbox(5)], JSON_UNESCAPED_UNICODE), 'Deniz'), 'the inbox does not name the author');
 
 $list = fn(int $user, array $params): array => array_column($api->timeline($who($user), $params)['posts'], 'id');

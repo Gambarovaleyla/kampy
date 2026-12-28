@@ -60,7 +60,8 @@ export function EventForm({ event, clubs, only = false, busy, error = null, run,
   async function submit() {
     if (!title.trim()) throw new Error('Etkinliğine bir ad ver.');
     if (!start) throw new Error('Tarih ve saat seç.');
-    if (start <= new Date()) throw new Error('Gelecekte bir tarih ve saat seç.');
+    // An event that began keeps its time while something else about it is changed.
+    if (start <= new Date() && start.getTime() !== (event && new Date(event.starts_at).getTime())) throw new Error('Gelecekte bir tarih ve saat seç.');
     if (!where.location.trim()) throw new Error('Nerede buluşacağınızı seç.');
     if (limited && !(Number(capacity) >= 1 && Number(capacity) <= 65535)) throw new Error('Kontenjanı yaz veya sınırı kapat.');
     const draft = { title: title.trim(), category, description: description.trim(), location: where.location.trim(), place_id: where.place_id,

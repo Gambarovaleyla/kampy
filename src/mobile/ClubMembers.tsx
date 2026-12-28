@@ -14,6 +14,8 @@ export function ClubMembers({ club, changed }: { club: ClubPage; changed: (club:
   const [error, setError] = useState<string | null>(null);
   const [again, retry] = useState(0);
   const active = useRef(true);
+  // Only the newest answer has the right numbers for the club.
+  const latest = useRef(0);
 
   async function load() {
     const [pending, member] = await Promise.all([api.clubMembers(club.id, 'pending'), api.clubMembers(club.id, 'member')]);
@@ -34,13 +36,23 @@ export function ClubMembers({ club, changed }: { club: ClubPage; changed: (club:
     catch (e) { if (active.current) setError(errorMessage(e, 'İşlem tamamlanamadı.')); }
     finally { if (active.current) setBusy(undefined); }
   }
-  const answer = (person: Person, member: boolean) => void run(person.id, async () => {
-    changed(await api.setClubMember(club.id, person.id, member));
-    if (active.current) setLists(old => old && {
+  /** The person moves at once. When the server refuses it, the lists are loaded again. */
+  async function answer(person: Person, member: boolean) {
+    setError(null);
+    setLists(old => old && {
       pending: { ...old.pending, people: old.pending.people.filter(row => row.id !== person.id) },
       member: { ...old.member, people: member ? [person, ...old.member.people] : old.member.people.filter(row => row.id !== person.id) },
     });
-  });
+    const current = ++latest.current;
+    try {
+      const next = await api.setClubMember(club.id, person.id, member);
+      if (current === latest.current) changed(next);
+    } catch (e) {
+      if (!active.current) return;
+      setError(errorMessage(e, 'İşlem tamamlanamadı.'));
+      load().catch(() => { /* The error above is already shown. */ });
+    }
+  }
   const more = (status: 'pending' | 'member') => void run(status, async () => {
     const old = lists![status];
     const next = await api.clubMembers(club.id, status, old.people[old.people.length - 1]?.id);
@@ -48,7 +60,7 @@ export function ClubMembers({ club, changed }: { club: ClubPage; changed: (club:
   });
   function remove(person: Person) {
     Alert.alert('Üyelikten çıkar?', person.display_name + ' üyelere özel paylaşımları artık göremez.', [
-      { text: 'Vazgeç', style: 'cancel' }, { text: 'Çıkar', style: 'destructive', onPress: () => answer(person, false) },
+      { text: 'Vazgeç', style: 'cancel' }, { text: 'Çıkar', style: 'destructive', onPress: () => void answer(person, false) },
     ]);
   }
 
@@ -59,13 +71,13 @@ export function ClubMembers({ club, changed }: { club: ClubPage; changed: (club:
     {error && <View style={s.pad}><ErrorMessage message={error} /></View>}
     {pending.people.length > 0 && <Text style={s.title} accessibilityRole="header">Üye olmak isteyenler</Text>}
     {pending.people.map(person => <Line key={person.id} person={person}>
-      <Small label="Reddet" name={person.display_name + ' isteğini reddet'} disabled={!!busy} onPress={() => answer(person, false)} />
-      <Small label="Onayla" name={person.display_name + ' isteğini onayla'} primary disabled={!!busy} onPress={() => answer(person, true)} />
+      <Small label="Reddet" name={person.display_name + ' isteğini reddet'} onPress={() => void answer(person, false)} />
+      <Small label="Onayla" name={person.display_name + ' isteğini onayla'} primary onPress={() => void answer(person, true)} />
     </Line>)}
     {pending.has_more && <View style={s.pad}><Button label="Daha fazla istek" variant="secondary" loading={busy === 'pending'} onPress={() => more('pending')} /></View>}
     {member.people.length > 0 && <Text style={s.title} accessibilityRole="header">Üyeler</Text>}
     {member.people.map(person => <Line key={person.id} person={person}>
-      <Small label="Çıkar" name={person.display_name + ' kişisini üyelikten çıkar'} disabled={!!busy} onPress={() => remove(person)} />
+      <Small label="Çıkar" name={person.display_name + ' kişisini üyelikten çıkar'} onPress={() => remove(person)} />
     </Line>)}
     {member.has_more && <View style={s.pad}><Button label="Daha fazla üye" variant="secondary" loading={busy === 'member'} onPress={() => more('member')} /></View>}
     {!pending.people.length && !member.people.length && <EmptyState icon="people-outline" title="Henüz üye yok" description="Öğrenciler kulüp sayfasındaki Üye ol düğmesiyle istek gönderir." />}
@@ -83,9 +95,9 @@ function Line({ person, children }: { person: Person; children: React.ReactNode 
   </View>;
 }
 
-function Small({ label, name, primary = false, disabled, onPress }: { label: string; name: string; primary?: boolean; disabled: boolean; onPress: () => void }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={name} disabled={disabled} hitSlop={4} onPress={onPress}
-    style={({ pressed }) => [s.small, primary && s.primary, (pressed || disabled) && s.faded]}>
+function Small({ label, name, primary = false, onPress }: { label: string; name: string; primary?: boolean; onPress: () => void }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={name} hitSlop={4} onPress={onPress}
+    style={({ pressed }) => [s.small, primary && s.primary, pressed && s.faded]}>
     <Text style={[type.label, primary && { color: colors.onPrimary }]}>{label}</Text>
   </Pressable>;
 }

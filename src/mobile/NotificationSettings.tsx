@@ -1,13 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, Linking, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { api, errorMessage, NotificationAudience, NotificationKind, Preferences, PreferenceChange } from './api';
 import { AudienceOptions, MenuModal, MenuPanel } from './BottomSheet';
 import { Button, Card, ErrorMessage, IconName, ListRow, SectionLabel } from './components';
 import { useReconnect } from './ConnectionBar';
-import { pausedText } from './notifications';
+import { pausedText, withPreferences } from './notifications';
 import { wantsPush } from './push';
 import { PushStatus, syncPushRegistration, unregisterPushDevice } from './pushNotifications';
 import { colors, spacing, type } from './theme';
+import { createChanges } from './timeline';
 
 const kinds: Record<NotificationKind, { icon: IconName; title: string }> = {
   likes: { icon: 'heart-outline', title: 'Beğeniler' },
@@ -41,6 +42,8 @@ export function NotificationSettings({ club, bottomSpace, onError }: { club: boo
   const [pushStatus, setPushStatus] = useState<PushStatus>('disabled');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const changes = useRef(createChanges(api.updatePreferences, setPreferences, (old: Preferences, change: PreferenceChange) => withPreferences(old, change))).current;
+  const asks = useRef(false);
 
   async function load() {
     setError(null);
@@ -59,17 +62,20 @@ export function NotificationSettings({ club, bottomSpace, onError }: { club: boo
 
   /** `ask` is set when something was switched on that needs the permission of the phone. */
   async function change(values: PreferenceChange, ask = false) {
-    if (busy) return;
-    setBusy(true);
+    if (!preferences) return;
+    if (ask) asks.current = true;
     try {
-      const next = await api.updatePreferences(values);
-      setPreferences(next);
-      if (wantsPush(next)) setPushStatus(await syncPushRegistration(ask));
+      const next = await changes.add(preferences, values);
+      if (!next) return;
+      const permission = asks.current;
+      asks.current = false;
+      if (wantsPush(next)) setPushStatus(await syncPushRegistration(permission));
       else { setPushStatus('disabled'); await unregisterPushDevice(); }
     } catch (err) {
+      asks.current = false;
       onError(err);
       Alert.alert('Kaydedilemedi', errorMessage(err, 'Tercih kaydedilemedi.'));
-    } finally { setBusy(false); }
+    }
   }
 
   async function enablePush() {
@@ -95,7 +101,7 @@ export function NotificationSettings({ club, bottomSpace, onError }: { club: boo
         <Text style={type.label}>{title}</Text>
         <Text style={type.small}>{note}</Text>
       </View>
-      <Switch accessibilityLabel={title} disabled={busy || disabled} value={!!preferences?.[key] && !disabled} trackColor={{ true: colors.primary }}
+      <Switch accessibilityLabel={title} disabled={disabled} value={!!preferences?.[key] && !disabled} trackColor={{ true: colors.primary }}
         onValueChange={value => void change({ [key]: value }, value && (key === 'campus_notifications' || key === 'message_notifications'))} />
     </View>;
   }
@@ -116,7 +122,7 @@ export function NotificationSettings({ club, bottomSpace, onError }: { club: boo
       <Card style={s.list}>
         {(Object.keys(kinds) as NotificationKind[]).filter(kind => chosen[kind] && !(club && studentKinds.includes(kind))).map((kind, index) => <View key={kind}>
           {index > 0 && <View style={s.divider} />}
-          <ListRow icon={kinds[kind].icon} title={kinds[kind].title} value={(kind === 'clubs' ? switched : audiences)[chosen[kind]]} onPress={busy ? undefined : () => setAsking(kind)} />
+          <ListRow icon={kinds[kind].icon} title={kinds[kind].title} value={(kind === 'clubs' ? switched : audiences)[chosen[kind]]} onPress={() => setAsking(kind)} />
         </View>)}
       </Card>
       <Text style={type.small}>Kapattığın tür, uygulamadaki bildirim listesine de eklenmez.</Text>
@@ -137,7 +143,7 @@ export function NotificationSettings({ club, bottomSpace, onError }: { club: boo
       <SectionLabel>Sessizlik</SectionLabel>
       <Card style={s.list}>
         <ListRow icon="pause-circle-outline" title="Tümünü duraklat" value={paused ? pausedText(paused) : 'Kapalı'}
-          onPress={busy ? undefined : () => setAsking('pause')} />
+          onPress={() => setAsking('pause')} />
         <View style={s.divider} />
         <View style={s.inset}>{toggle('quiet_nights', 'Gece sessizliği', '23.00–08.00 arasında bildirim gelmez, sabaha kalır.')}</View>
       </Card>

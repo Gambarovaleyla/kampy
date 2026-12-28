@@ -6,7 +6,7 @@ import { Button, ErrorMessage } from './components';
 import { Thumbnail } from './Photos';
 import { Sheet, SheetPage } from './ProfileLists';
 import { colors, type } from './theme';
-import { publish, subscribe } from './timeline';
+import { createToggle, publish, subscribe } from './timeline';
 
 function Cover({ item, size }: { item?: Collection; size: number }) {
   return item?.image_key ? <Thumbnail imageKey={item.image_key} size={size} />
@@ -104,10 +104,18 @@ export function CollectionPicker({ post, close }: { post: string; close: () => v
       if (active.current) setBusy(false);
     }
   }
+  const picks = useRef(createToggle((id, added) => api.collect(id, post, added),
+    (id, added) => setRows(old => old?.map(row => row.id === id ? { ...row, added } : row)))).current;
+  /** The tick changes at once. */
   async function put(id: string, added: boolean) {
-    await api.collect(id, post, added);
-    if (added) publish({ type: 'patch', id: post, change: old => ({ ...old, saved: true }) });
-    setRows(old => old?.map(row => row.id === id ? { ...row, added } : row));
+    if (await picks.set(id, added)) publish({ type: 'patch', id: post, change: old => ({ ...old, saved: true }) });
+  }
+  function pick(row: Collection) {
+    setError(null);
+    put(row.id, !row.added).catch(e => {
+      if (active.current) setError(errorMessage(e, 'Koleksiyon kaydedilemedi.'));
+      else Alert.alert('Koleksiyon kaydedilemedi', errorMessage(e, 'Tekrar dene.'));
+    }).finally(() => publish({ type: 'collections' }));
   }
   async function create() {
     const made = await api.saveCollection(name.trim());
@@ -126,8 +134,8 @@ export function CollectionPicker({ post, close }: { post: string; close: () => v
       <ErrorMessage message={error} />
       {!rows && !error && <ActivityIndicator color={colors.primary} />}
       {rows?.length === 0 && <Text style={type.bodyMuted}>Kaydettiğin gönderileri gruplamak için ilk koleksiyonuna bir ad ver.</Text>}
-      {rows?.map(row => <Pressable key={row.id} accessibilityRole="checkbox" accessibilityState={{ checked: row.added, disabled: busy }} accessibilityLabel={row.name} disabled={busy}
-        onPress={() => void run(() => put(row.id, !row.added))} style={({ pressed }) => [s.line, pressed && s.faded]}>
+      {rows?.map(row => <Pressable key={row.id} accessibilityRole="checkbox" accessibilityState={{ checked: row.added }} accessibilityLabel={row.name}
+        onPress={() => pick(row)} style={({ pressed }) => [s.line, pressed && s.faded]}>
         <Cover item={row} size={46} />
         <Text style={[type.label, s.main]} numberOfLines={1}>{row.name}</Text>
         <Ionicons name={row.added ? 'checkmark-circle' : 'ellipse-outline'} size={25} color={row.added ? colors.primary : colors.subtle} />

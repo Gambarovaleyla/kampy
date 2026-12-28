@@ -13,6 +13,11 @@ export function withRemoved(rows: Message[], id: string): Message[] {
   return rows.map(row => row.id === id ? { ...emptied(row), reply_to: null } : row.reply_to?.id === id ? { ...row, reply_to: emptied(row.reply_to) } : row);
 }
 
+/** Takes a deletion back that could not be saved. Messages that arrived since then stay. */
+export function withRestored(rows: Message[], before: Message[], id: string): Message[] {
+  return rows.map(row => row.id === id || row.reply_to?.id === id ? before.find(old => old.id === row.id) ?? row : row);
+}
+
 /** One line about a message, for the list of chats and for answers. */
 export function summary(row: Pick<Message, 'body' | 'removed' | 'image_key' | 'post_id' | 'activity_id'>) {
   return row.removed ? 'Mesaj silindi' : row.body || (row.image_key ? 'Fotoğraf' : row.post_id ? 'Gönderi' : row.activity_id ? 'Etkinlik' : '');

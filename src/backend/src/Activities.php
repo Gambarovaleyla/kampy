@@ -21,8 +21,8 @@ trait Activities
         return trim($value);
     }
 
-    /** What the organizer writes, checked. @return array{int, string, string, ?string, string, ?int, ?int} In the order of the columns. */
-    private function activityDraft(array $viewer, array $input): array
+    /** What the organizer writes, checked. An event that began may keep its time, `$kept`. @return array{int, string, string, ?string, string, ?int, ?int} In the order of the columns. */
+    private function activityDraft(array $viewer, array $input, ?string $kept = null): array
     {
         $title = $this->field($input['title'] ?? null, 140);
         $description = $this->field($input['description'] ?? '', 2000, true);
@@ -35,7 +35,7 @@ trait Activities
         }
         $date = $this->field($input['starts_at'] ?? null, 24);
         $start = \DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s\Z', $date, new \DateTimeZone('UTC'));
-        if (!$start || $start->format('Y-m-d\TH:i:s\Z') !== $date || $start->getTimestamp() <= time()) {
+        if (!$start || $start->format('Y-m-d\TH:i:s\Z') !== $date || ($start->getTimestamp() <= time() && $start->format('Y-m-d H:i:s') !== $kept)) {
             throw new ApiError(422, 'invalid_start', 'Gelecekte bir tarih ve saat seç.');
         }
         $category = $this->db->prepare('SELECT id FROM activity_categories WHERE slug=?');
@@ -86,7 +86,10 @@ trait Activities
     public function editActivity(array $viewer, array $input): array
     {
         $id = $this->id($input['activity_id'] ?? null);
-        $draft = $this->activityDraft($viewer, $input);
+        $q = $this->db->prepare('SELECT starts_at FROM activities WHERE id=?');
+        $q->execute([$id]);
+        $draft = $this->activityDraft($viewer, $input, $q->fetchColumn() ?: null);
+        $q->closeCursor();
         [,,,$location,$start,$capacity,$place] = $draft;
         $this->db->beginTransaction();
         try {
@@ -100,7 +103,7 @@ trait Activities
                 $q->execute([$id]);
                 foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $user) $this->reminders($id,(string)$user,$start);
             }
-            $promoted = $this->fillSeats($viewer,$event);
+            $promoted = $this->fillSeats($event);
             $this->db->commit();
         } catch (Throwable $e) {
             $this->db->rollBack();
@@ -149,9 +152,15 @@ trait Activities
             (string)$event['id'],isset($event['club_id']) ? (string)$event['club_id'] : null);
     }
 
-    /** Gives the free seats of a locked event to those waiting. @return list<string> Who moved up. */
-    private function fillSeats(array $viewer, array $event): array
+    private function hasBegun(array $event): bool
     {
+        return strtotime($event['starts_at'] . ' UTC') <= time();
+    }
+
+    /** Gives the free seats of a locked event to those waiting, until it begins. @return list<string> Who moved up. */
+    private function fillSeats(array $event): array
+    {
+        if ($this->hasBegun($event)) return [];
         $id = (string)$event['id'];
         $q = $this->db->prepare("SELECT COUNT(*) FROM activity_participants WHERE activity_id=? AND status='joined'");
         $q->execute([$id]);
@@ -160,7 +169,9 @@ trait Activities
         if ($free < 1) return [];
         $q = $this->db->prepare('SELECT ap.user_id FROM activity_participants ap JOIN activities a ON a.id=ap.activity_id JOIN student_memberships m ON m.user_id=ap.user_id'
             . self::VISIBLE_MEMBER . " AND ap.activity_id=? AND ap.status='waitlisted' AND " . NotificationService::forReader('a', 'ap.user_id') . ' ORDER BY ap.queue_no,ap.joined_at,ap.user_id');
-        $q->execute([$viewer['university_id'],$event['organizer_id'],$event['organizer_id'],$id]);
+        // Whom the organizer blocked does not move up. A club has blocked nobody.
+        $host = $event['club_id'] === null ? $event['organizer_id'] : '0';
+        $q->execute([$event['university_id'],$host,$host,$id]);
         $next = array_map('strval',array_slice($q->fetchAll(PDO::FETCH_COLUMN),0,$free));
         foreach ($next as $user) {
             $this->db->prepare("UPDATE activity_participants SET status='joined',queue_no=NULL WHERE activity_id=? AND user_id=?")->execute([$id,$user]);
@@ -175,7 +186,7 @@ trait Activities
         return '(CASE WHEN a.club_id IS NULL THEN a.organizer_id=? ELSE club.owner_id=? OR EXISTS (SELECT 1 FROM club_members t WHERE t.club_id=club.id AND t.user_id=?) END)';
     }
 
-    /** A coming event the viewer may see. */
+    /** An event the viewer may see, coming or just begun. */
     private function visibleActivity(array $viewer, mixed $id): array
     {
         $id = $this->id($id);
@@ -185,7 +196,7 @@ trait Activities
         return $q->fetch() ?: throw new ApiError(404,'activity_missing','Etkinlik bulunamadı.');
     }
 
-    /** The events that messages show, by id. One that began, or is not for the viewer, is missing. */
+    /** The events that messages show, by id. One that is over, or is not for the viewer, is missing. */
     private function eventCards(array $viewer, array $ids): array
     {
         if (!$ids) return [];
@@ -209,9 +220,8 @@ trait Activities
         return " FROM activities a JOIN activity_categories c ON c.id=a.category_id
             JOIN profiles profile ON profile.user_id=a.organizer_id
             LEFT JOIN campus_clubs club ON club.id=a.club_id AND club.university_id=a.university_id AND club.approved_at IS NOT NULL
-            JOIN student_memberships m ON m.user_id=a.organizer_id AND m.university_id=a.university_id"
-            . self::VISIBLE_MEMBER . " AND a.status='scheduled' AND a.starts_at>UTC_TIMESTAMP()
-            AND (a.club_id IS NULL OR club.id IS NOT NULL)" . $this->readable($viewer, 'a');
+            JOIN student_memberships m ON m.user_id=" . $this->speaker($viewer,'a','organizer_id') . " AND m.university_id=a.university_id"
+            . self::VISIBLE_MEMBER . " AND a.status='scheduled' AND a.starts_at>" . NotificationService::EVENT_SINCE . $this->readable($viewer, 'a');
     }
 
     /**
@@ -247,6 +257,7 @@ trait Activities
         $q->execute([...array_fill(0,6,$viewer['id']),...$this->scope($viewer),...$this->scope($viewer),...$args]);
         $rows = $q->fetchAll();
         foreach ($rows as &$row) {
+            $begun = $this->hasBegun($row);
             foreach (['starts_at','created_at'] as $key) $row[$key] = str_replace(' ','T',$row[$key]).'Z';
             $row['capacity'] = isset($row['capacity']) ? (int)$row['capacity'] : null;
             $row['participant_count'] = (int)$row['participant_count'];
@@ -256,9 +267,9 @@ trait Activities
             $row['can_edit'] = (bool)$row['can_edit'];
             // Clubs do not write to students, and an event for members stays closed to most of them.
             $row['can_send'] = !$row['members_only'] && !ClubAccounts::is($viewer);
-            // Neither a club nor whoever made the event takes a seat, so the app offers none. One taken earlier can still be given back.
+            // Neither a club nor whoever made the event takes a seat, and nobody once it began, so the app offers none. One taken earlier can still be given back.
             $seated = in_array($row['participation'],['joined','waitlisted'],true);
-            if (ClubAccounts::is($viewer) || ($row['created'] && !$seated)) $row['join_mode'] = 'closed';
+            if (ClubAccounts::is($viewer) || (!$seated && ($row['created'] || $begun))) $row['join_mode'] = 'closed';
             unset($row['created']);
         }
         unset($row);
@@ -289,6 +300,32 @@ trait Activities
         return ['people'=>array_slice($rows,0,30),'has_more'=>count($rows)>30];
     }
 
+    /** The seat, or the place in the queue, of someone in a locked event. @return list<string> Who moved up. */
+    private function giveUpSeat(array $event, string $user): array
+    {
+        $this->db->prepare('DELETE FROM activity_alerts WHERE activity_id=? AND user_id=?')->execute([$event['id'],$user]);
+        $this->db->prepare("DELETE FROM notifications WHERE user_id=? AND type IN ('event_joined','event_changed') AND source_activity_id=?")->execute([$user,$event['id']]);
+        $this->db->prepare("UPDATE activity_participants SET status='left',queue_no=NULL WHERE activity_id=? AND user_id=?")->execute([$event['id'],$user]);
+        return $this->fillSeats($event);
+    }
+
+    /**
+     * Two students who no longer see each other also leave each other's events, where the seat could not be given back any more.
+     * Events of a club stay as they are. Runs inside the transaction of the block. @return list<array{array, list<string>}> The events and who moved up.
+     */
+    private function leaveEachOther(string $one, string $other): array
+    {
+        $moved = [];
+        foreach ([[$one,$other],[$other,$one]] as [$host,$guest]) {
+            $q = $this->db->prepare("SELECT a.* FROM activities a WHERE a.organizer_id=? AND a.club_id IS NULL AND a.status='scheduled' AND a.starts_at>?
+                AND EXISTS (SELECT 1 FROM activity_participants ap WHERE ap.activity_id=a.id AND ap.user_id=? AND ap.status IN ('joined','waitlisted'))
+                ORDER BY a.id" . $this->lockRow());
+            $q->execute([$host,gmdate('Y-m-d H:i:s'),$guest]);
+            foreach ($q->fetchAll() as $event) $moved[] = [$event,$this->giveUpSeat($event,$guest)];
+        }
+        return $moved;
+    }
+
     private function reminders(string $activity, string $user, string $start): void
     {
         $q = $this->db->prepare('INSERT INTO activity_alerts(activity_id,user_id,kind,due_at) VALUES(?,?,?,?)');
@@ -317,6 +354,7 @@ trait Activities
             $status = $q->fetchColumn() ?: 'left';
             if ($join && $status === 'left') {
                 if ((string)$event['organizer_id'] === $user) throw new ApiError(409,'own_activity','Kendi oluşturduğun etkinliğe katılamazsın.');
+                if ($this->hasBegun($event)) throw new ApiError(409,'activity_begun','Bu etkinlik başladı, artık katılamazsın.');
                 if ($event['join_mode'] !== 'open') throw new ApiError(409,'approval_required','Bu etkinlik onay gerektiriyor.');
                 $q = $this->db->prepare("SELECT COUNT(*) FROM activity_participants WHERE activity_id=? AND status='joined'");
                 $q->execute([$id]);
@@ -333,10 +371,7 @@ trait Activities
                     ->execute([$id,$user,$status,$queue]);
                 if (!$full) $this->reminders($id,$user,$event['starts_at']);
             } elseif (!$join && $status !== 'left') {
-                $this->db->prepare('DELETE FROM activity_alerts WHERE activity_id=? AND user_id=?')->execute([$id,$user]);
-                $this->db->prepare("DELETE FROM notifications WHERE user_id=? AND type IN ('event_joined','event_changed') AND source_activity_id=?")->execute([$user,$id]);
-                $this->db->prepare("UPDATE activity_participants SET status='left',queue_no=NULL WHERE activity_id=? AND user_id=?")->execute([$id,$user]);
-                if ($status === 'joined') $promoted = $this->fillSeats($viewer,$event);
+                $promoted = $this->giveUpSeat($event,$user);
                 $status = 'left';
             }
             $this->db->commit();

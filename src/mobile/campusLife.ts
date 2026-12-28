@@ -1,4 +1,4 @@
-import type { Activity, ClubDraft, ClubRole, Listing, University, User } from './api';
+import type { Activity, Club, ClubDraft, ClubRole, Listing, University, User } from './api';
 
 export const roleLabels: Record<ClubRole, string> = { president: 'Kulüp hesabı', manager: 'Yönetici', editor: 'Editör' };
 export const roleNotes: Record<Exclude<ClubRole, 'president'>, string> = {
@@ -56,10 +56,30 @@ export function priceInKurus(value: string) {
   return amount > 0 && amount <= 4294967295 ? amount : undefined;
 }
 
+/** An event has no end of its own. The server shows it this long after it began. */
+const EVENT_HOURS = 6;
+export const hasBegun = (event: Pick<Activity, 'starts_at'>, now = Date.now()) => new Date(event.starts_at).getTime() <= now;
+export const isGone = (event: Pick<Activity, 'starts_at'>, now = Date.now()) => hasBegun(event, now - EVENT_HOURS * 3600000);
+
 export function participationAction(event: Pick<Activity, 'capacity' | 'participant_count' | 'participation'>) {
   if (event.participation === 'waitlisted') return { join: false, label: 'Bekleme listesinden ayrıl' };
   if (event.participation === 'joined') return { join: false, label: 'Katılımdan vazgeç' };
   return { join: true, label: event.capacity !== null && event.participant_count >= event.capacity ? 'Bekleme listesine gir' : 'Katıl' };
+}
+
+/** An event after a tap on its button. Safe to repeat. `told` is the answer of the server, which knows whether a seat was left. */
+export function withParticipation<T extends Pick<Activity, 'capacity' | 'participant_count' | 'participation'>>(event: T, join: boolean, told?: Activity['participation']): T {
+  const now = event.participation;
+  const inside = now === 'joined' || now === 'waitlisted';
+  const next = told !== undefined ? told : join === inside ? now : !join ? null
+    : event.capacity !== null && event.participant_count >= event.capacity ? 'waitlisted' : 'joined';
+  if (next === now) return event;
+  return { ...event, participation: next, participant_count: Math.max(0, event.participant_count + Number(next === 'joined') - Number(now === 'joined')) };
+}
+
+/** Safe to repeat. */
+export function withClubFollow<T extends Pick<Club, 'following' | 'followers'>>(club: T, following: boolean): T {
+  return club.following === following ? club : { ...club, following, followers: Math.max(0, club.followers + (following ? 1 : -1)) };
 }
 
 export type EventLook = { icon: 'people' | 'football' | 'game-controller' | 'school' | 'musical-notes' | 'airplane' | 'code-slash' | 'dice' | 'color-palette' | 'pizza' | 'sparkles'; from: string; to: string };

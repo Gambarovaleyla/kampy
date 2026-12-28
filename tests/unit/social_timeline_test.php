@@ -37,6 +37,7 @@ foreach (['SocialPosts', 'CommentActions', 'DirectMessages', 'Discover', 'Collec
 
 $db = new PDO('sqlite::memory:', null, null, [PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
 $db->sqliteCreateFunction('UTC_TIMESTAMP', fn() => '2026-01-01');
+$db->sqliteCreateFunction('SUBTIME', fn(string $time, string $less) => gmdate('Y-m-d H:i:s', strtotime($time . ' UTC') - (int) $less * 3600));
 $db->exec("CREATE TABLE profiles(user_id INTEGER, display_name, username, bio, email, avatar_key, cover_key, department_name, study_year, pinned_post_id INTEGER);
     CREATE TABLE activity_categories(id INTEGER PRIMARY KEY,name TEXT);
     CREATE TABLE listings(id INTEGER PRIMARY KEY,author_id INTEGER,university_id INTEGER,status TEXT,expires_at TEXT,

@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import { Alert, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { AudienceOptions, MenuModal, MenuPanel, Option } from './BottomSheet';
 import { PostInput } from './PostText';
-import { api, Audience, errorMessage, Post, User } from './api';
+import { api, Audience, errorMessage, Post, sessionEnded, User } from './api';
 import { CategoryButton } from './CategoryControls';
 import { CollectionPicker } from './Collections';
 import { categoryReady, losesAnswer } from './categories';
@@ -54,7 +54,37 @@ export function PostMenu({ post, me, own, pinnedRepost, close }: {
     else publish({ type: 'remove', id: post.id, ...(post.archived ? {} : { author: post.club ? undefined : post.author_id, source: post.source?.id }) });
   }
 
+  /** Closes the menu and shows the change at once. `back` takes it away again when the server refuses it. */
+  function quick(show: () => void, send: () => Promise<unknown>, back: () => void, done?: () => void) {
+    close();
+    show();
+    send().then(done, e => {
+      back();
+      if (!sessionEnded(e)) Alert.alert('İşlem tamamlanamadı', errorMessage(e, 'Tekrar dene.'));
+    });
+  }
+  function change(next: Partial<Post>, send: () => Promise<Partial<Post> | void>) {
+    const old = Object.fromEntries(Object.keys(next).map(key => [key, post[key as keyof Post]])) as Partial<Post>;
+    quick(() => patch(next), async () => { const saved = await send(); if (saved) patch(saved); }, () => patch(old));
+  }
+  /** The lists take a post back with their next load. */
+  const renew = () => { publish({ type: 'stale' }); publish({ type: 'new' }); };
+
   async function apply(action: Action | 'watch' | 'returned' | 'keep', audience: Audience = post.audience) {
+    switch (action) {
+      case 'delete': return quick(gone, () => api.deletePost(post.id), renew);
+      case 'archive': return quick(gone, () => api.archivePost(post.id, true), renew);
+      case 'restore': return quick(gone, () => api.archivePost(post.id, false), renew, () => publish({ type: 'stale' }));
+      // Out of the archive, where it would otherwise move by itself.
+      case 'keep': return change({ expires_at: null }, async () => { await api.archivePost(post.id, false); });
+      case 'returned': return change({ item_status: 'returned' }, () => api.setItemStatus(post.id, 'returned'));
+      case 'watch': return change({ watching: !post.watching }, () => api.watch(post.id, !post.watching));
+      case 'comments': return change({ audience, comments_closed: audience === 'closed' }, () => api.audience(post.id, audience));
+      case 'pin': {
+        const pin = (pinned: boolean, saved: boolean) => publish({ type: 'pin', id: pinTarget.id, author: pinTarget.author_id, pinned, saved });
+        return quick(() => pin(!pinTarget.pinned, false), () => api.pin(pinTarget.id, !pinTarget.pinned), () => pin(!!pinTarget.pinned, true), () => pin(!pinTarget.pinned, true));
+      }
+    }
     setBusy(true);
     setError(null);
     try {
@@ -72,23 +102,6 @@ export function PostMenu({ post, me, own, pinnedRepost, close }: {
           const { body: text, mentions, edited_at, category: saved, item_status, solved } = await api.editPost(post.id, body.trim(),
             post.club ? undefined : post.category && { category, item_status: category === 'lost_found' ? itemStatus : undefined });
           patch({ body: text, mentions, edited_at, category: saved, item_status, solved }, { body: text });
-          break;
-        }
-        case 'delete': await api.deletePost(post.id); gone(); break;
-        case 'archive': await api.archivePost(post.id, true); gone(); break;
-        case 'restore':
-          await api.archivePost(post.id, false);
-          gone();
-          publish({ type: 'stale' });
-          break;
-        // Out of the archive, where it would otherwise move by itself.
-        case 'keep': await api.archivePost(post.id, false); patch({ expires_at: null }); break;
-        case 'returned': patch(await api.setItemStatus(post.id, 'returned')); break;
-        case 'watch': patch(await api.watch(post.id, !post.watching)); break;
-        case 'comments': patch(await api.audience(post.id, audience)); break;
-        case 'pin': {
-          const { pinned } = await api.pin(pinTarget.id, !pinTarget.pinned);
-          publish({ type: 'pin', id: pinTarget.id, author: pinTarget.author_id, pinned });
           break;
         }
       }

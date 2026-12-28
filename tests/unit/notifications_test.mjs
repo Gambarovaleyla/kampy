@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { extended, inSections, pausedText, pushedRow, pushTarget, renewed, rowTarget } from '../../src/mobile/notifications.ts';
+import { extended, inSections, pausedText, pushedRow, pushTarget, renewed, rowTarget, withPreferences } from '../../src/mobile/notifications.ts';
 
 const now = new Date(2026, 11, 26, 15, 0);
 const row = (id, time = now, values = {}) => ({ id: String(id), type: 'post_like', title: '', body: '', read: false, created_at: time.toISOString(), ...values });
@@ -74,4 +74,13 @@ assert.equal(pausedText(new Date(2026, 11, 27, 15, 0).toISOString(), now), 'YarÄ
 const read = path => readFileSync(new URL('../../src/' + path, import.meta.url), 'utf8');
 const kinds = read('backend/src/NotificationService.php').match(/const KINDS = \[([\s\S]*?)\];/)[1];
 for (const [, kind] of kinds.matchAll(/=> '(\w+)'/g)) assert.match(read('mobile/NotificationSettings.tsx'), new RegExp(`^  ${kind}: \\{ icon`, 'm'), kind);
+
+// Settings are shown as chosen before the server answers.
+const settings = { campus_notifications: true, notifications: { likes: 'everyone', clubs: 'off' }, paused_until: null };
+assert.deepEqual(withPreferences(settings, { notifications: { likes: 'off' } }).notifications, { likes: 'off', clubs: 'off' });
+assert.equal(withPreferences(settings, { campus_notifications: false }).campus_notifications, false);
+const quiet = withPreferences(settings, { pause_hours: 8 }, now.getTime());
+assert.equal(quiet.paused_until, new Date(now.getTime() + 8 * 3600000).toISOString());
+assert.equal('pause_hours' in quiet, false);
+assert.equal(withPreferences(quiet, { pause_hours: 0 }).paused_until, null);
 console.log('Notification screen checks passed.');

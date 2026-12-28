@@ -1,16 +1,17 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
-import { api, ApiError, errorMessage, Found, FoundPerson, FoundTag, User } from './api';
+import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { api, ApiError, errorMessage, Found, FoundPerson, FoundTag, Person, User } from './api';
 import { isClub } from './campusLife';
 import { Button, EmptyState, ErrorMessage } from './components';
 import { useReconnect } from './ConnectionBar';
+import { followPerson, withPendingFollow } from './postStore';
 import { applyFound, searchTerm } from './search';
 import { Photo } from './Photos';
 import { OpenPost, Posts } from './SocialScreen';
 import { ListSkeleton } from './Skeleton';
 import { colors, type } from './theme';
-import { publish, subscribe, tracked } from './timeline';
+import { subscribe, tracked } from './timeline';
 
 type Tab = 'people' | 'posts' | 'tags';
 const tabs = { people: 'Kişiler', posts: 'Gönderiler', tags: 'Etiketler' } as const;
@@ -29,7 +30,6 @@ export function Explore({ visible, query, onQuery, user, bottomSpace, onPost, on
   const [opened, setOpened] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [following, setFollowing] = useState<string>();
   const request = useRef(0);
 
   useEffect(() => {
@@ -43,7 +43,7 @@ export function Explore({ visible, query, onQuery, user, bottomSpace, onPost, on
     setRefreshing(refresh);
     setError(null);
     try {
-      const result = await tracked(() => api.search(term), applyFound);
+      const result = await tracked(async () => { const next = await api.search(term); return { ...next, people: next.people.map(withPendingFollow) }; }, applyFound);
       if (id === request.current) (term ? setFound : setHome)(result);
     } catch (e) {
       if (id !== request.current) return;
@@ -62,16 +62,6 @@ export function Explore({ visible, query, onQuery, user, bottomSpace, onPost, on
   }), []);
   useEffect(() => { if (tab === 'posts') setOpened(term); }, [tab, term]);
 
-  async function follow(person: FoundPerson) {
-    if (following) return;
-    setFollowing(person.id);
-    try {
-      const updated = await api.follow(person.id, !person.following);
-      publish({ type: 'follow', id: person.id, following: updated.following });
-    } catch (e) { Alert.alert('İşlem tamamlanamadı', errorMessage(e, 'Tekrar dene.')); }
-    finally { setFollowing(undefined); }
-  }
-
   function openTag(tag: string) {
     onQuery('#' + tag);
     setTab('posts');
@@ -84,8 +74,8 @@ export function Explore({ visible, query, onQuery, user, bottomSpace, onPost, on
     refreshing, onRefresh: () => void load(true) } as const;
   const waiting = error ? undefined : <ListSkeleton />;
   const inPosts = <Button label="Gönderilerde ara" variant="secondary" onPress={() => setTab('posts')} />;
-  const person = ({ item }: { item: FoundPerson }) => <PersonRow person={item} own={item.id === user.id || isClub(user)} busy={following === item.id}
-    onOpen={() => onProfile(item.id)} onFollow={() => void follow(item)} />;
+  const person = ({ item }: { item: FoundPerson }) => <PersonRow person={item} own={item.id === user.id || isClub(user)}
+    onOpen={() => onProfile(item.id)} onFollow={() => followPerson(item)} />;
 
   if (!term) return <FlatList {...shared} data={data?.people ?? []} keyExtractor={item => item.id} renderItem={person}
     ListHeaderComponent={<>
@@ -124,8 +114,10 @@ export function Explore({ visible, query, onQuery, user, bottomSpace, onPost, on
   </View>;
 }
 
-function PersonRow({ person, own, busy, onOpen, onFollow }: { person: FoundPerson; own: boolean; busy: boolean; onOpen: () => void; onFollow: () => void }) {
-  const label = person.following ? 'Takibi bırak' : 'Takip et';
+export function PersonRow({ person, own = false, invite = 'Takip et', onOpen, onFollow }: {
+  person: Person & { following: boolean; department_name?: string | null }; own?: boolean; /** The button for someone who is not followed yet. */ invite?: string; onOpen: () => void; onFollow: () => void;
+}) {
+  const label = person.following ? 'Takibi bırak' : invite;
   return <View style={s.row}>
     <Pressable accessibilityRole="button" accessibilityLabel={person.display_name + ' profili'} onPress={onOpen} style={({ pressed }) => [s.person, pressed && s.faded]}>
       <Photo name={person.display_name} imageKey={person.avatar_key} size={46} />
@@ -135,8 +127,8 @@ function PersonRow({ person, own, busy, onOpen, onFollow }: { person: FoundPerso
           {[person.username && '@' + person.username, person.department_name].filter(Boolean).join(' · ')}</Text>}
       </View>
     </Pressable>
-    {!own && <Pressable accessibilityRole="button" accessibilityLabel={`${person.display_name}: ${label}`} accessibilityState={{ disabled: busy }} disabled={busy}
-      hitSlop={6} onPress={onFollow} style={({ pressed }) => [s.follow, !person.following && s.primary, (pressed || busy) && s.faded]}>
+    {!own && <Pressable accessibilityRole="button" accessibilityLabel={`${person.display_name}: ${label}`}
+      hitSlop={6} onPress={onFollow} style={({ pressed }) => [s.follow, !person.following && s.primary, pressed && s.faded]}>
       <Text style={[type.label, !person.following && s.onPrimary]} numberOfLines={1}>{label}</Text>
     </Pressable>}
   </View>;

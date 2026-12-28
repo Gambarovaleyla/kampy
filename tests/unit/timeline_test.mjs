@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { applyPosts, applyProfile, applyReplies, applyTimeline, createToggle, feedRows, firstPosts, publish, subscribe, tracked, unwrap, withLike, withPage, withQuote, withRepost } from '../../src/mobile/timeline.ts';
+import { applyActivities, applyClub, applyPosts, applyProfile, applyReplies, applyTimeline, createChanges, createToggle, feedRows, firstPosts, publish, subscribe, tracked, unwrap, withLike, withPage, withQuote, withRepost } from '../../src/mobile/timeline.ts';
 
 const post = (id, extra = {}) => ({ id, author_id: '1', body: 'Metin ' + id, liked: false, like_count: 2, saved: false, pinned: false,
   reposted: false, repost_count: 0, is_repost: false, source: null, ...extra });
@@ -165,4 +165,44 @@ void toggle.set('e', false);
 sent[0].reject(new Error('offline'));
 assert.equal(await reverted, undefined);
 assert.deepEqual(shown.at(-1), ['e', false, undefined]);
+
+// A followed person changes at once and only once; the server's numbers win.
+const visited = { id: '7', following: false, follower_count: 4, following_count: 2, post_count: 0 };
+const follow = { type: 'follow', id: '7', following: true };
+const followed = applyProfile(visited, follow, '1');
+assert.deepEqual([followed.following, followed.follower_count, followed.following_count], [true, 5, 2]);
+assert.equal(applyProfile(followed, follow, '1'), followed);
+assert.equal(applyProfile(followed, { type: 'followed', profile: { ...visited, follower_count: 9 } }, '1').follower_count, 9);
+assert.equal(applyProfile(followed, { type: 'followed' }, '1'), followed);
+assert.equal(applyTimeline({ view: 'posts', posts: [], profile: visited }, follow).profile.follower_count, 5);
+
+// Clubs, events and offers change in every list that shows them.
+const club = { id: '3', following: false };
+const clubEvent = { type: 'club', id: '3', change: old => ({ ...old, following: true }) };
+assert.equal(applyClub(club, clubEvent).following, true);
+assert.equal(applyClub({ ...club, id: '4' }, clubEvent).following, false);
+const joined = { type: 'activity', id: '1', change: old => ({ ...old, participation: 'joined' }) };
+assert.deepEqual(applyActivities([{ id: '1' }, { id: '2' }], joined), [{ id: '1', participation: 'joined' }, { id: '2' }]);
+assert.equal(applyActivities(undefined, joined), undefined);
+assert.equal(applyTimeline(top, joined).events[0].participation, 'joined');
+assert.deepEqual(applyTimeline(top, { type: 'closed', id: '1' }).listings.map(row => row.id), ['2']);
+
+// Settings change at once, are sent one by one, and only the failed one drops out.
+const calls = [];
+const values = [];
+const changes = createChanges(change => { const job = deferred(); calls.push({ change, ...job }); return job.promise; }, value => values.push(value), (old, change) => ({ ...old, ...change }));
+const work = changes.add({ a: 0, b: 0 }, { a: 1 });
+assert.deepEqual(values.at(-1), { a: 1, b: 0 });
+assert.equal(await changes.add({ a: 1, b: 0 }, { b: 1 }), undefined);
+assert.deepEqual(values.at(-1), { a: 1, b: 1 });
+assert.equal(calls.length, 1);
+calls[0].reject(new Error('offline'));
+await tick();
+assert.deepEqual(values.at(-1), { a: 0, b: 1 });
+calls[1].resolve({ a: 0, b: 1 });
+await assert.rejects(work, /offline/);
+assert.deepEqual(values.at(-1), { a: 0, b: 1 });
+const third = changes.add({ a: 0, b: 1 }, { a: 2 });
+calls[2].resolve({ a: 2, b: 1 });
+assert.deepEqual(await third, { a: 2, b: 1 });
 console.log('Timeline checks passed.');

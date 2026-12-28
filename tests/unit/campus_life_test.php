@@ -172,7 +172,7 @@ check($rest['listings'][0]['display_name']==='Elif' && isset($rest['listings'][0
 check($feed(60)['events']===[] && $feed(60)['listings']===[],'another campus');
 foreach ([['following'=>'1'],['author'=>'2'],['club'=>'1'],['category'=>'general'],['view'=>'saved'],['tag'=>'x']] as $params) check(!isset($feed(3,$params)['events']),'other lists stay as they are');
 $db->exec("INSERT INTO blocked_users VALUES(3,1),(3,2)");
-check($feed(3)['listings']===[] && $feed(3)['events']===[],'blocked');
+check($feed(3)['listings']===[] && $ids($feed(3)['events'])===[$party,$walk],'blocked, but a club speaks for itself');
 $db->exec('DELETE FROM blocked_users');
 $api->closeListing($who(1),['id'=>$newest]);
 $api->cancelActivity($who(2),['activity_id'=>$party]);
@@ -266,7 +266,7 @@ $one = fn(int $user, string $event): array => $api->activities($who($user), only
 check(array_column($one(3,$id),'id')===[$id] && $one(60,$id)===[] && $one(3,'999999')===[] && $one(3,$id)[0]['can_send'],'one event');
 refused(fn()=>$one(3,'x'),'invalid_id');
 $db->exec("UPDATE activities SET members_only=1 WHERE id=$id");
-check(!$one(2,$id)[0]['can_send'],'an event for members is not sent around');
+check(!array_filter(array_merge($one(1,$id),$one(2,$id),$one(3,$id)),fn(array $row): bool => $row['can_send']),'an event for members is not sent around');
 $db->exec("UPDATE activities SET members_only=0 WHERE id=$id");
 $counts = fn(int $user): int => array_column($api->activities($who($user)),'comment_count','id')[$id];
 check($counts(3)===3 && $api->replies($who(1),['author'=>'1'])['replies']===[],'counted, and apart from the comments on posts');

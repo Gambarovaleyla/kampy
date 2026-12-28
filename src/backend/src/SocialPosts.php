@@ -50,7 +50,7 @@ trait SocialPosts
             ? "SELECT a.username AS value, a.display_name AS label FROM profiles a JOIN student_memberships m ON m.user_id = a.user_id"
                 . self::VISIBLE_MEMBER . self::CAN_MENTION . " AND a.username <> '' AND LOWER(a.username) LIKE ? ESCAPE '!' ORDER BY a.username LIMIT 6"
             : "SELECT t.tag AS value, COUNT(*) AS label FROM post_tags t JOIN posts p ON p.id = t.post_id
-                JOIN student_memberships m ON m.user_id = p.author_id AND m.university_id = p.university_id"
+                JOIN student_memberships m ON m.user_id = " . $this->speaker($viewer) . " AND m.university_id = p.university_id"
                 . self::VISIBLE_MEMBER . " AND p.removed_at IS NULL AND " . self::LIVE . $this->readable($viewer) . " AND t.tag LIKE ? ESCAPE '!'
                 GROUP BY t.tag ORDER BY COUNT(*) DESC, t.tag LIMIT 6";
         $query = $this->db->prepare($sql);
@@ -110,8 +110,8 @@ trait SocialPosts
             CASE WHEN cl.id IS NULL THEN a.username END AS username, media.storage_key AS image_key
             FROM posts p JOIN profiles a ON a.user_id = p.author_id LEFT JOIN campus_clubs cl ON cl.id = p.club_id
             LEFT JOIN post_media media ON media.post_id = p.id AND media.position = 0
-            JOIN student_memberships m ON m.user_id = p.author_id AND m.university_id = p.university_id"
-            . self::VISIBLE_MEMBER . " AND p.id IN ($marks) AND p.removed_at IS NULL AND (p.club_id IS NULL OR cl.approved_at IS NOT NULL) AND " . self::LIVE . $this->readable($viewer));
+            JOIN student_memberships m ON m.user_id = " . $this->speaker($viewer) . " AND m.university_id = p.university_id"
+            . self::VISIBLE_MEMBER . " AND p.id IN ($marks) AND p.removed_at IS NULL AND " . self::LIVE . $this->readable($viewer));
         $q->execute([...$this->scope($viewer), ...$ids]);
         return array_column($q->fetchAll(), null, 'id');
     }

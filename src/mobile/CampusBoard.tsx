@@ -1,9 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { ReactElement, ReactNode, useEffect, useState } from 'react';
+import React, { ReactElement, ReactNode, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Activity, api, Club, errorMessage, Listing, Person, User } from './api';
 import { MenuModal, MenuPanel, Option } from './BottomSheet';
-import { byDay, eventCategories, EventFilter, eventLook, eventTimes, matchesFilter, ownEvents, priceInKurus, roleLabels } from './campusLife';
+import { byDay, eventCategories, EventFilter, eventLook, eventTimes, hasBegun, matchesFilter, ownEvents, priceInKurus, roleLabels } from './campusLife';
 import { ClubAudience } from './ClubAudience';
 import { CategoryPicker, ChoiceRow } from './CategoryControls';
 import { ClubInvite } from './ClubApplication';
@@ -16,7 +16,8 @@ import { Photo, PhotoPreviews, pickPhotos } from './Photos';
 import { ReportForm, Sheet } from './ProfileLists';
 import { relativeTime } from './profileTools';
 import { colors, type } from './theme';
-import { publish, subscribe } from './timeline';
+import { closeListing, followClub, participate, withPendingClub, withPendingSeat } from './postStore';
+import { applyActivities, applyClub, PostEvent, publish, subscribe, tracked } from './timeline';
 
 export { EventCard };
 
@@ -47,10 +48,14 @@ type OpenClub = (club: { id: string; name: string }) => void;
 type Run = (action: () => Promise<unknown>) => void;
 type Load = { events: Activity[]; clubs: Club[]; items: Listing[] };
 
+const applyCampus = (data: Load, event: PostEvent): Load => ({
+  events: applyActivities(data.events, event), clubs: data.clubs.map(club => applyClub(club, event)),
+  items: event.type === 'closed' ? data.items.filter(item => item.id !== event.id) : data.items,
+});
+
 /** Loads one section of the campus and renews it after every change, also after one that was made somewhere else. */
 function useCampus(section: FeedSectionId, onError: (err: unknown) => void, revision = 0, mine = false) {
   const [data, setData] = useState<Load & { section: Section }>();
-  const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [refresh, reload] = useState(0);
@@ -64,33 +69,30 @@ function useCampus(section: FeedSectionId, onError: (err: unknown) => void, revi
     async function load(): Promise<Load> {
       if (section === 'events' || section === 'clubs') {
         const life = await api.campusLife(mine);
-        return { events: life.activities, clubs: life.clubs ?? [], items: [] };
+        return { events: life.activities.map(withPendingSeat), clubs: (life.clubs ?? []).map(withPendingClub), items: [] };
       }
       return { events: [], clubs: [], items: (await api.board(section)).items };
     }
-    load().then(next => { if (active) setData({ ...next, section }); })
+    tracked(load, applyCampus).then(next => { if (active) setData({ ...next, section }); })
       .catch(err => { if (active) { setFailure(errorMessage(err, 'Liste yüklenemedi.')); onError(err); } })
       .finally(() => { if (active) setRefreshing(false); });
     return () => { active = false; };
   }, [section, revision, refresh]);
-  useEffect(() => subscribe(event => { if (event.type === 'new') again(); }), []);
+  const rows = useRef(data);
+  rows.current = data;
+  useEffect(() => subscribe(event => {
+    if (event.type === 'new' || event.type === 'stale') again();
+    else if (event.type === 'club' || event.type === 'activity' || event.type === 'closed') {
+      setData(old => old && { ...old, ...applyCampus(old, event) });
+      // An event that was joined somewhere else belongs among one's own.
+      if (mine && event.type === 'activity' && event.saved && !rows.current?.events.some(row => row.id === event.id)) again();
+    }
+  }), [mine]);
   useReconnect(() => { if (failure) again(); });
 
   /** The feed and the page of the events show the same things. */
   const changed = () => publish({ type: 'new' });
-  async function work(action: () => Promise<unknown>) {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await action();
-      changed();
-    } catch (err) {
-      Alert.alert('İşlem tamamlanamadı', errorMessage(err, 'Tekrar dene.'));
-      onError(err);
-    } finally { setBusy(false); }
-  }
-  const run: Run = action => void work(action);
-  return { shown, busy, run, changed, failed: !!failure,
+  return { shown, changed, failed: !!failure,
     refreshControl: <RefreshControl refreshing={refreshing} tintColor={colors.primary} onRefresh={() => { setRefreshing(true); again(); }} />,
     problem: failure && <View style={s.pad}><ErrorMessage message={failure} /><Button label="Yenile" variant="secondary" onPress={again} /></View>,
     waiting: !shown && !failure && <ActivityIndicator color={colors.primary} style={s.pad} /> };
@@ -128,7 +130,7 @@ export function EventsPage(props: EventsProps & { revision: number; talk?: Event
 
 /** Every event of the campus under its day, with its own filter. New ones are made with the plus button in the tab bar. */
 function AllEvents({ user, revision, talk, endTalk, onError, openClub, onProfile, bottomSpace }: React.ComponentProps<typeof EventsPage>) {
-  const { shown, busy, run, changed, failed, refreshControl, problem, waiting } = useCampus('events', onError, revision);
+  const { shown, changed, failed, refreshControl, problem, waiting } = useCampus('events', onError, revision);
   const [filter, setFilter] = useState(noFilter);
   const [filtering, setFiltering] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -137,10 +139,11 @@ function AllEvents({ user, revision, talk, endTalk, onError, openClub, onProfile
   const all = shown?.events ?? [];
   const asked = talk && all.find(event => event.id === talk.id);
   const rows = all.filter(event => matchesFilter(event, filter) && matches(event.title, event.category, event.description, event.location, event.organizer));
+  const next = rows.find(event => !hasBegun(event));
   const chosen = [filter.time !== 'all' && eventTimes[filter.time], filter.category].filter(Boolean).join(' · ');
   return <>
-    {asked && <EventDetail key={asked.id + ':' + talk.comment} user={user} event={asked} focus={talk.comment} busy={busy} changed={changed} close={endTalk}
-      onProfile={id => { endTalk(); onProfile(id); }} toggle={join => run(() => api.participate(asked.id, join))} />}
+    {asked && <EventDetail key={asked.id + ':' + talk.comment} user={user} event={asked} focus={talk.comment} changed={changed} close={endTalk}
+      onProfile={id => { endTalk(); onProfile(id); }} toggle={join => participate(asked.id, join, onError)} />}
     {filtering && <FilterSheet value={filter} categories={[...new Set([...Object.values(eventCategories), ...all.map(event => event.category)])]} onChange={setFilter}
       close={() => setFiltering(false)} />}
     <SectionList style={s.list} contentContainerStyle={{ paddingBottom: bottomSpace }} sections={byDay(rows)} keyExtractor={event => event.id} stickySectionHeadersEnabled={false}
@@ -159,7 +162,7 @@ function AllEvents({ user, revision, talk, endTalk, onError, openClub, onProfile
         {problem}
       </>}
       renderSectionHeader={({ section: day }) => <Text style={s.day} accessibilityRole="header">{day.title}</Text>}
-      renderItem={({ item }) => <EventCard user={user} event={item} featured={item === rows[0]} busy={busy} openClub={openClub} onProfile={onProfile} changed={changed} toggle={join => run(() => api.participate(item.id, join))} />}
+      renderItem={({ item }) => <EventCard user={user} event={item} featured={item === next} openClub={openClub} onProfile={onProfile} changed={changed} toggle={join => participate(item.id, join, onError)} />}
       ListEmptyComponent={waiting || (failed ? undefined : all.length && !query ? <EmptyState icon="options-outline" title="Bu filtreye uyan etkinlik yok" description="Başka bir gün veya kategori dene.">
         <Button label="Tümünü göster" variant="secondary" onPress={() => setFilter(noFilter)} /></EmptyState> : shown && <Nothing section="events" query={query} />) || undefined} />
   </>;
@@ -167,11 +170,11 @@ function AllEvents({ user, revision, talk, endTalk, onError, openClub, onProfile
 
 /** The coming events the student takes part in or manages. */
 function MyEvents({ user, revision, onError, openClub, onProfile, bottomSpace }: EventsProps & { revision: number }) {
-  const { shown, busy, run, changed, failed, refreshControl, problem, waiting } = useCampus('events', onError, revision, true);
+  const { shown, changed, failed, refreshControl, problem, waiting } = useCampus('events', onError, revision, true);
   return <SectionList style={s.list} contentContainerStyle={{ paddingBottom: bottomSpace }} sections={ownEvents(shown?.events ?? [])} keyExtractor={event => event.id}
     stickySectionHeadersEnabled={false} refreshControl={refreshControl} ListHeaderComponent={<>{problem}</>}
     renderSectionHeader={({ section: part }) => <Text style={s.day} accessibilityRole="header">{part.title}</Text>}
-    renderItem={({ item }) => <EventCard user={user} featured event={item} busy={busy} openClub={openClub} onProfile={onProfile} changed={changed} toggle={join => run(() => api.participate(item.id, join))} />}
+    renderItem={({ item }) => <EventCard user={user} featured event={item} openClub={openClub} onProfile={onProfile} changed={changed} toggle={join => participate(item.id, join, onError)} />}
     ListEmptyComponent={waiting || (!failed && <EmptyState icon="calendar-clear-outline" title="Yaklaşan etkinliğin yok" description="Katıldığın ve düzenlediğin etkinlikler burada görünür." />) || undefined} />;
 }
 
@@ -180,7 +183,7 @@ export function FeedSection({ user, section, header, onError, message, openClub,
   user: User; section: FeedSectionId; header: ReactNode; bottomSpace: number; onError: (err: unknown) => void;
   openClub: OpenClub; onProfile: (id: string) => void; /** Missing for clubs, which do not write to students. */ message?: (person: Person) => void;
 }) {
-  const { shown, busy, run, changed, failed, refreshControl, problem, waiting } = useCampus(section, onError);
+  const { shown, changed, failed, refreshControl, problem, waiting } = useCampus(section, onError);
   const [query, search] = useState('');
   const [detail, setDetail] = useState<string>();
   const matches = finder(query);
@@ -191,7 +194,7 @@ export function FeedSection({ user, section, header, onError, message, openClub,
   let content: ReactElement | ReactElement[] | false | undefined;
   if (section === 'events') {
     content = events.map(event => <View key={event.id} style={s.event}>
-      <EventCard user={user} featured event={event} busy={busy} openClub={openClub} onProfile={onProfile} changed={changed} toggle={join => run(() => api.participate(event.id, join))} />
+      <EventCard user={user} featured event={event} openClub={openClub} onProfile={onProfile} changed={changed} toggle={join => participate(event.id, join, onError)} />
     </View>);
   } else if (section === 'clubs') {
     content = clubs.filter(club => matches(club.name, club.description)).map(club => <View key={club.id} style={s.row}>
@@ -204,9 +207,9 @@ export function FeedSection({ user, section, header, onError, message, openClub,
           <Text style={type.small}>{club.followers} takipçi{club.role ? ' · ' + roleLabels[club.role] : ''}</Text>
         </View>
       </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel={club.name + (club.following ? ' takibini bırak' : ' kulübünü takip et')} disabled={busy} hitSlop={4}
-        onPress={() => run(async () => { await api.followClub(club.id, !club.following); publish({ type: 'stale' }); })}
-        style={({ pressed }) => [s.pill, club.following && s.quiet, (pressed || busy) && s.faded]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={club.name + (club.following ? ' takibini bırak' : ' kulübünü takip et')} hitSlop={4}
+        onPress={() => followClub(club, onError)}
+        style={({ pressed }) => [s.pill, club.following && s.quiet, pressed && s.faded]}>
         <Text style={[type.label, !club.following && { color: colors.onPrimary }]}>{club.following ? 'Takipte' : 'Takip et'}</Text>
       </Pressable>
     </View>);
@@ -214,8 +217,8 @@ export function FeedSection({ user, section, header, onError, message, openClub,
     content = items.map(item => <ListingRow key={item.id} item={item} onPress={() => setDetail(item.id)} />);
   }
   return <>
-    {opened && <ListingDetail item={opened} mine={opened.author_id === user.id} busy={busy} close={() => setDetail(undefined)}
-      finish={() => run(() => api.closeListing(opened.id))}
+    {opened && <ListingDetail item={opened} mine={opened.author_id === user.id} close={() => setDetail(undefined)}
+      finish={() => closeListing(opened.id, onError)}
       message={message && (() => { setDetail(undefined); writeTo(opened, message); })} />}
     <ScrollView style={s.list} contentContainerStyle={{ paddingBottom: bottomSpace }} refreshControl={refreshControl} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
       {header}
@@ -247,27 +250,13 @@ function ListingRow({ item, onPress }: { item: Listing; onPress: () => void }) {
   </Pressable>;
 }
 
-/** An offer between the posts of the feed. `closed` takes it out of there. */
-export function FeedListing({ item, me, closed, message, onError }: {
-  item: Listing; me: string; closed: () => void; /** Missing for clubs, which do not write to students. */ message?: (person: Person) => void; onError: (err: unknown) => void;
+/** An offer between the posts of the feed. */
+export function FeedListing({ item, me, message, onError }: {
+  item: Listing; me: string; /** Missing for clubs, which do not write to students. */ message?: (person: Person) => void; onError: (err: unknown) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  async function finish() {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await api.closeListing(item.id);
-      setOpen(false);
-      closed();
-    } catch (err) {
-      setBusy(false);
-      Alert.alert('İşlem tamamlanamadı', errorMessage(err, 'Tekrar dene.'));
-      onError(err);
-    }
-  }
   return <>
-    {open && <ListingDetail item={item} mine={item.author_id === me} busy={busy} close={() => setOpen(false)} finish={() => void finish()}
+    {open && <ListingDetail item={item} mine={item.author_id === me} close={() => setOpen(false)} finish={() => closeListing(item.id, onError)}
       message={message && (() => { setOpen(false); writeTo(item, message); })} />}
     <ListingRow item={item} onPress={() => setOpen(true)} />
   </>;
@@ -350,8 +339,8 @@ function FilterSheet({ value, categories, onChange, close }: {
   </MenuPanel></MenuModal>;
 }
 
-function ListingDetail({ item, mine, busy, close, finish, message }: {
-  item: Listing; mine: boolean; busy: boolean; close: () => void; finish: () => void; message?: () => void;
+function ListingDetail({ item, mine, close, finish, message }: {
+  item: Listing; mine: boolean; close: () => void; finish: () => void; message?: () => void;
 }) {
   const section = item.price_kurus ? 'market' : 'study';
   const done = section === 'market' ? 'Satıldı' : 'İlanı kapat';
@@ -367,7 +356,7 @@ function ListingDetail({ item, mine, busy, close, finish, message }: {
       </View></View>
       {!mine && <Button variant="ghost" icon="flag-outline" label="İlanı şikâyet et" onPress={() => setReporting(true)} />}
     </ScrollView>
-    {(mine || message) && <View style={s.dock}>{mine ? <Button variant="secondary" label={done} loading={busy} onPress={() => Alert.alert(done + '?', 'Bu paylaşım listeden kalkacak.', [
+    {(mine || message) && <View style={s.dock}>{mine ? <Button variant="secondary" label={done} onPress={() => Alert.alert(done + '?', 'Bu paylaşım listeden kalkacak.', [
       { text: 'Vazgeç', style: 'cancel' }, { text: 'Onayla', onPress: finish },
     ])} /> : message && <Button label="Mesaj gönder" icon="chatbubble-outline" onPress={message} />}</View>}
   </Sheet>;

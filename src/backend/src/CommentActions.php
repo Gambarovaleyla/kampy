@@ -22,7 +22,7 @@ trait CommentActions
             LEFT JOIN campus_clubs cl ON cl.id = p.club_id
             JOIN student_memberships m ON m.user_id = c.author_id AND m.university_id = p.university_id'
             . self::VISIBLE_MEMBER . ' AND c.removed_at IS NULL AND p.removed_at IS NULL' . $this->readable($viewer) . '
-            AND p.author_id IN (SELECT m.user_id FROM student_memberships m' . self::VISIBLE_MEMBER . ')';
+            AND ' . $this->speaker($viewer) . ' IN (SELECT m.user_id FROM student_memberships m' . self::VISIBLE_MEMBER . ')';
     }
 
     // The same for the comments of an event. The event itself is checked by visibleActivity().

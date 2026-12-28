@@ -132,7 +132,7 @@ trait Places
     public function place(array $viewer, array $params): array
     {
         [$place] = $this->freshPlaces([$this->visiblePlace($viewer, $params['id'] ?? null)]);
-        $count = $this->db->prepare('SELECT COUNT(*) FROM posts p JOIN student_memberships m ON m.user_id = p.author_id AND m.university_id = p.university_id'
+        $count = $this->db->prepare('SELECT COUNT(*) FROM posts p JOIN student_memberships m ON m.user_id = ' . $this->speaker($viewer) . ' AND m.university_id = p.university_id'
             . self::VISIBLE_MEMBER . ' AND p.place_id = ? AND p.removed_at IS NULL AND ' . NotificationService::LIVE_POST . $this->readable($viewer));
         $count->execute([...$this->scope($viewer), $place['id']]);
         return ['place' => $this->placeRow($place, ($params['picture'] ?? '') === '1') + ['post_count' => (int) $count->fetchColumn()]];

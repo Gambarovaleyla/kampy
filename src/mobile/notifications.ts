@@ -1,4 +1,4 @@
-import type { CampusNotification } from './api';
+import type { CampusNotification, PreferenceChange, Preferences } from './api';
 
 export const headings = ['Bugün', 'Bu hafta', 'Daha eski'] as const;
 
@@ -43,6 +43,12 @@ const clubTypes = ['club_role', 'club_request', 'club_member'];
 
 const eventTypes = ['event_joined', 'event_changed', 'event_cancelled'];
 const talkTypes = ['event_comment', 'event_reply'];
+
+/** The settings as they will be after a change, to show them before the server answers. */
+export function withPreferences(old: Preferences, { notifications, pause_hours, ...rest }: PreferenceChange, now = Date.now()): Preferences {
+  return { ...old, ...rest, ...(notifications && old.notifications ? { notifications: { ...old.notifications, ...notifications } } : {}),
+    ...(pause_hours === undefined ? {} : { paused_until: pause_hours ? new Date(now + pause_hours * 3600000).toISOString() : null }) };
+}
 
 /** Where a row of the inbox leads. Several new followers lead to the own profile, which lists them. */
 export function rowTarget(item: CampusNotification): Target {

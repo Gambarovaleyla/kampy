@@ -1,4 +1,4 @@
-import type { Activity, Listing, Post, PostView, Reply, SocialProfile, Timeline } from './api';
+import type { Activity, Club, Listing, Post, PostView, Reply, SocialProfile, Timeline } from './api';
 import type { Category, QuestionState } from './categories';
 
 /** Something that happened to a post. Every mounted list applies it in place instead of reloading. */
@@ -7,9 +7,17 @@ export type PostEvent =
   /** `author` and `source` are set only while the post still counts towards their totals. A `source` means it was a quote. */
   | { type: 'remove'; id: string; author?: string; source?: string; /** Its time is over; the owner still has it in the archive. */ expired?: boolean }
   | { type: 'undo'; id: string; author: string }
-  | { type: 'pin'; id: string; author: string; pinned: boolean }
-  /** The reader followed or left someone. */
+  /** `saved` comes once the server knows it, so that a list may be loaded again. */
+  | { type: 'pin'; id: string; author: string; pinned: boolean; saved?: boolean }
+  /** The reader followed or left someone. It is shown before the server knows it. */
   | { type: 'follow'; id: string; following: boolean }
+  /** The server knows about a followed person or club. `profile` is that person, with the right numbers. */
+  | { type: 'followed'; profile?: SocialProfile }
+  | { type: 'club'; id: string; change: <T extends Club>(club: T) => T }
+  /** `saved` comes with the event as the server sees it. */
+  | { type: 'activity'; id: string; change: (event: Activity) => Activity; saved?: boolean }
+  /** An offer was closed. */
+  | { type: 'closed'; id: string }
   /** `change` returns nothing when the comment was deleted. */
   | { type: 'comment'; id: string; change: (reply: Reply) => Reply | undefined }
   | { type: 'commented'; reply: Reply }
@@ -102,10 +110,26 @@ export function applyReplies(replies: Reply[], event: PostEvent, author?: string
   }
 }
 
+/** Safe to repeat, like withLike. */
+export function withFollow<T extends { following: boolean; follower_count?: number }>(row: T, following: boolean): T {
+  if (row.following === following) return row;
+  return { ...row, following, ...(row.follower_count === undefined ? {} : { follower_count: Math.max(0, row.follower_count + (following ? 1 : -1)) }) };
+}
+
+export function applyActivities<T extends Activity[] | undefined>(events: T, event: PostEvent): T {
+  return (event.type === 'activity' ? events?.map(row => row.id === event.id ? event.change(row) : row) : events) as T;
+}
+
+export function applyClub<T extends Club>(club: T, event: PostEvent): T {
+  return event.type === 'club' && event.id === club.id ? event.change(club) : club;
+}
+
 export function applyProfile(profile: SocialProfile, event: PostEvent, me: string): SocialProfile {
   if ((event.type === 'remove' || event.type === 'undo') && event.author === profile.id) {
     return { ...profile, post_count: Math.max(0, profile.post_count - 1) };
   }
+  if (event.type === 'follow' && profile.id === event.id) return withFollow(profile, event.following);
+  if (event.type === 'followed' && profile.id === event.profile?.id) return event.profile;
   if (event.type === 'follow' && profile.id === me) {
     return { ...profile, following_count: Math.max(0, profile.following_count + (event.following ? 1 : -1)) };
   }
@@ -125,7 +149,10 @@ export function applyTimeline(timeline: Timeline, event: PostEvent): Timeline {
     ...timeline,
     // A new category or an accepted answer can move a post out of a filtered list.
     posts: category && event.type === 'patch' ? posts.filter(post => post.id !== event.id || inCategory(post, category, state)) : posts,
-    profile: fewer ? { ...profile, post_count: Math.max(0, profile.post_count - 1) } : profile,
+    profile: fewer ? { ...profile, post_count: Math.max(0, profile.post_count - 1) }
+      : event.type === 'follow' && profile?.id === event.id ? withFollow(profile, event.following) : profile,
+    events: applyActivities(timeline.events, event),
+    listings: event.type === 'closed' ? timeline.listings?.filter(item => item.id !== event.id) : timeline.listings,
   };
 }
 
@@ -203,6 +230,33 @@ export function createToggle<R>(send: (id: string, value: boolean) => Promise<R>
       }
       jobs.delete(id);
       show(id, saved, last);
+      return saved;
+    },
+  };
+}
+
+/**
+ * Shows changed settings at once and sends them one after the other. A change that fails drops out again and the others stay.
+ * `add` resolves to the saved value, or to nothing when an earlier change is already doing the work.
+ */
+export function createChanges<T, C>(send: (change: C) => Promise<T>, show: (value: T) => void, merge: (value: T, change: C) => T) {
+  const queue: C[] = [];
+  let saved: T;
+  return {
+    async add(now: T, change: C): Promise<T | undefined> {
+      const idle = !queue.length;
+      if (idle) saved = now;
+      queue.push(change);
+      show(queue.reduce(merge, saved));
+      if (!idle) return;
+      const failures: unknown[] = [];
+      while (queue.length) {
+        try { saved = await send(queue[0]); }
+        catch (error) { failures.push(error); }
+        queue.shift();
+        show(queue.reduce(merge, saved));
+      }
+      if (failures.length) throw failures[0];
       return saved;
     },
   };

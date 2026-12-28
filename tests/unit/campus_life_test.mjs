@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { accountStep, byDay, clubDraftProblem, findUniversities, dayTitle, eventCategories, eventLook, matchesFilter, monthDays, managesPage, offerFacts, ownEvents, startTime, priceInKurus, participationAction } from '../../src/mobile/campusLife.ts';
+import { accountStep, byDay, clubDraftProblem, findUniversities, dayTitle, eventCategories, eventLook, hasBegun, isGone, matchesFilter, monthDays, managesPage, offerFacts, ownEvents, startTime, priceInKurus, participationAction, withClubFollow, withParticipation } from '../../src/mobile/campusLife.ts';
 
 assert.equal(startTime('29.02.2028 19:30'), new Date(2028, 1, 29, 19, 30).toISOString().replace('.000Z','Z'));
 for (const text of ['29.02.2027 19:30','12.12.2027 25:10','14.03.2027','']) assert.equal(startTime(text),undefined);
@@ -13,6 +13,10 @@ const full = { capacity: 1, participant_count: 1 };
 assert.deepEqual(participationAction(full),{join:true,label:'Bekleme listesine gir'});
 assert.equal(participationAction({...full,capacity:null}).label,'Katıl');
 for (const participation of ['joined','waitlisted']) assert.equal(participationAction({...full,participation}).join,false);
+const walk = { starts_at: '2027-03-14T10:00:00Z' };
+const after = hours => Date.parse(walk.starts_at) + hours * 3600000;
+assert.deepEqual([-1, 0, 5].map(hours => [hasBegun(walk, after(hours)), isGone(walk, after(hours))]), [[false, false], [true, false], [true, false]]);
+assert.equal(isGone(walk, after(6)), true);
 const draft = { name: 'Kamp', description: 'Yürüyüş', note: 'Danışman' };
 assert.equal(clubDraftProblem(draft), undefined);
 for (const change of [{ name: ' ab ' }, { description: ' ' }, { note: '' }]) assert.ok(clubDraftProblem({ ...draft, ...change }));
@@ -54,4 +58,22 @@ assert.deepEqual([monthDays(2028, 1).filter(Boolean).length, monthDays(2026, 11)
 for (const [key, label] of Object.entries(eventCategories)) assert.equal(eventLook(key), eventLook(label));
 assert.equal(new Set(Object.keys(eventCategories).map(key => eventLook(key).icon)).size, 10);
 assert.equal(eventLook('Bilinmeyen').icon, 'sparkles');
+
+// The buttons of clubs and events change before the server answers. Repeating a change moves no number twice.
+const society = { following: false, followers: 0 };
+const fan = withClubFollow(society, true);
+assert.deepEqual(fan, { following: true, followers: 1 });
+assert.equal(withClubFollow(fan, true), fan);
+assert.deepEqual(withClubFollow(fan, false), society);
+const event = { capacity: 2, participant_count: 1, participation: null };
+const going = withParticipation(event, true);
+assert.deepEqual([going.participation, going.participant_count], ['joined', 2]);
+assert.equal(withParticipation(going, true), going);
+assert.deepEqual(withParticipation(going, false), event);
+const queued = withParticipation({ ...event, participant_count: 2 }, true);
+assert.deepEqual([queued.participation, queued.participant_count], ['waitlisted', 2]);
+assert.equal(withParticipation(queued, false).participant_count, 2);
+// Someone else took the last seat first.
+assert.deepEqual(withParticipation(going, true, 'waitlisted'), { ...event, participation: 'waitlisted' });
+assert.equal(withParticipation({ ...event, capacity: null, participant_count: 50 }, true).participation, 'joined');
 console.log('Campus life mobile checks passed.');

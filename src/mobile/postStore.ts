@@ -1,7 +1,8 @@
 import { Alert } from 'react-native';
-import { api, ApiError, errorMessage, Post, Reply, serverNow, sessionEnded } from './api';
+import { Activity, api, ApiError, Club, errorMessage, Post, Reply, serverNow, sessionEnded } from './api';
+import { withClubFollow, withParticipation } from './campusLife';
 import { createExpiry } from './expiry';
-import { createToggle, eachPost, publish, subscribe, withLike, withRepost } from './timeline';
+import { createToggle, eachPost, publish, subscribe, withFollow, withLike, withRepost } from './timeline';
 
 const likes = createToggle((id, value) => api.like(id, value), (id, liked, saved) => publish({
   type: 'patch', id, change: post => withLike(post, liked, saved?.result.like_count), leaves: saved && !liked ? 'liked' : undefined,
@@ -64,5 +65,89 @@ export function react(post: Post, action: 'like' | 'save', onSessionChanged: () 
     if (!sessionEnded(error)) {
       Alert.alert(action === 'like' ? 'Beğeni kaydedilemedi' : 'Kaydetme tamamlanamadı', errorMessage(error, 'Tekrar dene.'));
     }
+  });
+}
+
+type OnError = (error: unknown) => void;
+function report(title: string, error: unknown, onError?: OnError) {
+  onError?.(error);
+  if (!sessionEnded(error)) Alert.alert(title, errorMessage(error, 'Tekrar dene.'));
+}
+
+// The number of people one follows moves with every event, so the same choice is told only once.
+const told = new Map<string, boolean>();
+const follows = createToggle((id, value) => api.follow(id, value), (id, following, saved) => {
+  if (told.get(id) !== following) {
+    told.set(id, following);
+    publish({ type: 'follow', id, following });
+  }
+  if (saved) publish({ type: 'followed', profile: saved.result });
+});
+
+/** Keeps a tap that is still being sent visible on a freshly loaded person. */
+export function withPendingFollow<T extends { id: string; following: boolean; follower_count?: number }>(person: T): T {
+  return withFollow(person, follows.pending(person.id) ?? person.following);
+}
+
+export function followPerson(person: { id: string; following: boolean }, onError?: OnError) {
+  follows.set(person.id, !person.following).catch(error => report('İşlem tamamlanamadı', error, onError))
+    .finally(() => { if (follows.pending(person.id) === undefined) told.delete(person.id); });
+}
+
+const clubFollows = createToggle((id, value) => api.followClub(id, value), (id, following, saved) => {
+  publish({ type: 'club', id, change: club => withClubFollow(club, following) });
+  if (saved) publish({ type: 'followed' });
+});
+
+export function followClub(club: Club, onError?: OnError) {
+  clubFollows.set(club.id, !club.following).catch(error => report('İşlem tamamlanamadı', error, onError));
+}
+
+const memberships = createToggle((id, value) => api.joinClub(id, value), (id, join, saved) => publish({
+  type: 'club', id, change: club => ({ ...club, membership: saved ? saved.result : join ? 'pending' : null }),
+}));
+
+/** Asks to become a member, or takes the request or the membership back. */
+export function joinClub(club: Club, join: boolean) {
+  const { membership } = club;
+  memberships.set(club.id, join).then(saved => {
+    // What was only for the members leaves the lists.
+    if (saved === false) publish({ type: 'stale' });
+  }).catch(error => {
+    publish({ type: 'club', id: club.id, change: old => ({ ...old, membership }) });
+    report('İşlem tamamlanamadı', error);
+  });
+}
+
+export function withPendingClub<T extends Club>(club: T): T {
+  const join = memberships.pending(club.id);
+  const next = withClubFollow(club, clubFollows.pending(club.id) ?? club.following);
+  return join === undefined || join === !!next.membership ? next : { ...next, membership: join ? 'pending' : null };
+}
+
+const seats = createToggle((id, value) => api.participate(id, value), (id, join, saved) => publish({
+  type: 'activity', id, change: event => withParticipation(event, join, saved?.result.participation),
+}));
+
+export function withPendingSeat(event: Activity): Activity {
+  const join = seats.pending(event.id);
+  return join === undefined ? event : withParticipation(event, join);
+}
+
+export function participate(id: string, join: boolean, onError?: OnError) {
+  seats.set(id, join).catch(error => report('İşlem tamamlanamadı', error, onError)).then(async () => {
+    if (seats.pending(id) !== undefined) return;
+    // Others may have joined or left in the meantime.
+    const fresh = await api.activity(id);
+    if (fresh && seats.pending(id) === undefined) publish({ type: 'activity', id, change: () => fresh, saved: true });
+  }).catch(() => { /* The list brings the right numbers with its next load. */ });
+}
+
+export function closeListing(id: string, onError?: OnError) {
+  publish({ type: 'closed', id });
+  api.closeListing(id).catch(error => {
+    // The lists take it back with their next load.
+    publish({ type: 'new' });
+    report('İlan kapatılamadı', error, onError);
   });
 }

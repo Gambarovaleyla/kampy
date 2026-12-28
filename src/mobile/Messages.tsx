@@ -6,7 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { api, ApiError, Conversation, errorMessage, Message, MuteHours, Person, User } from './api';
 import { MenuModal, MenuPanel, Option } from './BottomSheet';
 import { dayTitle, eventLook } from './campusLife';
-import { dayLabel, endsGroup, mergeChats, mergeMessages, pollDelay, seen, summary, withRemoved } from './chat';
+import { dayLabel, endsGroup, mergeChats, mergeMessages, pollDelay, seen, summary, withRemoved, withRestored } from './chat';
 import { BackButton, Button, EmptyState, ErrorMessage } from './components';
 import { useReconnect } from './ConnectionBar';
 import { EventById } from './EventCard';
@@ -164,7 +164,9 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
   const [request, setRequest] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [muted, setMuted] = useState<boolean>();
-  const [answering, setAnswering] = useState(false);
+  // While a choice is being sent, the regular load does not know it yet.
+  const choosing = useRef(0);
+  const choices = useRef(0);
   const [report, setReport] = useState<{ message?: string }>();
   const mounted = useRef(true);
   const activity = useRef(Date.now());
@@ -183,6 +185,7 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
   }
 
   async function load() {
+    const chosenBefore = choices.current;
     try {
       const page = await api.messages(person.id);
       if (!mounted.current) return;
@@ -191,9 +194,11 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
       show(next);
       setOpen(page.can_message);
       setReadId(page.read_id);
-      setRequest(!!page.request);
+      if (!choosing.current && chosenBefore === choices.current) {
+        setRequest(!!page.request);
+        setMuted(page.muted);
+      }
       setWaiting(!!page.waiting);
-      setMuted(page.muted);
       setError(null);
     } catch (e) { failed(e, 'Mesajlar yüklenemedi.'); }
   }
@@ -260,11 +265,14 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
   }
 
   async function remove(message: Message) {
-    try {
-      await api.deleteMessage(message.id);
-      show(withRemoved(shown.current, message.id));
-      setAnswer(chosen => chosen?.id === message.id ? undefined : chosen);
-    } catch (e) { failed(e, 'Mesaj silinemedi.'); }
+    const before = shown.current;
+    show(withRemoved(before, message.id));
+    setAnswer(chosen => chosen?.id === message.id ? undefined : chosen);
+    try { await api.deleteMessage(message.id); }
+    catch (e) {
+      if (mounted.current) show(withRestored(shown.current, before, message.id));
+      failed(e, 'Mesaj silinemedi.');
+    }
   }
 
   function confirm(title: string, detail: string, label: string, action: () => void) {
@@ -276,23 +284,22 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
     catch (e) { failed(e, 'Sohbet silinemedi.'); }
   }
 
-  async function accept() {
-    if (answering) return;
-    setAnswering(true);
-    try {
-      onUnread(await api.acceptChat(person.id));
-      if (mounted.current) setRequest(false);
-    } catch (e) { failed(e, 'İstek kabul edilemedi.'); }
-    finally { if (mounted.current) setAnswering(false); }
+  /** Shows a choice about this chat at once and takes it back when it could not be saved. */
+  async function choose(show: () => void, send: () => Promise<number>, back: () => void, fallback: string) {
+    choosing.current++;
+    choices.current++;
+    show();
+    try { onUnread(await send()); }
+    catch (e) {
+      if (mounted.current) back();
+      failed(e, fallback);
+    } finally { choosing.current--; }
   }
+  const accept = () => choose(() => setRequest(false), () => api.acceptChat(person.id), () => setRequest(true), 'İstek kabul edilemedi.');
 
   async function mute(hours: MuteHours) {
     dismiss();
-    try {
-      const next = await api.muteChat(person.id, hours);
-      onUnread(next.unread_messages);
-      if (mounted.current) setMuted(next.muted);
-    } catch (e) { failed(e, 'Bildirim ayarı kaydedilemedi.'); }
+    await choose(() => setMuted(hours !== 0), async () => (await api.muteChat(person.id, hours)).unread_messages, () => setMuted(muted), 'Bildirim ayarı kaydedilemedi.');
   }
 
   const askBlock = () => confirm('Hesabı engelle?',
@@ -417,8 +424,8 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
         <Text style={type.label}>{person.display_name} sana yazmak istiyor</Text>
         <Text style={type.small}>Kabul edene kadar mesajını okuduğunu göremez.</Text>
         <View style={s.choices}>
-          <View style={s.main}><Button variant="secondary" label="Sil" disabled={answering} onPress={askClear} /></View>
-          <View style={s.main}><Button label="Kabul et" loading={answering} onPress={() => void accept()} /></View>
+          <View style={s.main}><Button variant="secondary" label="Sil" onPress={askClear} /></View>
+          <View style={s.main}><Button label="Kabul et" onPress={() => void accept()} /></View>
         </View>
         <Pressable accessibilityRole="button" onPress={askBlock} style={s.block}><Text style={[type.label, { color: colors.danger }]}>Engelle</Text></Pressable>
       </View> : open ? <View style={s.write}>

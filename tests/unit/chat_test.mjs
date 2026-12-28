@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { dayLabel, endsGroup, mergeChats, mergeMessages, newerId, pollDelay, seen, summary, withRemoved } from '../../src/mobile/chat.ts';
+import { dayLabel, endsGroup, mergeChats, mergeMessages, newerId, pollDelay, seen, summary, withRemoved, withRestored } from '../../src/mobile/chat.ts';
 
 const row = (id, extra = {}) => ({ id: String(id), mine: false, body: 'm' + id, removed: false, created_at: '2026-12-24T10:00:00Z', ...extra });
 const ids = rows => rows.map(item => item.id);
@@ -48,4 +48,10 @@ assert.ok(!endsGroup(row(1), row(2, { created_at: '2026-12-24T10:04:00Z' })));
 assert.ok(endsGroup(row(1), row(2, { created_at: '2026-12-24T10:05:00Z' })));
 assert.ok(endsGroup(row(1), row(2, { mine: true })));
 assert.ok(pollDelay(0) < pollDelay(60000) && pollDelay(60000) < pollDelay(600000));
+
+// A deletion that could not be saved comes back, also inside its answers, and newer messages stay.
+const talk = [row(2, { reply_to: row(1) }), row(1)];
+const without = [row(3), ...withRemoved(talk, '1')];
+assert.equal(without[2].removed, true);
+assert.deepEqual(withRestored(without, talk, '1'), [row(3), ...talk]);
 console.log('Chat order, gaps, deletions, dates and refresh pace checks passed.');

@@ -197,7 +197,7 @@ trait Clubs
             try {
                 $this->participate($student, ['activity_id' => (string) $activity, 'join' => false]);
             } catch (ApiError) {
-                // Already gone, or its organizer and the student have blocked each other.
+                // Already gone.
             }
         }
     }

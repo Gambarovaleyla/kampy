@@ -125,13 +125,16 @@ export function People({ author, list, onProfile, bottomSpace, target, event, em
 }) {
   const [revision, setRevision] = useState(0);
   const blocked = list === 'blocked';
+  // The button goes away at once, the row with the next load.
+  const [freed, setFreed] = useState<string[]>([]);
   async function unblock(id: string) {
+    setFreed(old => [...old, id]);
     try {
       await api.block(id, false);
       publish({ type: 'stale' });
       setRevision(v => v + 1);
     }
-    catch (err) { Alert.alert('Engel kaldırılamadı', errorMessage(err, 'Tekrar dene.')); }
+    catch (err) { setFreed(old => old.filter(row => row !== id)); Alert.alert('Engel kaldırılamadı', errorMessage(err, 'Tekrar dene.')); }
   }
   return <Pages<Person> bottomSpace={bottomSpace} revision={revision} empty={blocked ? 'Engellediğin hesap yok.' : empty}
     fetchPage={async before => {
@@ -144,7 +147,7 @@ export function People({ author, list, onProfile, bottomSpace, target, event, em
         <Text style={type.label}>{item.display_name}</Text>
         {item.username && <Text style={type.small}>@{item.username}</Text>}
       </View>
-      {blocked && <Button variant="secondary" label="Engeli kaldır" onPress={() => void unblock(item.id)} />}
+      {blocked && !freed.includes(item.id) && <Button variant="secondary" label="Engeli kaldır" onPress={() => void unblock(item.id)} />}
     </Pressable>} />;
 }
 
@@ -153,13 +156,18 @@ type CommentChange = 'accept' | 'edit' | 'delete' | 'pin';
 /** The label changes at once in every list; which comment was chosen before comes with the next load. */
 async function acceptAnswer(item: Reply) {
   const accepted = !item.accepted;
-  await api.acceptComment(item.id, accepted);
-  publish({ type: 'comment', id: item.id, change: reply => ({ ...reply, accepted }) });
-  publish({ type: 'patch', id: item.post_id, change: post => ({ ...post, solved: accepted }) });
+  const show = (value: boolean) => {
+    publish({ type: 'comment', id: item.id, change: reply => ({ ...reply, accepted: value }) });
+    publish({ type: 'patch', id: item.post_id, change: post => ({ ...post, solved: value }) });
+  };
+  show(accepted);
+  try { await api.acceptComment(item.id, accepted); }
+  catch (e) { show(!accepted); throw e; }
 }
 
-function CommentMenu({ item, own, owner, question, event, close, changed }: {
+function CommentMenu({ item, own, owner, question, event, close, changed, renew }: {
   item: Reply; own: boolean; owner: boolean; question: boolean; event: boolean; close: () => void; changed: (action: CommentChange) => void;
+  /** Loads the comments again after a change that the server refused. */ renew: () => void;
 }) {
   const [mode, setMode] = useState<'menu' | 'edit' | 'report'>('menu');
   const [body, setBody] = useState(item.body);
@@ -170,22 +178,30 @@ function CommentMenu({ item, own, owner, question, event, close, changed }: {
     accept: item.accepted ? 'Doğru cevap seçimini kaldır' : 'Doğru cevap seç',
     pin: item.pinned ? 'Sabitlemeyi kaldır' : 'Yorumu sabitle',
   };
-  async function apply(action: CommentChange) {
+  /** Closes the menu and shows the change at once. */
+  async function quick(action: 'accept' | 'pin' | 'delete') {
+    close();
+    try {
+      if (action === 'accept') await acceptAnswer(item);
+      else {
+        publish({ type: 'comment', id: item.id, change: reply => action === 'delete' ? undefined : { ...reply, pinned: !item.pinned } });
+        await (action === 'pin' ? api.pinComment(item.id, !item.pinned) : api.deleteComment(item.id));
+      }
+      changed(action);
+    } catch (e) {
+      renew();
+      Alert.alert('İşlem tamamlanamadı', errorMessage(e, 'Tekrar dene.'));
+    }
+  }
+  async function saveEdit() {
     setBusy(true);
     setError(null);
     try {
-      if (action === 'accept') {
-        await acceptAnswer(item);
-        changed(action);
-        return;
-      }
-      if (action === 'edit') await api.editComment(item.id, body.trim());
-      else if (action === 'pin') await api.pinComment(item.id, !item.pinned);
-      else await api.deleteComment(item.id);
+      await api.editComment(item.id, body.trim());
       const edited_at = new Date().toISOString();
-      publish({ type: 'comment', id: item.id, change: reply => action === 'delete' ? undefined
-        : action === 'edit' ? { ...reply, body: body.trim(), edited_at } : { ...reply, pinned: !item.pinned } });
-      changed(action);
+      publish({ type: 'comment', id: item.id, change: reply => ({ ...reply, body: body.trim(), edited_at }) });
+      close();
+      changed('edit');
     } catch (e) { setError(errorMessage(e, 'İşlem tamamlanamadı.')); }
     finally { setBusy(false); }
   }
@@ -195,8 +211,8 @@ function CommentMenu({ item, own, owner, question, event, close, changed }: {
       {commentActions(own, owner, question, event).map(action => <Option key={action} icon={commentIcons[action]} label={labels[action]} disabled={busy}
         danger={action === 'delete' || action === 'report'} onPress={() => {
           if (action === 'delete') Alert.alert('Yorumu sil?', 'Yorum kaldırılacak. Altındaki yanıtlar kalacak.',
-            deleteButtons(() => void apply('delete')));
-          else if (action === 'pin' || action === 'accept') void apply(action);
+            deleteButtons(() => void quick('delete')));
+          else if (action === 'pin' || action === 'accept') void quick(action);
           else setMode(action);
         }} />)}
       <ErrorMessage message={error} />
@@ -208,7 +224,7 @@ function CommentMenu({ item, own, owner, question, event, close, changed }: {
         <TextInput accessibilityLabel="Yorum metni" multiline autoFocus editable={!busy} maxLength={1000}
           value={body} onChangeText={setBody} style={[type.body, s.input]} />
         <Button label="Değişiklikleri kaydet" loading={busy} disabled={!body.trim() || body.trim() === item.body}
-          onPress={() => void apply('edit')} />
+          onPress={() => void saveEdit()} />
         <ErrorMessage message={error} />
       </View>}
     </SheetPage>
@@ -441,16 +457,14 @@ export function Replies({ target, post, event, me, write = false, answer, focus,
     {tag && onOpen && <TagSheet tag={tag} close={() => setTag(undefined)} open={onOpen} />}
     {likers && <Likers target={{ comment_id: likers }} close={() => setLikers(undefined)} onProfile={onProfile} />}
     {menu && <CommentMenu item={menu} own={me?.id === menu.author_id} owner={event ? !!event.can_edit : !!me && me.id === (post?.author_id ?? menu.post_author?.id)} event={!!event}
-      question={post?.category === 'question'} close={() => setMenu(undefined)} changed={action => {
+      question={post?.category === 'question'} close={() => setMenu(undefined)} renew={reload} changed={action => {
         if (!post && !event) {
           // Everything on screen is already updated, so the list keeps its place.
-          setMenu(undefined);
           if (action === 'delete') publish({ type: 'patch', id: menu.post_id,
             change: old => ({ ...old, comment_count: Math.max(0, old.comment_count - 1), solved: menu.accepted ? false : old.solved }) });
           return;
         }
         if (action === 'delete' && parent?.id === menu.id) setParent(undefined);
-        setMenu(undefined);
         reload();
       }} />}
     <Pages<Reply> lead={focused === 'gone' ? undefined : focused} added={added.filter(item => !item.root_id)} onRefresh={() => { setThreads({}); onRefresh?.(); }} bottomSpace={bottomSpace} header={top} revision={revision} place={place} visible={visible}
