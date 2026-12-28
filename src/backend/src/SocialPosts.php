@@ -18,6 +18,25 @@ trait SocialPosts
         return $value;
     }
 
+    /** Who sees a post. */
+    private function visibility(mixed $value): string
+    {
+        if (!in_array($value, self::VISIBILITIES, true)) throw new ApiError(422, 'invalid_visibility', 'Gönderiyi kimlerin göreceğini seç.');
+        return $value;
+    }
+
+    /** Also for a post that was already published. What a club shares has its own choice. */
+    public function setVisibility(array $viewer, array $input): array
+    {
+        $id = $this->ownedPost($viewer, $input);
+        $visible = $this->visibility($input['visible_to'] ?? null);
+        $query = $this->db->prepare('UPDATE posts SET visible_to = ? WHERE id = ? AND author_id = ? AND is_repost = 0 AND club_id IS NULL AND removed_at IS NULL');
+        $query->execute([$visible, $id, $viewer['id']]);
+        $post = $this->post($viewer, ['post_id' => $id])['post'];
+        if ($post['visible_to'] !== $visible) throw new ApiError(422, 'invalid_visibility', 'Bu gönderinin görünürlüğü değiştirilemez.');
+        return array_intersect_key($post, array_flip(['visible_to', 'can_repost', 'can_quote']));
+    }
+
     private function indexText(array $viewer, string $id, string $body): void
     {
         $this->db->prepare('DELETE FROM post_tags WHERE post_id = ?')->execute([$id]);
@@ -131,7 +150,7 @@ trait SocialPosts
         foreach ($posts as &$post) {
             foreach (['repost', 'quote'] as $action) {
                 $rule = $post[$action . '_audience'];
-                $post['can_' . $action] = !$post['is_repost'] && !$post['archived'] && !$post['members_only'] && (
+                $post['can_' . $action] = !$post['is_repost'] && !$post['archived'] && !$post['members_only'] && $post['visible_to'] === 'everyone' && (
                     $post['author_id'] === (string) $viewer['id'] || $rule === 'everyone'
                     || ($rule === 'followers' && $post['follows_author']))
                     // Everything a club writes is an announcement of its own.

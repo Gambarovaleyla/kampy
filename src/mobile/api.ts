@@ -72,6 +72,8 @@ export type PreferenceChange = Partial<Omit<Preferences, 'notifications' | 'paus
   notifications?: Partial<Record<NotificationKind, NotificationAudience>>; pause_hours?: 0 | 1 | 8 | 24;
 };
 export type Message = { id: string; mine: boolean; body: string | null; removed: boolean; created_at: string;
+  /** Who wrote it, in a group only. */
+  sender?: Pick<Person, 'id' | 'display_name' | 'avatar_key'>;
   /** From here on missing on servers that only know text. */
   image_key?: string | null; post_id?: string | null;
   /** Null although there is a `post_id`: the post is gone, or not for this reader. */
@@ -82,6 +84,13 @@ export type Message = { id: string; mine: boolean; body: string | null; removed:
 export type Shared = { post_id: string } | { activity_id: string };
 export type MessageExtras = { image?: string; reply_to?: string } & Partial<{ post_id: string; activity_id: string }>;
 export type Conversation = { person: Person; last: Message; unread_count: number; /** Missing on servers without muting. */ muted?: boolean };
+/** A club as the name of its group. */
+export type ClubGroup = { id: string; name: string; image_key: string | null };
+export type GroupChat = { club: ClubGroup; /** Null until someone writes. */ last: Message | null; unread_count: number; muted: boolean; joined_at: string };
+/** One student, or the group of a club. */
+export type ChatWith = { person: Person; club?: undefined } | { club: ClubGroup; person?: undefined };
+/** How the server is told about it. */
+export type ChatTo = { user_id: string } | { club_id: string };
 /** How long a chat stays silent: hours, null without an end, 0 to hear from it again. */
 export type MuteHours = 0 | 8 | 168 | null;
 export type Collection = { id: string; name: string; /** The newest photo in it. */ image_key: string | null; /** Whether it holds the post that was asked about. */ added: boolean };
@@ -128,6 +137,8 @@ export type Timeline = {
   quotes?: string | null;
   /** The hours that can be chosen for a new post. Missing on servers without timed posts. */
   durations?: number[];
+  /** Who can be chosen to see a post. Missing on servers where everyone sees it. */
+  visibilities?: Visibility[];
   /** The place of this list, null in other lists. Missing on servers without places. */
   place?: string | null;
   /** Only in the feed of the whole campus: the upcoming events and the open offers published between its posts. Missing on older servers. */
@@ -139,6 +150,8 @@ export type Timeline = {
 export type Mix = { seed: string; skip: string[] };
 export type LikeTarget = { post_id: string } | { comment_id: string };
 export type Audience = 'everyone' | 'following' | 'followers' | 'mentioned' | 'closed';
+/** Who sees a post. */
+export type Visibility = 'everyone' | 'followers' | 'me';
 export type FoundPerson = Person & Pick<User, 'department_name'> & { following: boolean };
 export type FoundTag = { tag: string; post_count: number };
 export type Found = { people: FoundPerson[]; tags: FoundTag[] };
@@ -159,7 +172,9 @@ export type Post = {
   /** The place page behind `location`. Null when the name is only text. */
   place_id?: string | null; mentions: Record<string, string>; watching: boolean; audience: Audience; can_reply: boolean;
   can_repost: boolean; can_quote: boolean; repost_count: number; reposted: boolean; is_repost: boolean; has_source: boolean;
-  source: Pick<Post, 'id' | 'body' | 'display_name' | 'username' | 'image_key'> | null;
+  source: Pick<Post, 'id' | 'body' | 'display_name' | 'username' | 'image_key' | 'reported'> | null;
+  /** Set here and not by the server: the reader just reported it, and it is hidden until the next load leaves it out. */
+  reported?: boolean;
   /** Missing on servers without categories. `item_status` belongs to lost items only. */
   category?: Category; solved?: boolean; item_status?: ItemStatus | null;
   /** How many of `repost_count` are quotes. Missing on servers that cannot list them. */
@@ -167,9 +182,11 @@ export type Post = {
   /** When a timed post disappears. Missing on servers without timed posts. */
   expires_at?: string | null;
   /** The club this post speaks for, whose name and logo it carries. `role` and `by`, the author, are only there for its team. */
-  club?: { id: string; role: ClubRole | null; by: string | null } | null;
+  club?: { id: string; role: ClubRole | null; /** The student of the team who wrote it. */ by: string | null; /** Missing on servers that name the writer only to the team. */ by_id?: string | null } | null;
   /** Only the members and the team of the club see it. */
   members_only?: boolean;
+  /** Missing on servers where everyone sees every post. */
+  visible_to?: Visibility;
   /** Only on reposts, and missing on servers that do not send it yet. */
   original?: Post | null;
   image_keys: string[]; comment_count: number; comments_closed: boolean; archived: boolean; edited_at: string | null; avatar_key: string | null; image_key: string | null; saved: boolean; pinned: boolean;
@@ -193,10 +210,16 @@ export type Activity = {
 };
 export type ClubRole = 'president' | 'manager' | 'editor';
 /** `role` is missing on servers without club pages. */
-export type Club = { id: string; name: string; description: string; following: boolean; followers: number; mine: boolean; logo_key?: string | null; role?: ClubRole | null;
+export type Club = { id: string; name: string; description: string; following: boolean; followers: number; mine: boolean; logo_key?: string | null; cover_key?: string | null; role?: ClubRole | null;
   /** Missing on servers without memberships. The club accepts a member, while anyone may follow. */
   membership?: 'pending' | 'member' | null };
-export type ClubPage = Club & { /** Only for the team itself. */ team?: (Person & { role: ClubRole })[]; members?: number; requests?: number };
+export type ClubPage = Club & { /** Only for the team itself. */ team?: (Person & { role: ClubRole })[]; requests?: number;
+  /** Announcements the reader may see, and members. Older servers count neither for students. */ posts?: number; members?: number };
+/** Someone in the group of a club. Members see its managers, only the team sees its editors. */
+export type GroupPerson = Person & { role: ClubRole | null };
+export type GroupPage = { group: ClubGroup & { members: number; /** The photo the managers chose. Without one `image_key` is the logo. */ photo_key: string | null; can_edit: boolean };
+  people: GroupPerson[]; has_more: boolean };
+export type ClubChange = { description: string; logo?: string | null; cover?: string | null };
 export type ClubDraft = { name: string; description: string; note: string };
 export type ClubStatus = ClubDraft & { id: string; state: 'pending' | 'rejected' | 'open'; reason: string | null };
 export type BoardKind = 'market' | 'study' | 'lost_found';
@@ -229,6 +252,7 @@ let photosInJson = false;
 let categorized = false;
 let durations: number[] = [];
 let placed = false;
+let limited = false;
 // How far the clock of this phone is off, so that a timed post does not vanish early or late on it.
 let clockOffset = 0;
 export const serverNow = () => Date.now() + clockOffset;
@@ -553,13 +577,14 @@ export const api = {
     const query = new URLSearchParams();
     if (requests) query.set('requests', '1');
     if (before) query.set('before', before);
-    return authenticatedRequest<{ conversations: Conversation[]; has_more: boolean; /** How many strangers wait for an answer. Missing on older servers. */ requests?: number }>('/conversations' + (requests || before ? '?' + query.toString() : ''));
+    return authenticatedRequest<{ conversations: Conversation[]; has_more: boolean; /** How many strangers wait for an answer. Missing on older servers. */ requests?: number;
+      /** The clubs of the reader, with the first page only. Missing on older servers. */ groups?: GroupChat[] }>('/conversations' + (requests || before ? '?' + query.toString() : ''));
   },
   async acceptChat(user_id: string) {
     return (await authenticatedRequest<{ unread_messages: number }>('/messages/accept', { user_id })).unread_messages;
   },
-  async muteChat(user_id: string, hours: MuteHours) {
-    return authenticatedRequest<{ muted: boolean; unread_messages: number }>('/messages/mute', { user_id, hours });
+  async muteChat(to: ChatTo, hours: MuteHours) {
+    return authenticatedRequest<{ muted: boolean; unread_messages: number }>('/messages/mute', { ...to, hours });
   },
   async collections(post_id?: string) {
     return (await authenticatedRequest<{ collections: Collection[] }>('/collections' + (post_id ? '?post_id=' + encodeURIComponent(post_id) : ''))).collections;
@@ -573,20 +598,21 @@ export const api = {
   async collect(id: string, post_id: string, added: boolean) {
     await authenticatedRequest('/collections/post', { id, post_id, added });
   },
-  async messages(user_id: string, before?: string) {
-    const query = new URLSearchParams({ user_id });
+  async messages(to: ChatTo, before?: string) {
+    const query = new URLSearchParams(to);
     if (before) query.set('before', before);
     return authenticatedRequest<{ messages: Message[]; has_more: boolean; can_message: boolean; /** How far the other one has read. Missing on servers that only know text. */ read_id?: string;
-      /** The reader has not accepted this chat yet. */ request?: boolean; /** The other one has not. */ waiting?: boolean; muted?: boolean }>('/messages?' + query.toString());
+      /** The reader has not accepted this chat yet. */ request?: boolean; /** The other one has not. */ waiting?: boolean; muted?: boolean;
+      group?: ClubGroup & { members: number } }>('/messages?' + query.toString());
   },
-  async sendMessage(user_id: string, body: string, extras?: MessageExtras) {
-    return (await authenticatedRequest<{ message: Message }>('/messages', { user_id, body, ...extras })).message;
+  async sendMessage(to: ChatTo, body: string, extras?: MessageExtras) {
+    return (await authenticatedRequest<{ message: Message }>('/messages', { ...to, body, ...extras })).message;
   },
-  async readMessages(user_id: string, message_id: string) {
-    return (await authenticatedRequest<{ unread_messages: number }>('/messages/read', { user_id, message_id })).unread_messages;
+  async readMessages(to: ChatTo, message_id: string) {
+    return (await authenticatedRequest<{ unread_messages: number }>('/messages/read', { ...to, message_id })).unread_messages;
   },
-  async clearChat(user_id: string) {
-    return (await authenticatedRequest<{ unread_messages: number }>('/messages/clear', { user_id })).unread_messages;
+  async clearChat(to: ChatTo) {
+    return (await authenticatedRequest<{ unread_messages: number }>('/messages/clear', to)).unread_messages;
   },
   async deleteMessage(message_id: string) {
     await authenticatedRequest('/messages/delete', { message_id });
@@ -648,6 +674,10 @@ export const api = {
   async forgotPassword(email: string): Promise<void> {
     await request('/auth/password/forgot', { email });
   },
+  async verifyResetCode(email: string, code: string): Promise<void> {
+    const result = await request<{ verified: boolean }>('/auth/password/verify', { email, code });
+    if (!result?.verified) throw new ApiError(422, 'incorrect_code', 'Kod doğrulanamadı.');
+  },
   async resetPassword(email: string, code: string, password: string): Promise<User> {
     const result = await request<AuthResult>('/auth/password/reset', { email, code, password });
     await signIn(result);
@@ -677,6 +707,7 @@ export const api = {
     categorized = result.category !== undefined;
     durations = result.durations ?? [];
     placed = result.place !== undefined;
+    limited = result.visibilities !== undefined;
     if (category && result.category !== category) throw new ApiError(503, 'categories_unavailable', 'Sunucu henüz kategorileri desteklemiyor.');
     return result;
   },
@@ -723,6 +754,8 @@ export const api = {
   hasCategories: () => categorized,
   /** Empty until the first feed, and on older servers, which would post for good without saying so. */
   durations: () => durations,
+  /** Known after the first feed. Older servers would show the post to everyone without saying so. */
+  hasVisibility: () => limited,
   async follow(user_id: string, following: boolean) {
     return (await authenticatedRequest<{ profile: SocialProfile }>('/follow', { user_id, following })).profile;
   },
@@ -840,6 +873,9 @@ export const api = {
   async reportPost(post_id: string, reason: string) {
     await authenticatedRequest('/posts/report', { post_id, reason });
   },
+  async undoPostReport(post_id: string) {
+    await authenticatedRequest('/posts/report/undo', { post_id });
+  },
   async suggestions(q: string) {
     return (await authenticatedRequest<{ items: Suggestion[] }>('/suggestions?q=' + encodeURIComponent(q))).items;
   },
@@ -855,6 +891,9 @@ export const api = {
   async audience(post_id: string, audience: Audience) {
     return authenticatedRequest<Pick<Post, 'comments_closed' | 'can_reply' | 'audience'>>('/posts/comments', { post_id, audience });
   },
+  async setVisibility(post_id: string, visible_to: Visibility) {
+    return authenticatedRequest<Pick<Post, 'visible_to' | 'can_repost' | 'can_quote'>>('/posts/visibility', { post_id, visible_to });
+  },
   async watch(post_id: string, watching: boolean) {
     return authenticatedRequest<Pick<Post, 'watching'>>('/posts/watch', { post_id, watching });
   },
@@ -862,7 +901,7 @@ export const api = {
     await authenticatedRequest('/posts/undo', { post_id });
   },
   async createPost(body: string, images: string[] = [], options?: { location?: string; place_id?: string; audience?: Audience; source_id?: string; repost?: boolean;
-    category?: Category; item_status?: ItemStatus; expires_in?: number; club_id?: string; members_only?: boolean }): Promise<void> {
+    category?: Category; item_status?: ItemStatus; expires_in?: number; club_id?: string; members_only?: boolean; visible_to?: Visibility }): Promise<void> {
     await authenticatedRequest('/posts', { body, images, ...options });
   },
   /** `mine` leaves only the events the reader comes to or manages. Older servers ignore it and send all of them. */
@@ -890,6 +929,9 @@ export const api = {
   async participate(activity_id: string, join: boolean) {
     return authenticatedRequest<{ participation: Activity['participation'] }>('/activities/participation', { activity_id, join });
   },
+  async clubs() {
+    return (await authenticatedRequest<{ clubs: Club[] }>('/clubs')).clubs;
+  },
   async club(id: string) {
     return authenticatedRequest<{ club: ClubPage; activities: Activity[] }>('/club?id=' + encodeURIComponent(id));
   },
@@ -897,8 +939,15 @@ export const api = {
   async applyClub(draft: ClubDraft) {
     return (await authenticatedRequest<{ user: User }>('/clubs', draft)).user;
   },
-  async editClub(club_id: string, change: { description: string; logo?: string | null }) {
+  async editClub(club_id: string, change: ClubChange) {
     return (await authenticatedRequest<{ club: ClubPage }>('/clubs/edit', { club_id, ...change })).club;
+  },
+  async groupInfo(club_id: string, before?: string) {
+    return authenticatedRequest<GroupPage>('/clubs/group?' + new URLSearchParams({ club_id, ...(before ? { before } : {}) }).toString());
+  },
+  /** Null leaves the group with the logo of the club. */
+  async editGroup(club_id: string, photo: string | null) {
+    return authenticatedRequest<GroupPage>('/clubs/group', { club_id, photo });
   },
   /** Without a role the person leaves the team. */
   async setClubRole(club_id: string, user_id: string, role: ClubRole | null) {
@@ -911,11 +960,11 @@ export const api = {
   async clubMembers(id: string, status: 'pending' | 'member', before?: string) {
     const query = new URLSearchParams({ id, status });
     if (before) query.set('before', before);
-    return authenticatedRequest<{ people: Person[]; has_more: boolean }>('/clubs/members?' + query.toString());
+    return authenticatedRequest<{ people: (Person & { /** For the team, which counts as members. */ role?: ClubRole | null })[]; has_more: boolean }>('/clubs/members?' + query.toString());
   },
   /** Without `member` a request is turned down or a membership ends. */
-  async setClubMember(club_id: string, user_id: string, member: boolean) {
-    return (await authenticatedRequest<{ club: ClubPage }>('/clubs/members', { club_id, user_id, member })).club;
+  async setClubMember(club_id: string, user_id: string, member: boolean, pending: boolean) {
+    return (await authenticatedRequest<{ club: ClubPage }>('/clubs/members', { club_id, user_id, member, pending })).club;
   },
   async followClub(club_id: string, following: boolean) {
     await authenticatedRequest('/clubs/follow', { club_id, following });

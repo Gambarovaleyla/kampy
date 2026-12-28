@@ -28,8 +28,8 @@ Kampy bunların hepsini tek uygulamada topluyor. Kayıt yalnızca üniversitenin
 - **Kampüs akışı:** yazı ve fotoğraf paylaşma, beğeni, yorum ve cevap, alıntı, yeniden paylaşım, kaydetme, koleksiyonlar, kategoriye göre süzme.
 - **Etkinlikler:** oluşturma, düzenleme, iptal, kontenjan ve bekleme listesi, katılanlar listesi, etkinlik yorumları.
 - **İlanlar:** ikinci el, ders arkadaşı ve kayıp eşya.
-- **Kulüpler:** kulüp hesabı, başvuru ve onay, ekip rolleri, üyelere özel paylaşım.
-- **Mesajlar:** birebir sohbet, fotoğraf, gönderi ve etkinlik paylaşma, mesaj istekleri, sessize alma.
+- **Kulüpler:** kulüp hesabı, başvuru ve onay, kapaklı kulüp sayfası, ekip rolleri, üyelere özel paylaşım.
+- **Mesajlar:** birebir sohbet, kulüplerin üye grupları, fotoğraf, gönderi ve etkinlik paylaşma, mesaj istekleri, sessize alma.
 - **Bildirimler:** uygulama içi bildirim kutusu ve tür bazında ayarlar.
 - **Sunucu:** PHP API, MySQL veritabanı, Docker ile yerel kurulum ve canlı ortam.
 

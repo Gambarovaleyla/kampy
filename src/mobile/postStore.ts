@@ -2,6 +2,7 @@ import { Alert } from 'react-native';
 import { Activity, api, ApiError, Club, errorMessage, Post, Reply, serverNow, sessionEnded } from './api';
 import { withClubFollow, withParticipation } from './campusLife';
 import { createExpiry } from './expiry';
+import { offerUndo } from './undo';
 import { createToggle, eachPost, publish, subscribe, withFollow, withLike, withRepost } from './timeline';
 
 const likes = createToggle((id, value) => api.like(id, value), (id, liked, saved) => publish({
@@ -32,6 +33,20 @@ export function withPending(row: Post): Post {
     const saved = saves.pending(post.id);
     const next = withLike(saved === undefined ? post : { ...post, saved }, likes.pending(post.id) ?? post.liked);
     return withRepost(next, reposts.pending(post.id) ?? next.reposted);
+  });
+}
+
+/** A post that was reported leaves every list of the reader. For a few seconds the report can be taken back. */
+export function hideReported(id: string) {
+  const show = (reported: boolean) => publish({ type: 'reported', id, reported });
+  show(true);
+  offerUndo('Şikâyetin alındı, gönderi gizlendi.', () => {
+    show(false);
+    // A list that was loaded in the meantime no longer has the post.
+    api.undoPostReport(id).then(() => publish({ type: 'stale' }), error => {
+      show(true);
+      if (!sessionEnded(error)) Alert.alert('Şikâyet geri alınamadı', errorMessage(error, 'Tekrar dene.'));
+    });
   });
 }
 

@@ -3,10 +3,11 @@ import * as Clipboard from 'expo-clipboard';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, BackHandler, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { api, ApiError, Conversation, errorMessage, Message, MuteHours, Person, User } from './api';
+import { api, ApiError, ChatWith, ClubGroup, Conversation, errorMessage, GroupChat, GroupPage, Message, MuteHours, Person, User } from './api';
 import { MenuModal, MenuPanel, Option } from './BottomSheet';
 import { dayTitle, eventLook } from './campusLife';
-import { dayLabel, endsGroup, mergeChats, mergeMessages, pollDelay, seen, summary, withRemoved, withRestored } from './chat';
+import { chatKey, chatRows, chatTo, dayLabel, endsGroup, mergeChats, mergeMessages, pollDelay, seen, startsGroup, summary, withRemoved, withRestored } from './chat';
+import { GroupInfo } from './GroupInfo';
 import { BackButton, Button, EmptyState, ErrorMessage } from './components';
 import { useReconnect } from './ConnectionBar';
 import { EventById } from './EventCard';
@@ -30,7 +31,10 @@ function chatError(error: unknown, fallback: string) {
 
 type ListProps = {
   rows?: Conversation[]; onRows: (change: (old?: Conversation[]) => Conversation[]) => void; revision: number; bottomSpace: number;
-  onOpen: (person: Person) => void; onNew: () => void; onSessionChanged: () => void;
+  /** The clubs of the reader stand between the chats. */
+  groups?: GroupChat[]; onGroups?: (groups: GroupChat[]) => void;
+  /** Missing for a club, which only writes in its group. */
+  onNew?: () => void; onOpen: (chat: ChatWith) => void; onSessionChanged: () => void;
 };
 
 /** The parent keeps the rows, so coming back to the tab shows them at once. The requests of strangers have a list of their own. */
@@ -43,7 +47,7 @@ export function Conversations(props: ListProps) {
     const back = BackHandler.addEventListener('hardwareBackPress', () => { setAsking(false); return true; });
     return () => back.remove();
   }, [asking]);
-  if (asking) return <ChatList key="requests" {...props} requests rows={asked} onRows={setAsked} onCount={setCount} top={<View>
+  if (asking) return <ChatList key="requests" {...props} groups={undefined} onGroups={undefined} requests rows={asked} onRows={setAsked} onCount={setCount} top={<View>
     <View style={s.header}><BackButton onPress={() => setAsking(false)} /><Text style={type.heading} accessibilityRole="header">Mesaj istekleri</Text></View>
     <Text style={[type.small, s.pad]}>Takip etmediğin kişilerin ilk mesajları burada bekler. Kabul edene kadar okuduğunu göremezler.</Text>
   </View>} />;
@@ -58,7 +62,7 @@ export function Conversations(props: ListProps) {
   </Pressable> : undefined} />;
 }
 
-function ChatList({ rows, onRows, revision, bottomSpace, onOpen, onNew, onSessionChanged, requests = false, top, onCount }: ListProps & {
+function ChatList({ rows, onRows, groups, onGroups, revision, bottomSpace, onOpen, onNew, onSessionChanged, requests = false, top, onCount }: ListProps & {
   requests?: boolean; top?: React.ReactElement; onCount: (count: number) => void;
 }) {
   const [more, setMore] = useState(false);
@@ -73,6 +77,7 @@ function ChatList({ rows, onRows, revision, bottomSpace, onOpen, onNew, onSessio
       const page = await api.conversations(kind === 'more' ? rows?.[rows.length - 1]?.last.id : undefined, requests);
       if (id !== request.current) return;
       onCount(page.requests ?? 0);
+      if (kind !== 'more') onGroups?.(page.groups ?? []);
       onRows((old = []) => kind === 'more'
         ? [...old, ...page.conversations.filter(row => !old.some(item => item.person.id === row.person.id))]
         : mergeChats(old, page.conversations, page.has_more));
@@ -94,25 +99,24 @@ function ChatList({ rows, onRows, revision, bottomSpace, onOpen, onNew, onSessio
     return () => { clearInterval(timer); request.current++; };
   }, [revision]);
 
-  return <FlatList style={s.list} contentContainerStyle={{ paddingBottom: bottomSpace, flexGrow: 1 }} data={rows ?? []} keyExtractor={item => item.person.id}
+  return <FlatList style={s.list} contentContainerStyle={{ paddingBottom: bottomSpace, flexGrow: 1 }} data={rows ? chatRows(groups ?? [], rows) : []} keyExtractor={item => item.key}
     refreshing={busy === 'refresh'} onRefresh={() => void load('refresh')}
     ListHeaderComponent={<>{top}{error && <View style={s.pad}><ErrorMessage message={error} />
       <Button label="Yenile" variant="secondary" onPress={() => void load('refresh')} /></View>}</>}
-    ListEmptyComponent={rows ? requests ? <EmptyState icon="mail-open-outline" title="Bekleyen istek yok" /> : <EmptyState icon="chatbubbles-outline" title="Henüz mesajın yok" description="Kampüsünden birine yazarak başlayabilirsin.">
-      <Button label="Yeni mesaj" onPress={onNew} />
+    ListEmptyComponent={rows ? requests ? <EmptyState icon="mail-open-outline" title="Bekleyen istek yok" /> : <EmptyState icon="chatbubbles-outline" title="Henüz mesajın yok" description={onNew ? 'Kampüsünden birine yazarak başlayabilirsin.' : 'Kulübünün grubu burada görünür.'}>
+      {onNew && <Button label="Yeni mesaj" onPress={onNew} />}
     </EmptyState> : error ? undefined : <ListSkeleton />}
     ListFooterComponent={more ? <Button variant="ghost" label="Daha fazla göster" loading={busy === 'more'} onPress={() => void load('more')} /> : undefined}
-    renderItem={({ item: { person, last, unread_count, muted } }) => {
-      const text = (last.mine ? 'Sen: ' : '') + summary(last);
+    renderItem={({ item: { with: chat, name, imageKey, text, at, unread: unread_count, muted } }) => {
       const unread = unread_count > 0;
-      return <Pressable accessibilityRole="button" onPress={() => onOpen(person)} style={({ pressed }) => [s.chat, pressed && s.pressed]}
-        accessibilityLabel={`${person.display_name}, ${text}, ${relativeTime(last.created_at)}${unread ? `, ${unread_count} okunmamış` : ''}${muted ? ', sessizde' : ''}`}>
-        <Photo name={person.display_name} imageKey={person.avatar_key} size={50} />
+      return <Pressable accessibilityRole="button" onPress={() => onOpen(chat)} style={({ pressed }) => [s.chat, pressed && s.pressed]}
+        accessibilityLabel={`${name}${chat.club ? ', kulüp grubu' : ''}, ${text}, ${relativeTime(at)}${unread ? `, ${unread_count} okunmamış` : ''}${muted ? ', sessizde' : ''}`}>
+        <Photo name={name} imageKey={imageKey} size={50} />
         <View style={s.main}>
           <View style={s.line}>
-            <Text style={[type.label, s.name]} numberOfLines={1}>{person.display_name}</Text>
+            <Text style={[type.label, s.name]} numberOfLines={1}>{name}</Text>
             {muted && <Ionicons name="notifications-off-outline" size={15} color={colors.subtle} />}
-            <Text style={type.small}>{relativeTime(last.created_at)}</Text>
+            <Text style={type.small}>{relativeTime(at)}</Text>
           </View>
           <View style={s.line}>
             <Text style={[type.bodyMuted, s.main, unread && s.fresh]} numberOfLines={1}>{text}</Text>
@@ -125,16 +129,18 @@ function ChatList({ rows, onRows, revision, bottomSpace, onOpen, onNew, onSessio
 
 type ChatProps = {
   user: User; close: () => void; onProfile: (id: string) => void; onUnread: (count: number) => void; onBlocked: () => void; onSessionChanged: () => void;
+  /** Opens the page of the club from its group. */
+  onClub: (club: ClubGroup) => void;
 };
 
 /** One modal holds the list of people and the chat: iOS may not open a second modal while the first one is still closing. */
-export function MessageSheet({ start, ...props }: ChatProps & { start?: Person }) {
-  const [person, setPerson] = useState(start);
+export function MessageSheet({ start, ...props }: ChatProps & { start?: ChatWith }) {
+  const [chat, setChat] = useState(start);
   // A tapped notification can ask for another chat while this one is open.
-  useEffect(() => { if (start) setPerson(start); }, [start]);
+  useEffect(() => { if (start) setChat(start); }, [start]);
   return <Modal visible animationType="slide" onRequestClose={props.close}>
-    {person ? <Chat key={person.id} person={person} {...props} /> : <SheetPage title="Yeni mesaj" close={props.close}>
-      <People author={props.user.id} list="following" onProfile={(_, picked) => setPerson(picked)}
+    {chat ? <Chat key={chatKey(chat)} chat={chat} {...props} /> : <SheetPage title="Yeni mesaj" close={props.close}>
+      <People author={props.user.id} list="following" onProfile={(_, person) => setChat({ person })}
         empty="Takip ettiğin kişiler burada görünür. Başka birine yazmak için profilindeki Mesaj düğmesini kullan." />
     </SheetPage>}
   </Modal>;
@@ -142,7 +148,16 @@ export function MessageSheet({ start, ...props }: ChatProps & { start?: Person }
 
 type Draft = { body: string; images: string[]; answer?: Message };
 
-function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionChanged }: ChatProps & { person: Person }) {
+function Chat({ user, chat, close, onProfile, onClub, onUnread, onBlocked, onSessionChanged }: ChatProps & { chat: ChatWith }) {
+  const { person, club } = chat;
+  const key = chatKey(chat);
+  const to = chatTo(chat);
+  /** The group as the server last described it: its photo may have changed since the list was loaded. */
+  const [group, setGroup] = useState<Pick<GroupPage['group'], 'image_key' | 'members'>>();
+  const [info, setInfo] = useState(false);
+  const name = club ? club.name : person.display_name;
+  const imageKey = club ? (group ?? club).image_key : person.avatar_key;
+  const members = group?.members;
   const [rows, setRows] = useState<Message[]>();
   const [more, setMore] = useState(false);
   const [open, setOpen] = useState(true);
@@ -181,18 +196,25 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
   function failed(e: unknown, fallback: string) {
     if (!mounted.current) return;
     if (sessionLost(e)) onSessionChanged();
+    // Someone who left the club, or was taken out, sees nothing of it any more.
+    if (e instanceof ApiError && e.code === 'club_chat_denied') {
+      show([]);
+      setMore(false);
+      setOpen(false);
+    }
     setError(chatError(e, fallback));
   }
 
   async function load() {
     const chosenBefore = choices.current;
     try {
-      const page = await api.messages(person.id);
+      const page = await api.messages(to);
       if (!mounted.current) return;
       const next = mergeMessages(shown.current, page.messages, page.has_more);
       if (next.length <= page.messages.length) setMore(page.has_more);
       show(next);
       setOpen(page.can_message);
+      setGroup(page.group);
       setReadId(page.read_id);
       if (!choosing.current && chosenBefore === choices.current) {
         setRequest(!!page.request);
@@ -208,7 +230,7 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
     if (!more || older || !last) return;
     setOlder(true);
     try {
-      const page = await api.messages(person.id, last.id);
+      const page = await api.messages(to, last.id);
       if (!mounted.current) return;
       show([...shown.current, ...page.messages.filter(row => !shown.current.some(item => item.id === row.id))]);
       setMore(page.has_more);
@@ -224,21 +246,21 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
       if (mounted.current) timer = setTimeout(() => void poll(), pollDelay(Date.now() - activity.current));
     }
     void poll();
-    openChat.id = person.id;
+    openChat.id = key;
     return () => {
       mounted.current = false;
       clearTimeout(timer);
-      if (openChat.id === person.id) openChat.id = undefined;
+      if (openChat.id === key) openChat.id = undefined;
     };
-  }, [person.id]);
+  }, [key]);
 
   useReconnect(() => void load());
 
   const received = rows?.find(row => !row.mine)?.id;
   useEffect(() => {
     if (!received) return;
-    void api.readMessages(person.id, received).then(onUnread).catch(() => { /* Stays unread and is tried again next time. */ });
-    void dismissChatNotifications(person.id);
+    void api.readMessages(to, received).then(onUnread).catch(() => { /* Stays unread and is tried again next time. */ });
+    void dismissChatNotifications(key);
   }, [received]);
 
   async function send() {
@@ -251,7 +273,7 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
     setAnswer(undefined);
     setError(null);
     try {
-      const message = await api.sendMessage(person.id, body, readId === undefined ? undefined : { image: images[0], reply_to: answer?.id });
+      const message = await api.sendMessage(to, body, readId === undefined ? undefined : { image: images[0], reply_to: answer?.id });
       if (mounted.current) show(mergeMessages(shown.current, [message], false));
     } catch (e) {
       if (!mounted.current) return;
@@ -280,7 +302,7 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
   }
 
   async function clear() {
-    try { onUnread(await api.clearChat(person.id)); close(); }
+    try { onUnread(await api.clearChat(to)); close(); }
     catch (e) { failed(e, 'Sohbet silinemedi.'); }
   }
 
@@ -295,19 +317,21 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
       failed(e, fallback);
     } finally { choosing.current--; }
   }
-  const accept = () => choose(() => setRequest(false), () => api.acceptChat(person.id), () => setRequest(true), 'İstek kabul edilemedi.');
+  const accept = () => person && choose(() => setRequest(false), () => api.acceptChat(person.id), () => setRequest(true), 'İstek kabul edilemedi.');
 
   async function mute(hours: MuteHours) {
     dismiss();
-    await choose(() => setMuted(hours !== 0), async () => (await api.muteChat(person.id, hours)).unread_messages, () => setMuted(muted), 'Bildirim ayarı kaydedilemedi.');
+    await choose(() => setMuted(hours !== 0), async () => (await api.muteChat(to, hours)).unread_messages, () => setMuted(muted), 'Bildirim ayarı kaydedilemedi.');
   }
 
   const askBlock = () => confirm('Hesabı engelle?',
     'Birbirinize yazamayacak ve paylaşımlarınızı göremeyeceksiniz. Karşılıklı takipler kaldırılacak.', 'Engelle', () => void block());
   const askClear = () => request ? confirm('İstek silinsin mi?', 'Bu kişiye haber verilmez. Yeniden yazarsa isteği tekrar görünür.', 'Sil', () => void clear())
+    : club ? confirm('Mesajlar temizlensin mi?', 'Mesajlar yalnızca senin için kaldırılır. Grupta kalmaya devam edersin.', 'Temizle', () => void clear())
     : confirm('Sohbet silinsin mi?', 'Mesajlar yalnızca senin listenden kaldırılır. Karşıdaki kişi görmeye devam eder.', 'Sil', () => void clear());
 
   async function block() {
+    if (!person) return;
     try { await api.block(person.id, true); onBlocked(); }
     catch (e) { failed(e, 'Hesap engellenemedi.'); }
   }
@@ -320,6 +344,12 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
     if (found) setImages(found);
   }
 
+  function openInfo() {
+    dismiss();
+    // iOS may not open the page while the menu is still closing.
+    setTimeout(() => { if (mounted.current) setInfo(true); }, 400);
+  }
+
   function reply(message: Message) {
     dismiss();
     setAnswer(message);
@@ -327,17 +357,19 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
     setTimeout(() => input.current?.focus(), 400);
   }
 
-  const author = (row: { mine: boolean }) => row.mine ? 'Sen' : person.display_name;
+  const author = (row: Pick<Message, 'mine' | 'sender'>) => row.mine ? 'Sen' : row.sender?.display_name ?? name;
   const empty = !text.trim() && !images.length;
   const dismiss = () => { setMenu(undefined); setReport(undefined); };
   const chosen = typeof menu === 'object' ? menu : undefined;
   return <SafeAreaView style={s.page}>
     {detail && <PostDetail key={detail.id} open={openPost} id={detail.id} initial={detail.post} write={detail.write} answer={detail.answer} focus={detail.focus} user={user}
       close={() => setDetail(undefined)} onProfile={onProfile} onSessionChanged={onSessionChanged} />}
+    {info && club && <GroupInfo club={club} me={user.id} members={members} close={() => setInfo(false)} changed={setGroup}
+      onClub={() => { setInfo(false); onClub(club); }} onProfile={id => { setInfo(false); onProfile(id); }} />}
     {event && <EventById id={event} user={user} close={() => setEvent(undefined)} onProfile={onProfile} onError={e => { if (sessionLost(e)) onSessionChanged(); }} />}
     {(menu || report) && <MenuModal close={dismiss}>
       {report ? <SheetPage title={report.message ? 'Mesajı şikâyet et' : 'Hesabı şikâyet et'} close={dismiss}>
-        <ReportForm kind={report.message ? 'message' : 'user'} id={report.message ?? person.id} close={dismiss} />
+        <ReportForm kind={report.message ? 'message' : 'user'} id={report.message ?? person?.id ?? ''} close={dismiss} />
       </SheetPage> : menu === 'mute' ? <MenuPanel key="mute" title="Ne kadar sessiz kalsın?" close={dismiss}>
         <Option icon="time-outline" label="8 saat" onPress={() => void mute(8)} />
         <Option icon="calendar-outline" label="1 hafta" onPress={() => void mute(168)} />
@@ -346,27 +378,30 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
         {chosen ? <>
           {open && !request && readId !== undefined && <Option icon="arrow-undo-outline" label="Yanıtla" onPress={() => reply(chosen)} />}
           {!!chosen.body && <Option icon="copy-outline" label="Kopyala" onPress={() => { dismiss(); void Clipboard.setStringAsync(chosen.body ?? '').catch(() => Alert.alert('Mesaj kopyalanamadı')); }} />}
-          {chosen.mine ? <Option icon="trash-outline" label="Mesajı sil" note="İkinizin sohbetinden de kaldırılır." danger
+          {!chosen.mine && chosen.sender && <Option icon="person-outline" label={chosen.sender.display_name + ' profilini gör'} onPress={() => onProfile(chosen.sender!.id)} />}
+          {chosen.mine ? <Option icon="trash-outline" label="Mesajı sil" note={club ? 'Gruptaki herkes için kaldırılır.' : 'İkinizin sohbetinden de kaldırılır.'} danger
             onPress={() => { dismiss(); void remove(chosen); }} />
             : <Option icon="flag-outline" label="Mesajı şikâyet et" danger onPress={() => setReport({ message: chosen.id })} />}
         </> : <>
-          <Option icon="person-outline" label="Profili gör" onPress={() => onProfile(person.id)} />
-          {muted !== undefined && !request && !!rows?.length && <Option icon={muted ? 'notifications-outline' : 'notifications-off-outline'} label={muted ? 'Sessizden çıkar' : 'Sessize al'}
-            note={muted ? undefined : 'Bildirim gelmez. Karşıdaki kişiye söylenmez.'} onPress={() => muted ? void mute(0) : setMenu('mute')} />}
-          <Option icon="trash-outline" label={request ? 'İsteği sil' : 'Sohbeti sil'} onPress={askClear} />
-          <Option icon="flag-outline" label="Hesabı şikâyet et" danger onPress={() => setReport({})} />
-          <Option icon="ban-outline" label="Engelle" danger onPress={askBlock} />
+          {club ? <Option icon="people-outline" label="Grup bilgisi" note="Üyeler ve grup fotoğrafı" onPress={openInfo} />
+            : <Option icon="person-outline" label="Profili gör" onPress={() => onProfile(person.id)} />}
+          {muted !== undefined && !request && (club || !!rows?.length) && <Option icon={muted ? 'notifications-outline' : 'notifications-off-outline'} label={muted ? 'Sessizden çıkar' : 'Sessize al'}
+            note={muted ? undefined : club ? 'Bildirim gelmez. Gruptakilere söylenmez.' : 'Bildirim gelmez. Karşıdaki kişiye söylenmez.'} onPress={() => muted ? void mute(0) : setMenu('mute')} />}
+          <Option icon="trash-outline" label={request ? 'İsteği sil' : club ? 'Mesajları temizle' : 'Sohbeti sil'} onPress={() => { if (club) dismiss(); askClear(); }} />
+          {!club && <Option icon="flag-outline" label="Hesabı şikâyet et" danger onPress={() => setReport({})} />}
+          {!club && <Option icon="ban-outline" label="Engelle" danger onPress={askBlock} />}
         </>}
       </MenuPanel>}
     </MenuModal>}
     <KeyboardAvoidingView style={s.page} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={s.header}>
         <BackButton onPress={close} />
-        <Pressable accessibilityRole="button" accessibilityLabel={person.display_name + ' profili'} style={s.person} onPress={() => onProfile(person.id)}>
-          <Photo name={person.display_name} imageKey={person.avatar_key} size={36} />
+        <Pressable accessibilityRole="button" accessibilityLabel={name + (club ? ' grup bilgisi' : ' profili')} style={s.person} onPress={() => club ? setInfo(true) : onProfile(person.id)}>
+          <Photo name={name} imageKey={imageKey} size={36} />
           <View style={s.main}>
-            <Text style={[type.label, s.name]} numberOfLines={1}>{person.display_name}{muted && ' '}{muted && <Ionicons name="notifications-off-outline" size={14} color={colors.subtle} accessibilityLabel="Sessizde" />}</Text>
-            {person.username && <Text style={type.small} numberOfLines={1}>@{person.username}</Text>}
+            <Text style={[type.label, s.name]} numberOfLines={1}>{name}{muted && ' '}{muted && <Ionicons name="notifications-off-outline" size={14} color={colors.subtle} accessibilityLabel="Sessizde" />}</Text>
+            {club ? <Text style={type.small} numberOfLines={1}>{members === undefined ? 'Kulüp grubu' : 'Kulüp grubu · ' + members + ' kişi'}</Text>
+              : person.username && <Text style={type.small} numberOfLines={1}>@{person.username}</Text>}
           </View>
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Sohbet seçenekleri" style={s.more} onPress={() => setMenu('chat')}>
@@ -385,8 +420,15 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
           const previous = rows?.[index + 1];
           const day = dayLabel(item.created_at);
           const time = new Date(item.created_at).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+          const ends = endsGroup(item, rows?.[index - 1]);
+          const writer = item.mine ? undefined : item.sender;
           return <View>
             {(previous ? dayLabel(previous.created_at) !== day : !more) && <Text style={s.day}>{day}</Text>}
+            {writer && startsGroup(item, previous) && <Text style={[type.small, s.strong, s.writer]} numberOfLines={1}>{writer.display_name}</Text>}
+            <View style={writer && s.sender}>
+            {writer && (ends ? <Pressable accessibilityRole="button" accessibilityLabel={writer.display_name + ' profili'} hitSlop={6} onPress={() => onProfile(writer.id)}>
+              <Photo name={writer.display_name} imageKey={writer.avatar_key} size={avatar} />
+            </Pressable> : <View style={s.gap} />)}
             <Pressable disabled={item.removed} onLongPress={() => setMenu(item)} delayLongPress={300}
               accessibilityLabel={`${author(item)}: ${summary(item)}, ${time}${item.reply_to ? `, yanıtlanan: ${summary(item.reply_to)}` : ''}`}
               accessibilityHint={item.removed ? undefined : 'Seçenekler için basılı tut'} accessibilityActions={item.removed ? undefined : [{ name: 'longpress', label: 'Seçenekler' }]}
@@ -400,12 +442,13 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
                 : item.activity_id && <Text style={[type.bodyMuted, s.removed]}>Bu etkinlik artık görüntülenemiyor</Text>}
               {(item.removed || !!item.body) && <Text style={item.removed ? [type.bodyMuted, s.removed] : type.body}>{item.removed ? 'Mesaj silindi' : item.body}</Text>}
             </Pressable>
-            {endsGroup(item, rows?.[index - 1]) && <Text style={[type.small, s.time, item.mine && s.timeMine]}>{time}{index === 0 && seen(rows ?? [], readId) ? ' · Görüldü' : ''}</Text>}
+            </View>
+            {ends && <Text style={[type.small, s.time, item.mine && s.timeMine, writer && s.timeWriter]}>{time}{index === 0 && seen(rows ?? [], readId) ? ' · Görüldü' : ''}</Text>}
           </View>;
         }} /> : <View style={[s.page, s.empty]}>
         {rows ? <>
-          <Photo name={person.display_name} imageKey={person.avatar_key} size={76} />
-          <Text style={type.heading}>{person.display_name}</Text>
+          <Photo name={name} imageKey={imageKey} size={76} />
+          <Text style={type.heading}>{name}</Text>
           {open && <Text style={type.bodyMuted}>İlk mesajı sen yaz.</Text>}
         </> : !error && <ActivityIndicator color={colors.primary} />}
       </View>}
@@ -421,7 +464,7 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
       </View>}
       {open && !request && waiting && !!rows?.length && <Text style={[type.small, s.hint]}>Mesaj isteğin gönderildi. Kabul edilince fotoğraf da gönderebilirsin.</Text>}
       {request ? <View style={s.request}>
-        <Text style={type.label}>{person.display_name} sana yazmak istiyor</Text>
+        <Text style={type.label}>{name} sana yazmak istiyor</Text>
         <Text style={type.small}>Kabul edene kadar mesajını okuduğunu göremez.</Text>
         <View style={s.choices}>
           <View style={s.main}><Button variant="secondary" label="Sil" onPress={askClear} /></View>
@@ -438,7 +481,7 @@ function Chat({ user, person, close, onProfile, onUnread, onBlocked, onSessionCh
           disabled={empty || !!sending} onPress={() => void send()} style={[s.send, (empty || !!sending) && s.idle]}>
           <Ionicons name="arrow-up" size={22} color={colors.onPrimary} />
         </Pressable>
-      </View> : <Text style={[type.bodyMuted, s.closed]}>Bu kişi mesaj almayı sınırlandırmış.</Text>}
+      </View> : <Text style={[type.bodyMuted, s.closed]}>{club ? 'Bu grup yalnızca kulübün üyelerine açık.' : 'Bu kişi mesaj almayı sınırlandırmış.'}</Text>}
     </KeyboardAvoidingView>
   </SafeAreaView>;
 }
@@ -478,6 +521,9 @@ function SharedEvent({ event, onPress, onLongPress }: { event: NonNullable<Messa
   </Pressable>;
 }
 
+/** Of the writers in a group. */
+const avatar = 28;
+
 const s = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.surface },
   list: { flex: 1, width: '100%', maxWidth: 680, alignSelf: 'center', backgroundColor: colors.surface },
@@ -516,6 +562,10 @@ const s = StyleSheet.create({
   extras: { width: '100%', maxWidth: 680, alignSelf: 'center', paddingHorizontal: 14, paddingTop: 10, gap: 8, borderTopWidth: 1, borderTopColor: colors.hairline },
   answer: { flexDirection: 'row', alignItems: 'center' },
   pick: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
+  sender: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
+  gap: { width: avatar },
+  writer: { marginTop: 6, marginLeft: avatar + 14 },
+  timeWriter: { marginLeft: avatar + 14 },
   time: { marginTop: 3, marginBottom: 8, marginHorizontal: 6 },
   timeMine: { textAlign: 'right' },
   empty: { alignItems: 'center', justifyContent: 'center', gap: 8, padding: 24 },

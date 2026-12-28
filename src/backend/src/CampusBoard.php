@@ -16,7 +16,7 @@ trait CampusBoard
             (SELECT storage_key FROM post_media WHERE post_id=p.id AND position=0 LIMIT 1) AS image_key
             FROM posts p JOIN profiles a ON a.user_id=p.author_id JOIN student_memberships m ON m.user_id=p.author_id
             AND m.university_id=p.university_id" . self::VISIBLE_MEMBER .
-            " AND p.category='lost_found' AND p.item_status IN ('lost','found') AND " . self::LIVE . " AND p.removed_at IS NULL ORDER BY p.id DESC LIMIT 100");
+            " AND p.category='lost_found' AND p.item_status IN ('lost','found') AND " . self::LIVE . $this->readable($viewer) . " AND p.removed_at IS NULL ORDER BY p.id DESC LIMIT 100");
         $q->execute($this->scope($viewer));
         return ['items'=>$q->fetchAll()];
     }

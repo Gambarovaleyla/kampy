@@ -131,15 +131,42 @@ final class AccountService
         }
     }
 
+    /** Preview only. The final reset rechecks and consumes the code under the same lock. */
+    public function verifyResetCode(array $input): void
+    {
+        $login = AuthService::validEmail($input['email'] ?? null);
+        $code = $this->validCode($input['code'] ?? null);
+        $user = $this->findByLogin($login);
+        if ($user) {
+            $id = (string) $user['id'];
+            $this->db->beginTransaction();
+            try {
+                $this->lockUser($id);
+                $valid = $this->check($id, 'password_reset', $code, consume: false) !== null;
+                // Wrong guesses count towards the same limit as a final reset.
+                $this->db->commit();
+                if ($valid) return;
+            } catch (Throwable $error) {
+                $this->db->rollBack();
+                if (!($error instanceof ApiError) || !in_array($error->errorCode, ['expired_code', 'account_not_found'], true)) throw $error;
+            }
+        }
+        throw $this->resetRefused();
+    }
+
+    /** One answer for a wrong, used or expired code and for an address without an account, so nobody can list accounts. */
+    private function resetRefused(): ApiError
+    {
+        return new ApiError(422, 'incorrect_code', 'Kod hatalı veya süresi dolmuş. Kodu kontrol et ya da yeni bir kod iste.');
+    }
+
     public function resetPassword(array $input): array
     {
         $login = AuthService::validEmail($input['email'] ?? null);
         $code = $this->validCode($input['code'] ?? null);
         $password = AuthService::newPassword($input['password'] ?? null);
         $user = $this->findByLogin($login);
-        if (!$user) {
-            throw new ApiError(422, 'expired_code', 'Kodun süresi dolmuş veya deneme sınırına ulaşıldı. Yeni kod iste.');
-        }
+        if (!$user) throw $this->resetRefused();
         $userId = (string) $user['id'];
 
         $this->db->beginTransaction();
@@ -159,11 +186,10 @@ final class AccountService
             $this->db->commit();
         } catch (Throwable $error) {
             $this->db->rollBack();
+            if ($error instanceof ApiError && in_array($error->errorCode, ['expired_code', 'account_not_found'], true)) throw $this->resetRefused();
             throw $error;
         }
-        if (!$matched) {
-            throw new ApiError(422, 'incorrect_code', 'Doğrulama kodu hatalı.');
-        }
+        if (!$matched) throw $this->resetRefused();
         return ['user' => $this->auth->profile($userId), 'session' => $session];
     }
 
@@ -224,7 +250,7 @@ final class AccountService
     }
 
     /** Returns the address the code was sent to, or null for a wrong code. Must run inside the caller's transaction. */
-    private function check(string $userId, string $purpose, string $code): ?string
+    private function check(string $userId, string $purpose, string $code, bool $consume = true): ?string
     {
         $challenge = $this->challenge($userId, $purpose);
         if (!$challenge || $challenge['used_at'] !== null || strtotime($challenge['expires_at'] . ' UTC') <= time() || (int) $challenge['failed_attempts'] >= 5) {
@@ -235,8 +261,10 @@ final class AccountService
             $increment->execute([$userId, $purpose]);
             return null;
         }
-        $used = $this->db->prepare('UPDATE account_codes SET used_at = UTC_TIMESTAMP() WHERE user_id = ? AND purpose = ?');
-        $used->execute([$userId, $purpose]);
+        if ($consume) {
+            $used = $this->db->prepare('UPDATE account_codes SET used_at = UTC_TIMESTAMP() WHERE user_id = ? AND purpose = ?');
+            $used->execute([$userId, $purpose]);
+        }
         return $challenge['email'];
     }
 

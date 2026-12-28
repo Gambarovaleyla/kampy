@@ -23,15 +23,25 @@ final class NotificationService
         OR EXISTS (SELECT 1 FROM club_memberships t WHERE t.club_id = x.id AND t.user_id = n.user_id AND t.status = 'member'))";
     /** A condition on the post `p`: it is for everyone, or the reader belongs to its club. */
     private const FOR_READER = '(p.members_only = 0 OR EXISTS (SELECT 1 FROM campus_clubs x WHERE x.id = p.club_id AND ' . self::IN_CLUB . '))';
+    /** The same, the author lets the reader see it, and the reader did not report it or, for a repost, its original. Nobody else misses a reported post. */
+    private const SEES_POST = self::FOR_READER . " AND NOT EXISTS (SELECT 1 FROM reports told WHERE told.target_type = 'post' AND told.reporter_id = n.user_id
+            AND told.target_id IN (p.id, CASE WHEN p.is_repost = 1 THEN p.source_id ELSE p.id END)) AND (p.visible_to = 'everyone' OR p.author_id = n.user_id
+        OR (p.visible_to = 'followers' AND EXISTS (SELECT 1 FROM follows f WHERE f.following_id = p.author_id AND f.follower_id = n.user_id)))";
 
     /**
-     * The same condition for other queries. Every query that shows posts or events to someone needs it.
+     * The same conditions for other queries. Every query that shows posts or events to someone needs it.
      * @param string $row The alias of the post or event.
      * @param string $reader SQL for the id of the reader.
      */
     public static function forReader(string $row, string $reader): string
     {
         return strtr(self::FOR_READER, ['p.' => $row . '.', 'n.user_id' => $reader]);
+    }
+
+    /** For posts, which can also be limited to the followers of the author or to the author, and leave the lists of whoever reported them. */
+    public static function seesPost(string $row, string $reader): string
+    {
+        return strtr(self::SEES_POST, ['p.' => $row . '.', 'n.user_id' => $reader]);
     }
 
     /** Events that began after this moment are still shown, so that latecomers find the place and the organizer sees who comes. They have no end of their own. */
@@ -79,7 +89,7 @@ final class NotificationService
             AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.blocker_id = n.user_id AND b.blocked_id = e.actor_id) OR (b.blocked_id = n.user_id AND b.blocker_id = e.actor_id))))
         AND (p.id IS NULL OR p.club_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.blocker_id = n.user_id AND b.blocked_id = p.author_id) OR (b.blocked_id = n.user_id AND b.blocker_id = p.author_id)))
         AND (n.type IN ('follow', 'club_role', 'club_request', 'club_member', 'event_joined', 'event_changed', 'event_cancelled', 'event_comment', 'event_reply') OR (p.id IS NOT NULL AND p.removed_at IS NULL AND (" . self::LIVE_POST . " OR p.author_id = n.user_id)
-            AND " . self::FOR_READER . "))
+            AND " . self::SEES_POST . "))
         AND CASE n.type
             WHEN 'post_like' THEN EXISTS (SELECT 1 FROM post_likes x WHERE x.post_id = n.source_post_id AND x.user_id = e.actor_id)
             WHEN 'comment_like' THEN EXISTS (SELECT 1 FROM comment_likes x JOIN comments c ON c.id = x.comment_id
@@ -566,7 +576,7 @@ final class NotificationService
             JOIN device_tokens d ON d.user_id = me.user_id
             JOIN user_sessions s ON s.id = d.session_id AND s.user_id = d.user_id
             LEFT JOIN account_preferences p ON p.user_id = me.user_id
-            WHERE me.conversation_id = ? AND me.user_id <> ? AND COALESCE(p.message_notifications, 1) = 1
+            WHERE me.conversation_id = ? AND me.user_id <> ? AND me.left_at IS NULL AND COALESCE(p.message_notifications, 1) = 1
             AND (me.muted_until IS NULL OR me.muted_until <= UTC_TIMESTAMP())
             AND (me.accepted = 1 OR EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = me.user_id AND f.following_id = ?))
             AND s.revoked_at IS NULL AND s.refresh_expires_at > UTC_TIMESTAMP()

@@ -36,10 +36,12 @@ export function extended(old: InboxPage, next: InboxPage): InboxPage {
   return { ...next, rows: [...old.rows, ...next.rows.filter(row => !known.has(row.id))] };
 }
 
-export type Target = { to: 'post'; id: string; comment?: string } | { to: 'profile'; id?: string } | { to: 'feed' } | { to: 'activities'; /** The comments of this event. */ talk?: { id: string; comment?: string } } | { to: 'club'; id: string } | { to: 'chat'; id: string } | { to: 'inbox' };
+export type Target = { to: 'post'; id: string; comment?: string } | { to: 'profile'; id?: string } | { to: 'feed' } | { to: 'activities'; /** The comments of this event. */ talk?: { id: string; comment?: string } } | { to: 'club'; id: string; requests?: boolean } | { to: 'chat'; id: string } | { to: 'group'; id: string } | { to: 'inbox' };
 
 /** These lead to the page of the club. */
 const clubTypes = ['club_role', 'club_request', 'club_member'];
+const clubTarget = (id: string, type: string): Target => type === 'club_request'
+  ? { to: 'club', id, requests: true } : { to: 'club', id };
 
 const eventTypes = ['event_joined', 'event_changed', 'event_cancelled'];
 const talkTypes = ['event_comment', 'event_reply'];
@@ -53,7 +55,7 @@ export function withPreferences(old: Preferences, { notifications, pause_hours, 
 /** Where a row of the inbox leads. Several new followers lead to the own profile, which lists them. */
 export function rowTarget(item: CampusNotification): Target {
   if (item.type === 'follow') return { to: 'profile', id: item.total === 1 ? item.people?.[0]?.id : undefined };
-  if (clubTypes.includes(item.type) && item.club_id) return { to: 'club', id: item.club_id };
+  if (clubTypes.includes(item.type) && item.club_id) return clubTarget(item.club_id, item.type);
   if (eventTypes.includes(item.type)) return { to: 'activities' };
   if (talkTypes.includes(item.type)) return { to: 'activities', talk: item.activity_id ? { id: item.activity_id, comment: item.comment_id ?? undefined } : undefined };
   if (item.type === 'campus_post') return { to: 'feed' };
@@ -75,7 +77,8 @@ export function pushTarget(data: unknown): Target {
   if (talkTypes.includes(String(type))) return { to: 'activities', talk: event ? { id: event, comment: id(values.comment_id) } : undefined };
   if (type === 'follow') return { to: 'profile', id: user };
   const club = id(values.club_id);
-  if (club && clubTypes.includes(String(type))) return { to: 'club', id: club };
+  if (club && type === 'group') return { to: 'group', id: club };
+  if (club && clubTypes.includes(String(type))) return clubTarget(club, String(type));
   return post ? { to: 'post', id: post, comment: id(values.comment_id) } : { to: 'inbox' };
 }
 

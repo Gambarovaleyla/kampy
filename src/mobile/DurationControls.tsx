@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { api, Post, serverNow } from './api';
-import { MenuModal, MenuPanel } from './BottomSheet';
+import { MenuPanel } from './BottomSheet';
 import { ChoiceRow } from './CategoryControls';
 import { timeLeft } from './expiry';
 import { colors, type } from './theme';
@@ -20,18 +20,13 @@ export function TimeLeft({ post }: { post: Post }) {
   return <Text style={[s.left, { color }]} numberOfLines={1}><Ionicons name="time-outline" size={13} color={color} /> {left.text}</Text>;
 }
 
-export function DurationSheet({ value, onChange, close }: { value?: number; onChange: (hours?: number) => void; close: () => void }) {
-  function choose(hours?: number) {
-    onChange(hours);
-    close();
-  }
-  return <MenuModal close={close}>
-    <MenuPanel title="Gönderin ne kadar görünsün?" close={close}>
-      <ChoiceRow icon="infinite-outline" label="Kalıcı" selected={!value} onPress={() => choose()} />
-      {api.durations().map(hours => <ChoiceRow key={hours} icon="time-outline" label={hours + ' saat'} selected={value === hours} onPress={() => choose(hours)} />)}
-      <Text style={s.hint}>Süre dolunca gönderi herkesten gizlenir ve arşivine taşınır.</Text>
-    </MenuPanel>
-  </MenuModal>;
+/** Inside a menu that the caller opens. */
+export function DurationPanel({ value, onChange, close }: { value?: number; onChange: (hours?: number) => void; close: () => void }) {
+  return <MenuPanel title="Gönderin ne kadar görünsün?" close={close}>
+    <ChoiceRow icon="infinite-outline" label="Kalıcı" selected={!value} onPress={() => onChange()} />
+    {api.durations().map(hours => <ChoiceRow key={hours} icon="time-outline" label={hours + ' saat'} selected={value === hours} onPress={() => onChange(hours)} />)}
+    <Text style={s.hint}>Süre dolunca gönderi herkesten gizlenir ve arşivine taşınır.</Text>
+  </MenuPanel>;
 }
 
 /** The chosen limit in the composer. */
@@ -50,6 +45,6 @@ export function DurationLine({ value, disabled, onPress, onClear }: { value: num
 const s = StyleSheet.create({
   left: { ...type.small, fontWeight: '600' },
   hint: { ...type.small, paddingHorizontal: 14, paddingTop: 8 },
-  line: { flexDirection: 'row', alignItems: 'center', gap: 8, marginLeft: 52 },
+  line: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   text: { flex: 1, minHeight: 44, justifyContent: 'center' },
 });

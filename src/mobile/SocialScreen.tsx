@@ -1,20 +1,26 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
-import React, { ReactElement, memo, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Animated, FlatList, Modal, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import React, { ReactElement, RefObject, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Animated, FlatList, Modal, Pressable, Share, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Activity, api, ApiError, ClubPage, Collection, errorMessage, Mix, PeopleList, Person, PlacePage, Post, PostView, Reply, serverNow, SocialProfile, Timeline, User } from './api';
-import { isClub, isGone } from './campusLife';
+import { canChat, isClub, isGone, managesPage, waitingRequests } from './campusLife';
 import { PostBody } from './PostText';
+import { UndoBar } from './UndoBar';
 import { ReportDesk } from './ReportDesk';
 import { RepostSheet } from './RepostSheet';
 import { PostMenu } from './PostMenu';
 import { CampusArt } from './CampusArt';
-import { COVER_RATIO, doubleTapAction, heartFrames, heartScale, relativeTime, tabOffset } from './profileTools';
+import { CoverShade } from './CoverShade';
+import { GroupInfo } from './GroupInfo';
+import { doubleTapAction, heartFrames, heartScale, relativeTime, tabOffset } from './profileTools';
 import { postLink, profileLink } from './links';
 import { useOnline, useReconnect } from './ConnectionBar';
 import { save, saved } from './device';
 import { Gallery, Photo } from './Photos';
 import { PostSkeleton } from './Skeleton';
+import { coverBand, coverPassed } from './navigation';
 import { moveTo, newPlace, Place, useListPlace } from './place';
 import { useTap } from './ZoomPhoto';
 import { Likers, People, Replies, Report, ReportForm, Sheet, SheetPage, TagSheet } from './ProfileLists';
@@ -22,6 +28,8 @@ import { CategoryLabel, CategorySheet, FilterBar } from './CategoryControls';
 import { EventCard, FeedListing, FeedSection, FeedSectionId, feedSections } from './CampusBoard';
 import { MenuModal, MenuPanel, Option } from './BottomSheet';
 import { ClubManage } from './ClubManage';
+import { GroupSheet } from './groupSheet';
+import { ClubMembers } from './ClubMembers';
 import { CollectionPicker, CollectionShelf } from './Collections';
 import { TimeLeft } from './DurationControls';
 import { ItemNotice } from './OfferParts';
@@ -30,15 +38,23 @@ import { kindOf, placeLabel } from './campusPlaces';
 import { MapPreview, needsPicture } from './MapPreview';
 import { openMap } from './openMap';
 import type { Category, QuestionState } from './categories';
-import { Button, Chip, EmptyState, ErrorMessage, IconName } from './components';
+import { BackButton, Button, Chip, EmptyState, ErrorMessage, IconName, ListRow } from './components';
 import { followClub, followPerson, joinClub, participate, react, repost, withPending, withPendingClub, withPendingFollow, withPendingSeat } from './postStore';
 import { colors, type } from './theme';
-import { applyActivities, applyClub, applyPosts, applyProfile, applyTimeline, FeedRow, feedRows, firstPosts, newMix, publish, subscribe, tracked, unwrap, withPage } from './timeline';
+import { applyActivities, applyClub, applyPosts, applyProfile, applyTimeline, FeedRow, feedRows, firstPosts, isReported, newMix, publish, subscribe, tracked, unwrap, withPage } from './timeline';
+import { visibilities } from './visibility';
 
 /** `post` lets the page open with what is already on screen, `write` also opens the keyboard, to `answer` a comment. */
 export type OpenPost = (id: string, options?: { post?: Post; write?: boolean; answer?: Reply; focus?: string }) => void;
 
+/** What lies behind the header of the app: a photo needs white text. Without a cover, or once it scrolled away, the header is white. */
+export type Head = { cover?: 'photo' | 'drawing'; options?: boolean };
+
 type Props = {
+  /** A profile starts at the top edge of the screen: this much of it lies behind the header. */
+  top?: number; onHead?: (head: Head) => void;
+  /** Filled with what the three dots in the header open. */
+  menu?: RefObject<(() => void) | undefined>;
   /** A hidden feed stays mounted so that coming back finds the same place. */
   visible?: boolean;
   user: User; bottomSpace: number; author?: string; following: boolean; notice: string | null;
@@ -59,12 +75,88 @@ const slop = { top: 4, bottom: 4, left: 8, right: 8 };
 type ProfileTab = 'posts' | 'replies' | 'reports';
 const tabs = { posts: 'Gönderiler', replies: 'Yanıtlar', reports: 'Şikâyetler' } as const;
 
-function ProfileHeader({ profile, university, own, viewer, busy, tab, onTab, onTabs, onEdit, onFollow, onMessage, onPeople, onOptions }: {
+/** The tabs of a profile. Each one stays mounted after its first visit, keeps its rows, and lines up with the others below the header. */
+function useProfileTabs<T extends string>(first: T, top: number) {
+  const { width } = useWindowDimensions();
+  const [tab, setTab] = useState(first);
+  const [opened, setOpened] = useState([first]);
+  const kept = useRef<Partial<Record<T, Place>>>({}).current;
+  const place = (key: T): Place => kept[key] ??= newPlace();
+  const tabsHeight = useRef(0);
+  const [passed, setPassed] = useState(false);
+  for (const key of opened) place(key).top = top;
+  useEffect(() => {
+    const active = place(tab);
+    active.moved = offset => setPassed(coverPassed(offset, width));
+    active.moved(active.want ?? active.offset);
+    return () => { active.moved = undefined; };
+  }, [tab, width]);
+
+  function select(next: T) {
+    if (next === tab) return;
+    const pinned = Math.max(0, place(tab).header - tabsHeight.current - top);
+    const offset = tabOffset(place(tab).offset, place(next).offset, pinned);
+    if (offset !== place(next).offset) moveTo(place(next), offset);
+    setOpened(old => old.includes(next) ? old : [...old, next]);
+    setTab(next);
+  }
+  return { tab, opened, place, passed, select, onTabs: (height: number) => { tabsHeight.current = height; } };
+}
+
+/** The lists behind the tabs, one above the other. Only the chosen one is seen. */
+function TabPages<T extends string>({ tab, opened, render }: { tab: T; opened: T[]; render: (key: T, active: boolean) => React.ReactNode }) {
+  return <View style={s.main}>{opened.map(key => {
+    const active = tab === key;
+    return <View key={key} style={[StyleSheet.absoluteFill, !active && s.hidden]} pointerEvents={active ? 'auto' : 'none'}
+      accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}>{render(key, active)}</View>;
+  })}</View>;
+}
+
+/** The top of every profile, of a student or a club: cover, photo, numbers, text, buttons and tabs. */
+function ProfileFrame<T extends string>({ top, cover, name, imageKey, stats, lines, text, actions, notices, tabs, tab, onTab, onTabs }: {
+  top: number; /** Undefined until it is known; null for the drawing. */ cover?: string | null; name: string; imageKey?: string | null;
+  stats: { label: string; count: number; onPress?: () => void }[]; lines: (string | null | undefined | false)[]; text?: string | null;
+  actions: React.ReactNode; notices: React.ReactNode; tabs: readonly (readonly [T, string])[]; tab: T; onTab: (tab: T) => void; onTabs: (height: number) => void;
+}) {
+  const { width } = useWindowDimensions();
+  return <>
+    <View style={[s.cover, { height: top + coverBand(width) }]}>
+      {cover ? <Photo label="Kapak fotoğrafı" imageKey={cover} style={StyleSheet.absoluteFill} /> : cover === null && <CampusArt />}
+    </View>
+    <View style={s.profile}>
+      <View style={s.summary}>
+        <View style={s.avatar}><Photo zoom name={name} imageKey={imageKey} size={76} /></View>
+        <View style={s.stats}>
+          {stats.map(({ label, count, onPress }) => <Pressable key={label} style={s.stat} disabled={!onPress} accessibilityRole={onPress ? 'button' : 'text'}
+            accessibilityLabel={count + ' ' + label} onPress={onPress}>
+            <Text style={s.number} numberOfLines={1} adjustsFontSizeToFit>{count}</Text>
+            <Text style={type.small} numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.3}>{label}</Text>
+          </Pressable>)}
+        </View>
+      </View>
+      <View style={s.identity}>
+        <Text style={type.heading} accessibilityRole="header">{name}</Text>
+        {lines.map(line => !!line && <Text key={line} style={type.small}>{line}</Text>)}
+      </View>
+      {text ? <Text style={type.body}>{text}</Text> : null}
+      {actions}
+    </View>
+    {notices}
+    <View style={s.tabs} accessibilityRole="tablist" onLayout={e => onTabs(e.nativeEvent.layout.height)}>{tabs.map(([key, label]) =>
+      <Pressable key={key} style={s.stat} accessibilityRole="tab" accessibilityState={{ selected: tab === key }} onPress={() => onTab(key)}>
+        <Text style={[s.tab, tab === key && s.active]}>{label}</Text>
+        {tab === key && <View style={s.underline} />}
+      </Pressable>)}</View>
+  </>;
+}
+
+function ProfileHeader({ profile, university, own, viewer, busy, tab, top, notices, onTab, onTabs, onEdit, onFollow, onMessage, onPeople }: {
+  top: number; notices: React.ReactNode;
   profile: SocialProfile; university: string; own: boolean; busy: boolean; tab: ProfileTab;
   /** A club neither follows nor writes to students. */
   viewer: User;
   onTab: (tab: ProfileTab) => void; onEdit: () => void; onFollow: () => void; onMessage?: (person: Person) => void;
-  onPeople: (list: PeopleList) => void; onOptions: () => void; onTabs: (height: number) => void;
+  onPeople: (list: PeopleList) => void; onTabs: (height: number) => void;
 }) {
   const [sharing, setSharing] = useState(false);
   // iOS shows its share sheet on top of the menu, so the menu closes afterwards.
@@ -84,60 +176,32 @@ function ProfileHeader({ profile, university, own, viewer, busy, tab, onTab, onT
       <Option icon="share-outline" label="Bağlantıyı paylaş" onPress={() => void share()} />
       <Option icon="link-outline" label="Bağlantıyı kopyala" onPress={() => void copy()} />
     </MenuPanel></MenuModal>}
-    <View style={s.cover}>
-      {profile.cover_key ? <Photo label="Kapak fotoğrafı" imageKey={profile.cover_key} style={StyleSheet.absoluteFill} /> : <View style={s.art}><CampusArt /></View>}
-      {!own && <Pressable style={s.options} accessibilityRole="button" accessibilityLabel="Hesap seçenekleri" disabled={busy} onPress={onOptions}>
-        <Ionicons name="ellipsis-horizontal" size={23} color={colors.onPrimary} />
-      </Pressable>}
-    </View>
-    <View style={s.profile}>
-      <View style={s.summary}>
-        <View style={s.avatar}><Photo zoom name={profile.display_name} imageKey={profile.avatar_key} size={76} /></View>
-        <View style={s.stats}>
-          {(['posts', 'followers', 'following'] as const).map((key, i) => {
-            const count = [profile.post_count, profile.follower_count, profile.following_count][i];
-            const label = ['gönderi', 'takipçi', 'takip'][i];
-            return <Pressable key={key} style={s.stat} accessibilityRole="button" accessibilityLabel={count + ' ' + label}
-              onPress={() => key === 'posts' ? onTab('posts') : onPeople(key)}>
-              <Text style={s.number} numberOfLines={1}>{count}</Text>
-              <Text style={type.small} numberOfLines={1} maxFontSizeMultiplier={1.3}>{label}</Text>
-            </Pressable>;
-          })}
-        </View>
-      </View>
-      <View style={s.identity}>
-        <Text style={type.heading}>{profile.display_name}</Text>
-        {!own && profile.username && <Text style={type.small}>@{profile.username}</Text>}
-        <Text style={type.small}>{[university, profile.department_name, year].filter(Boolean).join(' · ')}</Text>
-      </View>
-      {profile.bio ? <Text style={type.body}>{profile.bio}</Text> : null}
-      <View style={s.profileActions}>
+    <ProfileFrame top={top} cover={profile.cover_key ?? null} name={profile.display_name} imageKey={profile.avatar_key} notices={notices} text={profile.bio}
+      stats={[{ label: 'gönderi', count: profile.post_count, onPress: () => onTab('posts') }, { label: 'takipçi', count: profile.follower_count, onPress: () => onPeople('followers') },
+        { label: 'takip', count: profile.following_count, onPress: () => onPeople('following') }]}
+      lines={[!own && profile.username && '@' + profile.username, [university, profile.department_name, year].filter(Boolean).join(' · ')]}
+      tabs={(Object.keys(tabs) as ProfileTab[]).filter(key => key !== 'reports' || (own && viewer.admin)).map(key => [key, tabs[key]] as const)} tab={tab} onTab={onTab} onTabs={onTabs}
+      actions={<View style={s.profileActions}>
         {!isClub(viewer) && <ProfileButton label={own ? 'Profili düzenle' : profile.following ? 'Takibi bırak' : 'Takip et'}
           primary={!own && !profile.following} disabled={busy} onPress={own ? onEdit : onFollow} />}
         {!own && onMessage && !isClub(viewer) ? <>
           <ProfileButton label="Mesaj" name="Mesaj gönder" onPress={() => onMessage(profile)} />
           <ProfileButton icon="share-outline" label="Profili paylaş" onPress={() => setSharing(true)} />
         </> : <ProfileButton label="Paylaş" name="Profili paylaş" onPress={() => setSharing(true)} />}
-      </View>
-    </View>
-    <View style={s.tabs} accessibilityRole="tablist" onLayout={e => onTabs(e.nativeEvent.layout.height)}>{(Object.keys(tabs) as ProfileTab[]).filter(key => key !== 'reports' || (own && viewer.admin)).map(key =>
-      <Pressable key={key} style={s.stat} accessibilityRole="tab" accessibilityState={{ selected: tab === key }}
-        onPress={() => onTab(key)}>
-        <Text style={[s.tab, tab === key && s.active]}>{tabs[key]}</Text>
-        {tab === key && <View style={s.underline} />}
-      </Pressable>)}</View>
+      </View>} />
   </>;
 }
 
-function ProfileButton({ label, icon, name = label, primary = false, disabled = false, onPress }: {
+function ProfileButton({ label, icon, badge = 0, name = label, primary = false, disabled = false, onPress }: {
   /** Shown instead of the label, in a narrow button. */
-  icon?: IconName; label: string; name?: string; primary?: boolean; disabled?: boolean; onPress: () => void;
+  icon?: IconName; /** What waits behind the button, in its corner. */ badge?: number; label: string; name?: string; primary?: boolean; disabled?: boolean; onPress: () => void;
 }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={name} accessibilityState={{ disabled }} disabled={disabled}
     hitSlop={{ top: 3, bottom: 3 }} onPress={onPress}
     style={({ pressed }) => [s.profileButton, icon ? s.iconButton : s.wideButton, primary && s.follow, (pressed || disabled) && s.faded]}>
     {icon ? <Ionicons name={icon} size={19} color={colors.navy} />
-      : <Text style={[type.label, primary && { color: colors.onPrimary }]} numberOfLines={1}>{label}</Text>}
+      : <Text style={[type.label, s.buttonText, primary && { color: colors.onPrimary }]}>{label}</Text>}
+    {badge > 0 && <View style={s.badge}><Text style={s.badgeText} allowFontScaling={false}>{badge > 99 ? '99+' : badge}</Text></View>}
   </Pressable>;
 }
 
@@ -176,7 +240,8 @@ function PostRow({ open, user, post, sharer, onComment, onRepost, visit, onProfi
   const tap = useTap(onThread, post.archived ? undefined : likeOnly);
   const pinned = (sharer ?? post).pinned;
   // A repost whose original was hidden or deleted has nothing left to like or answer.
-  const empty = post.is_repost && !post.source;
+  const source = post.source?.reported ? null : post.source;
+  const empty = post.is_repost && !source;
   const images = post.image_keys ?? (post.image_key ? [post.image_key] : []);
   // The post's own page uses the full width; in a list the text lines up beside the photo of its author.
   const page = !onThread;
@@ -190,6 +255,7 @@ function PostRow({ open, user, post, sharer, onComment, onRepost, visit, onProfi
   }
   const quotesPage = <Quotes id={post.id} user={user} close={closeQuotes} onSessionChanged={onSessionChanged}
     visit={id => { closeQuotes(); visit(id); }} />;
+  const limit = post.visible_to && post.visible_to !== 'everyone' ? visibilities[post.visible_to] : undefined;
   const item = post.category === 'lost_found' ? post.item_status : undefined;
   const content = <>
     {item && <ItemNotice status={item} mine={post.author_id === user.id} />}
@@ -199,10 +265,10 @@ function PostRow({ open, user, post, sharer, onComment, onRepost, visit, onProfi
       </Pressable>}
       {post.has_source && <>
         {post.is_repost && <Text style={s.context}><Ionicons name="repeat" /> Yeniden paylaştı</Text>}
-        {post.source ? <Pressable accessibilityRole="button" accessibilityHint="Özgün gönderiyi açar" style={s.source} onPress={() => open(post.source!.id)}>
-          <Text style={type.label} numberOfLines={1}>{post.source.display_name} {post.source.username && <Text style={s.meta}>@{post.source.username}</Text>}</Text>
-          {!!post.source.body && <Text numberOfLines={6} style={type.body}>{post.source.body}</Text>}
-          {!!post.source.image_key && <Photo label="Özgün gönderi fotoğrafı" imageKey={post.source.image_key} width={260} style={{ width: '100%', height: 170, borderRadius: 12 }} />}
+        {source ? <Pressable accessibilityRole="button" accessibilityHint="Özgün gönderiyi açar" style={s.source} onPress={() => open(source.id)}>
+          <Text style={type.label} numberOfLines={1}>{source.display_name} {source.username && <Text style={s.meta}>@{source.username}</Text>}</Text>
+          {!!source.body && <Text numberOfLines={6} style={type.body}>{source.body}</Text>}
+          {!!source.image_key && <Photo label="Özgün gönderi fotoğrafı" imageKey={source.image_key} width={260} style={{ width: '100%', height: 170, borderRadius: 12 }} />}
         </Pressable> : <Text style={type.bodyMuted}>Özgün gönderiye erişilemiyor.</Text>}
       </>}
       {images.length > 0 && <Gallery images={images} onDoubleTap={post.archived ? undefined : likeOnly} />}
@@ -263,7 +329,7 @@ function PostRow({ open, user, post, sharer, onComment, onRepost, visit, onProfi
       <PlaceScreen id={post.place_id} name={post.location ?? 'Mekân'} user={user} close={() => setAtPlace(false)} onSessionChanged={onSessionChanged}
         visit={id => { setAtPlace(false); visit(id); }} />
     </Modal>}
-    {atClub && club && <Modal visible animationType="slide" onRequestClose={() => setAtClub(false)}>
+    {atClub && club && <Modal visible animationType="slide" statusBarTranslucent onRequestClose={() => setAtClub(false)}>
       <ClubScreen id={club.id} name={post.display_name} user={user} close={() => setAtClub(false)} onSessionChanged={onSessionChanged}
         visit={id => { setAtClub(false); visit(id); }} />
     </Modal>}
@@ -280,7 +346,8 @@ function PostRow({ open, user, post, sharer, onComment, onRepost, visit, onProfi
       <View style={s.main}>
         <View style={s.author}>
           <Pressable disabled={!openAuthor} onPress={openAuthor} style={[s.author, s.main]}>
-            <Text numberOfLines={1} style={s.byline}>{post.display_name}</Text>
+            <Text numberOfLines={club?.by_id ? 2 : 1} style={s.byline}>{post.display_name}{!!club?.by_id && <><Text style={s.joint}> ve </Text>
+              <Text accessibilityRole="link" onPress={() => visit(club.by_id!)}>{club.by}</Text></>}</Text>
             {!!club && <Ionicons name="people" size={14} color={colors.muted} accessibilityLabel="Kulüp" />}
             {!page && <Text style={s.meta}>{relativeTime(post.created_at)}{post.edited_at ? ' · düzenlendi' : ''}</Text>}
           </Pressable>
@@ -289,9 +356,9 @@ function PostRow({ open, user, post, sharer, onComment, onRepost, visit, onProfi
           </Pressable>
         </View>
         {page && post.username && <Text style={s.meta}>@{post.username}</Text>}
-        {!!club?.by && <Text style={s.meta}>{club.by} paylaştı · Yalnızca ekip görür</Text>}
+        {!!club?.by && !club.by_id && <Text style={s.meta}>{club.by} paylaştı · Yalnızca ekip görür</Text>}
         {/* One line under the name; it wraps only when it has to. */}
-        {(!!post.category || !!post.expires_at || !!post.location || !!post.members_only) && <View style={s.facts}>{!!post.members_only && <Text style={s.meta}><Ionicons name="lock-closed-outline" size={13} /> Üyelere özel</Text>}{!item && <CategoryLabel post={post} />}
+        {(!!post.category || !!post.expires_at || !!post.location || !!post.members_only || !!limit) && <View style={s.facts}>{!!post.members_only && <Text style={s.meta}><Ionicons name="lock-closed-outline" size={13} /> Üyelere özel</Text>}{!!limit && <Text style={s.meta}><Ionicons name={limit.icon} size={13} /> {limit.mark}</Text>}{!item && <CategoryLabel post={post} />}
         <TimeLeft post={post} />
         {!!post.location && (post.place_id && post.place_id !== here ? <Pressable accessibilityRole="button" accessibilityLabel={post.location + ' mekânını aç'} hitSlop={8}
           onPress={() => setAtPlace(true)} style={({ pressed }) => [s.location, pressed && s.faded]}>
@@ -353,7 +420,7 @@ export function PostDetail({ open, id, initial, write, answer, focus, user, clos
       if (next === shown.current) return;
       const own = shown.current.author_id === user.id;
       show(next);
-      if (next) return;
+      if (next && !isReported(next)) return;
       if (event.type === 'remove' && event.expired) { request.current++; setMenu(false); setGone(own ? 'archive' : 'gone'); }
       else close();
     });
@@ -453,49 +520,75 @@ function PlaceScreen({ id, name, user, visit, close, onSessionChanged }: {
   </SheetPage>;
 }
 
-/** The page of a club: what it is, its events and what it announced. The team manages it from here. */
-export function ClubScreen({ id, name, user, visit, close, onSessionChanged, embedded = false, visible = true, bottomSpace = 20, managing: opened, onManaging }: {
+type ClubTab = 'posts' | 'events';
+const clubTabs = [['posts', 'Duyurular'], ['events', 'Etkinlikler']] as const;
+
+/** The page of a club, laid out like the profile of a student. The team manages it from here. */
+export function ClubScreen({ id, name, user, visit, close, onSessionChanged, embedded = false, visible = true, bottomSpace = 20, top: given = 0, onHead, menu, showRequests }: {
+  showRequests?: boolean;
   id: string; name: string; user: User; visit: (id: string) => void; close?: () => void; onSessionChanged: () => void;
-  /** Inside a screen that has its own header. */
+  /** Inside a screen that has its own header, which `top`, `onHead` and `menu` belong to as in SocialScreen. */
   embedded?: boolean; visible?: boolean; bottomSpace?: number;
-  /** For a caller that opens "Yönet" itself. */
-  managing?: boolean; onManaging?: (open: boolean) => void;
-}) {
+} & Pick<Props, 'top' | 'onHead' | 'menu'>) {
+  const groupSheet = useContext(GroupSheet);
+  const insets = useSafeAreaInsets();
+  const [bar, setBar] = useState(insets.top + 58);
+  const top = embedded ? given : bar;
+  const { tab, opened, place, passed, select, onTabs } = useProfileTabs<ClubTab>('posts', top);
   const [club, setClub] = useState<ClubPage>();
   const [events, setEvents] = useState<Activity[]>([]);
   const [gone, setGone] = useState(false);
-  const [manage, setManage] = useState(false);
-  const managing = opened ?? manage;
-  const setManaging = onManaging ?? setManage;
+  const [managing, setManaging] = useState(false);
+  const [panel, setPanel] = useState<'chat' | 'members'>();
+  const [failure, setFailure] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const version = useRef(0);
   const [reporting, setReporting] = useState(false);
   const [detail, setDetail] = useState<{ id: string } & Parameters<OpenPost>[1]>();
   const open: OpenPost = (next, options) => setDetail({ id: next, ...options });
   const active = useRef(true);
 
   async function load() {
+    const request = ++version.current;
     try {
       const next = await tracked(async () => {
         const page = await api.club(id);
         return { club: withPendingClub(page.club), activities: page.activities.map(withPendingSeat) };
       }, (page, event) => ({ club: applyClub(page.club, event), activities: applyActivities(page.activities, event) }));
-      if (!active.current) return;
+      if (!active.current || request !== version.current) return;
+      setFailure(null);
       setClub(next.club);
       setEvents(next.activities);
     } catch (e) {
-      // The list below shows every other problem and offers to try again.
-      if (active.current && e instanceof ApiError && e.status === 404) setGone(true);
+      if (!active.current || request !== version.current) return;
+      if (e instanceof ApiError && e.status === 404) setGone(true);
+      else setFailure(errorMessage(e, 'Kulüp bilgileri yüklenemedi.'));
     }
+  }
+  async function refresh() {
+    setRefreshing(true);
+    await load();
+    if (active.current) setRefreshing(false);
   }
   useEffect(() => {
     active.current = true;
-    void load();
+    if (visible) void load();
     return () => { active.current = false; };
-  }, [id]);
+  }, [id, visible, managing]);
   useEffect(() => subscribe(event => {
-    if (event.type === 'stale') return void load();
+    if (event.type === 'stale' || event.type === 'new' || event.type === 'remove') return void load();
     if (event.type === 'club') setClub(old => old && applyClub(old, event));
     if (event.type === 'activity') setEvents(old => applyActivities(old, event));
   }), [id]);
+
+  const cover = !club || gone || passed ? undefined : club.cover_key ? 'photo' : 'drawing';
+  const reportable = !!club && !club.role && !gone;
+  useEffect(() => onHead?.({ cover, options: reportable }), [cover, reportable]);
+  useEffect(() => () => onHead?.({}), []);
+  function options() {
+    Alert.alert(club?.name ?? name, 'Kulüp seçenekleri', [{ text: 'Şikâyet et', onPress: () => setReporting(true) }, { text: 'Vazgeç', style: 'cancel' }]);
+  }
+  useEffect(() => { if (menu) menu.current = options; });
 
   function leave() {
     if (!club) return;
@@ -505,54 +598,110 @@ export function ClubScreen({ id, name, user, visit, close, onSessionChanged, emb
     ]);
   }
 
-  const framed = (content: ReactElement) => embedded ? content : <SheetPage title="Kulüp" close={close ?? (() => {})}>{content}</SheetPage>;
-  if (gone) return framed(<EmptyState icon="people-outline" title="Bu kulüp artık görüntülenemiyor" description="Sayfası kapatılmış olabilir." />);
-  return framed(<>
+  function changed(next: ClubPage) {
+    version.current++;
+    setClub(next);
+    if (next.requests !== club?.requests || next.members !== club?.members) {
+      publish({ type: 'club', id, change: old => ({ ...old, requests: next.requests, members: next.members }) });
+    }
+  }
+  function closePanel() {
+    setPanel(undefined);
+    void load();
+  }
+  /** The same chat as in the messages tab. */
+  const groupOf = ({ id, name, logo_key }: ClubPage) => ({ id, name, image_key: logo_key ?? null });
+  const group = (club: ClubPage, close: () => void) => groupSheet(groupOf(club), close, visit);
+  if (gone) {
+    const missing = <EmptyState icon="people-outline" title="Bu kulüp artık görüntülenemiyor" description="Sayfası kapatılmış olabilir." />;
+    return embedded ? <View style={{ paddingTop: top }}>{missing}</View> : <SheetPage title="Kulüp" close={close ?? (() => {})}>{missing}</SheetPage>;
+  }
+  if (showRequests && close && (!club || managesPage(club.role))) {
+    return <SheetPage title="Üyelik başvuruları" close={close}>
+      {club ? <ClubMembers club={club} status="pending" changed={changed} />
+        : failure ? <View style={s.notice}><ErrorMessage message={failure} /><Button label="Yenile" onPress={() => void load()} /></View>
+        : <ActivityIndicator color={colors.primary} style={s.notice} />}
+    </SheetPage>;
+  }
+
+  const student = !isClub(user);
+  const stats = club ? [
+    { label: 'duyuru', count: club.posts, onPress: () => select('posts') }, { label: 'takipçi', count: club.followers },
+    // Only those in the group see who the members are.
+    { label: 'üye', count: club.members, onPress: canChat(club) ? () => setPanel('members') : undefined },
+  ].flatMap(({ count, ...rest }) => count === undefined ? [] : [{ count, ...rest }]) : [];
+  const header = <ProfileFrame top={top} cover={club && (club.cover_key ?? null)} name={club?.name ?? name} imageKey={club?.logo_key} stats={stats}
+    lines={['Kulüp · ' + user.university_name]} text={club?.description} tabs={clubTabs} tab={tab} onTab={select} onTabs={onTabs}
+    notices={failure && <View style={s.notice}><ErrorMessage message={failure} /><Button label="Yenile" variant="secondary" onPress={() => void load()} /></View>}
+    actions={club && <>
+      <View style={s.profileActions}>
+        {!!club.role && <ProfileButton label="Yönet" primary badge={waitingRequests(club)}
+          name={waitingRequests(club) ? 'Yönet, ' + waitingRequests(club) + ' üyelik başvurusu bekliyor' : undefined} onPress={() => setManaging(true)} />}
+        {student && <ProfileButton label={club.following ? 'Takibi bırak' : 'Takip et'} onPress={() => followClub(club)} />}
+        {student && !club.role && club.membership !== undefined && (club.membership === null ? <ProfileButton primary label="Üye ol" name="Üyelik başvurusu gönder" onPress={() => joinClub(club, true)} />
+          : <ProfileButton label={club.membership === 'member' ? 'Üyesin' : 'Başvuru bekliyor'} onPress={leave} />)}
+      </View>
+      {/* The team finds the applications under "Yönet", and the group there and in the messages. */}
+      {club.role ? null : canChat(club) ? <View style={s.shortcut}>
+        <ListRow title="Kulüp grubu" icon="chatbubbles-outline" value="Üyeler ve kulüp ekibi" onPress={() => setPanel('chat')} />
+      </View> : student && club.membership !== undefined && <Text style={type.small}>
+        {club.membership === 'pending' ? 'Başvurun onaylanınca kulübün grubuna eklenirsin. Geri çekmek için başvuruna dokun.' : 'Başvurmak için “Üye ol”a dokun. Kulüp onayladığında grubuna eklenirsin.'}
+      </Text>}
+    </>} />;
+  const page = <>
     {reporting && <Sheet title="Kulübü şikâyet et" close={() => setReporting(false)}><ReportForm kind="club" id={id} close={() => setReporting(false)} /></Sheet>}
-    {managing && club && <Modal visible animationType="slide" onRequestClose={() => setManaging(false)}>
-      <ClubManage club={club} me={user.id} close={() => setManaging(false)} changed={next => {
-        setClub(next);
+    {panel === 'chat' && club && canChat(club) && group(club, closePanel)}
+    {panel === 'members' && club && canChat(club) && <GroupInfo club={groupOf(club)} me={user.id} close={closePanel} onClub={closePanel}
+      onProfile={person => { setPanel(undefined); visit(person); }} changed={() => {}} />}
+    {managing && club?.role && <ClubManage club={club} user={user} group={close => group(club, close)} close={() => setManaging(false)} changed={next => {
+        changed(next);
         // The logo is also the picture of the account.
-        if (isClub(user)) onSessionChanged();
-      }} left={() => { setManaging(false); void load(); publish({ type: 'new' }); }}
+        if (!student && club.logo_key !== next.logo_key) onSessionChanged();
+      }} left={() => { setManaging(false); publish({ type: 'new' }); }}
         published={what => {
           setManaging(false);
           if (what === 'post') publish({ type: 'new' });
-          else void load();
-        }} />
-    </Modal>}
+        }} />}
     {detail && <PostDetail key={detail.id} open={open} id={detail.id} initial={detail.post} write={detail.write} answer={detail.answer} user={user}
       close={() => setDetail(undefined)} onProfile={visit} onSessionChanged={onSessionChanged} />}
-    <Posts club={id} visible={visible} view="posts" user={user} following={false} bottomSpace={bottomSpace} onLoaded={() => { if (!club) void load(); }} onPost={open}
-      onFilter={() => {}} onCreate={() => {}} visit={visit} onSessionChanged={onSessionChanged} header={<>
-        <View style={s.placeHead}>
-          <Photo zoom name={club?.name ?? name} imageKey={club?.logo_key} size={64} />
-          <View style={s.main}>
-            <Text style={type.heading} accessibilityRole="header">{club?.name ?? name}</Text>
-            <Text style={type.small}>{club ? club.followers + ' takipçi' : ' '}</Text>
-          </View>
-        </View>
-        {club && <View style={s.clubInfo}>
-          <Text style={type.body}>{club.description}</Text>
-          <View style={s.profileActions}>
-            {!isClub(user) && <ProfileButton label={club.following ? 'Takibi bırak' : 'Takip et'} primary={!club.following && !club.role} onPress={() => followClub(club)} />}
-            {!isClub(user) && !club.role && club.membership !== undefined && (club.membership === null ? <ProfileButton label="Üye ol" onPress={() => joinClub(club, true)} />
-              : <ProfileButton label={club.membership === 'member' ? 'Üyesin' : 'İstek gönderildi'} onPress={leave} />)}
-            {!!club.role && <ProfileButton label="Yönet" primary onPress={() => setManaging(true)} />}
-            {!club.role && <ProfileButton icon="flag-outline" label="Kulübü şikâyet et" onPress={() => setReporting(true)} />}
-          </View>
-        </View>}
-        {events.length > 0 && <View>
-          <View style={s.clubInfo}><Text style={type.heading} accessibilityRole="header">Yaklaşan etkinlikler</Text></View>
-          {events.map(event => <EventCard key={event.id} user={user} event={event} onProfile={visit} changed={() => void load()} toggle={join => participate(event.id, join)} />)}
-        </View>}
-        <View style={s.clubPosts}><Text style={type.heading} accessibilityRole="header">Duyurular</Text></View>
-      </>} />
-  </>);
+    <TabPages tab={tab} opened={opened} render={(key, active) => key === 'events'
+      ? <ClubEvents events={club && events} user={user} place={place(key)} visible={visible && active} header={header} bottomSpace={bottomSpace} refreshing={refreshing} refresh={() => void refresh()} visit={visit} />
+      : <Posts club={id} place={place(key)} visible={visible && active} view="posts" user={user} following={false} bottomSpace={bottomSpace} onLoaded={() => {}} onRefreshClub={() => void load()} onPost={open}
+        onFilter={() => {}} onCreate={() => {}} visit={visit} onSessionChanged={onSessionChanged} header={header} />} />
+  </>;
+  if (embedded) return page;
+  const onPhoto = cover === 'photo';
+  return <View style={s.clubPage}>
+    <StatusBar style={onPhoto ? 'light' : 'dark'} />
+    {page}
+    <View style={[s.clubBar, !cover && s.clubBarWhite, { paddingTop: insets.top + 6 }]} onLayout={event => setBar(event.nativeEvent.layout.height)}>
+      {cover && <CoverShade color={onPhoto ? colors.ink : colors.surface} />}
+      <BackButton onPress={close ?? (() => {})} />
+      <Text style={[type.heading, s.main]} numberOfLines={1}>{cover ? '' : club?.name ?? name}</Text>
+      {reportable && <Pressable accessibilityRole="button" accessibilityLabel="Kulüp seçenekleri" hitSlop={6} onPress={options} style={({ pressed }) => [s.clubOptions, pressed && s.faded]}>
+        <Ionicons name="ellipsis-horizontal" size={26} color={onPhoto ? colors.onPrimary : colors.ink} />
+      </Pressable>}
+    </View>
+    <UndoBar bottom={insets.bottom + 12} />
+  </View>;
+}
+
+/** The coming events of a club, beside its announcements. */
+function ClubEvents({ events, user, place: given, visible, header, bottomSpace, refreshing, refresh, visit }: {
+  events?: Activity[]; user: User; place: Place; visible: boolean; header: ReactElement; bottomSpace: number; refreshing: boolean; refresh: () => void; visit: (id: string) => void;
+}) {
+  const list = useRef<FlatList<Activity>>(null);
+  const { minHeight, onHeader, props } = useListPlace(given, list);
+  return <FlatList ref={list} {...props} style={s.list} contentContainerStyle={{ paddingBottom: bottomSpace, minHeight }} scrollsToTop={visible}
+    data={events ?? []} keyExtractor={event => event.id} refreshing={refreshing} onRefresh={refresh}
+    ListHeaderComponent={<View onLayout={onHeader}>{header}</View>}
+    renderItem={({ item }) => <EventCard user={user} event={item} onProfile={visit} changed={refresh} toggle={join => participate(item.id, join)} />}
+    ListEmptyComponent={events ? <EmptyState icon="calendar-clear-outline" title="Yaklaşan etkinlik yok" description="Kulübün etkinlikleri burada görünür." />
+      : <ActivityIndicator color={colors.primary} style={s.notice} />} />;
 }
 
 /** One list of posts: a feed, a collection, search results, the quotes of a post, or the posts of a profile. */
-export function Posts({ visible, user, author, following, collection, folder, find, quotes, at, club, category, state, view, place: given, header, bottomSpace, onLoaded, onPost, onFilter, onExplore, onCreate, onMessage, onClub, visit, onSessionChanged }:
+export function Posts({ visible, user, author, following, collection, folder, find, quotes, at, club, category, state, view, place: given, header, bottomSpace, onLoaded, onRefreshClub, onPost, onFilter, onExplore, onCreate, onMessage, onClub, visit, onSessionChanged }:
   Pick<Props, 'user' | 'author' | 'following' | 'collection' | 'bottomSpace' | 'onPost' | 'onFilter' | 'onExplore' | 'onCreate' | 'onMessage' | 'onClub' | 'onSessionChanged'> & {
     /** One of the reader's collections of saved posts. */
     folder?: string;
@@ -567,6 +716,7 @@ export function Posts({ visible, user, author, following, collection, folder, fi
     category?: Category; state?: QuestionState;
     visible: boolean; view: PostView; place?: Place; header: React.ReactNode; visit: (id: string) => void;
     onLoaded: (profile: SocialProfile | null) => void;
+    onRefreshClub?: () => void;
   }) {
   // The campus feed opens with the posts from the last visit and is renewed behind them, also without a connection.
   const campus = !author && !following && !collection && !find && !quotes && !at && !club && !category;
@@ -694,9 +844,9 @@ export function Posts({ visible, user, author, following, collection, folder, fi
         props.onScroll(event);
         if (visible && waiting.current && !loading && place.offset < NEAR_TOP) void load('quiet');
       }}
-      refreshing={loading === 'refresh' && !!data} onRefresh={() => void load()}
+      refreshing={loading === 'refresh' && !!data} onRefresh={() => { onRefreshClub?.(); void load(); }}
       onEndReached={() => { if (data?.has_more && !loading && !error && !menu) void load('more'); }} onEndReachedThreshold={0.5}
-      ListHeaderComponent={<View onLayout={onHeader}>{failure && retry}{header}</View>}
+      ListHeaderComponent={<View onLayout={onHeader}>{!author && !club && failure && retry}{header}{(author || club) && failure && !rows.length && retry}</View>}
       renderItem={({ item: row }) => {
         if ('event' in row) return <View style={s.event}>
           <EventCard user={user} featured event={row.event} openClub={onClub} onProfile={visit} changed={() => void renewEvents().catch(failed)} toggle={joins => participate(row.event.id, joins, signedOut)} />
@@ -737,12 +887,8 @@ export function Posts({ visible, user, author, following, collection, folder, fi
 // While hidden, the feed skips its parent's renders, for example on every letter typed in the composer.
 export const SocialScreen = memo(function SocialScreen(screen: Props) {
   const { visible = true, user, onPost, bottomSpace, author, following, notice, backupPrompt, collection, onBlocked, onFilter, onProfile, onEdit,
-    onMessage, onClub, onExplore, start, onCreate, onSessionChanged } = screen;
-  const [tab, setTab] = useState<ProfileTab>('posts');
-  // Tabs stay mounted after the first visit, so each one keeps its rows and its place.
-  const [opened, setOpened] = useState<ProfileTab[]>(['posts']);
-  const places = useRef({ posts: newPlace(), replies: newPlace(), reports: newPlace() }).current;
-  const tabsHeight = useRef(0);
+    onMessage, onClub, onExplore, start, onCreate, onSessionChanged, top = 0, onHead, menu } = screen;
+  const { tab, opened, place, passed, select, onTabs } = useProfileTabs<ProfileTab>('posts', top);
   const [profile, setProfile] = useState<SocialProfile | null>(null);
   const [people, setPeople] = useState<PeopleList>();
   const [report, setReport] = useState(false);
@@ -786,17 +932,8 @@ export const SocialScreen = memo(function SocialScreen(screen: Props) {
     } finally { setBusy(false); }
   }
 
-  function selectTab(next: ProfileTab) {
-    if (next === tab) return;
-    const top = Math.max(0, places[tab].header - tabsHeight.current);
-    const offset = tabOffset(places[tab].offset, places[next].offset, top);
-    if (offset !== places[next].offset) moveTo(places[next], offset);
-    setOpened(old => old.includes(next) ? old : [...old, next]);
-    setTab(next);
-  }
-
   function options() {
-    if (!profile) return;
+    if (!profile || busy) return;
     Alert.alert(profile.display_name, 'Hesap seçenekleri', [
       { text: 'Şikâyet et', onPress: () => setReport(true) },
       { text: 'Engelle', style: 'destructive', onPress: () => Alert.alert('Hesabı engelle?',
@@ -815,30 +952,47 @@ export const SocialScreen = memo(function SocialScreen(screen: Props) {
     if (id !== author) onProfile(id);
   }
 
-  const header = <>
+  const covered = !!author && !!profile && !profile.club_id;
+  const cover = !covered || passed ? undefined : profile.cover_key ? 'photo' : 'drawing';
+  useEffect(() => onHead?.({ cover, options: covered && !own }), [cover, covered, own]);
+  useEffect(() => () => onHead?.({}), []);
+  useEffect(() => { if (menu && !profile?.club_id) menu.current = options; });
+
+  const notices = <>
       {error && <View style={s.notice}><ErrorMessage message={error} /></View>}
       {notice && <View style={s.notice}><Chip icon="checkmark-circle" label={notice} tone="success" /></View>}
       {backupPrompt && <View style={s.notice}>{backupPrompt}</View>}
+  </>;
+  const header = <>
+      {author && !profile && <View style={{ height: top }} />}
+      {!(author && profile) && notices}
       {!author && !collection && <>
         <View accessibilityRole="tablist" style={s.tabs}>
+          {/* As wide as the filter on the other side, which keeps a single title in the middle. */}
+          {isClub(user) && categorized && <View style={s.filter} />}
           {(isClub(user) ? ['Kampüs'] : ['Kampüs', 'Takip']).map((label, i) => {
-            const active = following === Boolean(i);
+            const active = section !== 'clubs' && following === Boolean(i);
             return <Pressable key={label} accessibilityRole="tab" accessibilityState={{ selected: active }}
-              style={s.stat} onPress={() => onFilter(Boolean(i))}>
+              style={s.stat} onPress={() => { filter(); onFilter(Boolean(i)); }}>
               <Text style={[s.tab, active && s.active]}>{label}</Text>
               {active && <View style={s.underline} />}
             </Pressable>;
           })}
-          {categorized && <Pressable accessibilityRole="button" accessibilityLabel="Kategoriye göre süz" accessibilityState={{ selected: !!category || !!section }}
+          {!isClub(user) && onClub && <Pressable accessibilityRole="tab" accessibilityState={{ selected: section === 'clubs' }}
+            style={s.stat} onPress={() => filter(undefined, undefined, 'clubs')}>
+            <Text style={[s.tab, section === 'clubs' && s.active]}>Kulüpler</Text>
+            {section === 'clubs' && <View style={s.underline} />}
+          </Pressable>}
+          {categorized && (section === 'clubs' ? <View style={s.filter} /> : <Pressable accessibilityRole="button" accessibilityLabel="Kategoriye göre süz" accessibilityState={{ selected: !!category || !!section }}
             onPress={() => setFiltering(true)} style={({ pressed }) => [s.filter, pressed && s.faded]}>
             <Ionicons name="options-outline" size={21} color={category || section ? colors.primary : colors.muted} />
-          </Pressable>}
+          </Pressable>)}
         </View>
-        {(category || section) && <View style={s.categories}><FilterBar value={category} section={feedSections.find(({ id }) => id === section)} state={state} onChange={(next, questions) => filter(next, questions)} /></View>}
+        {section !== 'clubs' && (category || section) && <View style={s.categories}><FilterBar value={category} section={feedSections.find(({ id }) => id === section)} state={state} onChange={(next, questions) => filter(next, questions)} /></View>}
       </>}
       {collection === 'saved' && <CollectionShelf rows={folders} value={folder} onRows={setFolders} onChange={setFolder} />}
       {author && profile && <ProfileHeader profile={profile} university={user.university_name} own={own} viewer={user}
-        tab={tab} onTab={selectTab} onTabs={height => { tabsHeight.current = height; }} onPeople={setPeople} onOptions={options} onMessage={onMessage}
+        top={top} notices={notices} tab={tab} onTab={select} onTabs={onTabs} onPeople={setPeople} onMessage={onMessage}
         onEdit={onEdit} busy={busy} onFollow={() => followPerson(profile, err => {
           if (err instanceof ApiError && (err.status === 401 || err.status === 403)) onSessionChanged();
         })} />}
@@ -846,8 +1000,8 @@ export const SocialScreen = memo(function SocialScreen(screen: Props) {
   const shared = { user, author, following, collection, header, bottomSpace, onLoaded: setProfile, onPost, onFilter, onExplore, onCreate, onMessage, onClub, visit, onSessionChanged };
 
   // The name of a club above a comment leads to its page. A student account has none.
-  if (author && profile?.club_id) return <ClubScreen embedded visible={visible} bottomSpace={bottomSpace} id={profile.club_id} name={profile.display_name} user={user}
-    visit={onProfile} onSessionChanged={onSessionChanged} />;
+  if (author && profile?.club_id) return <ClubScreen embedded visible={visible} top={top} onHead={onHead} menu={menu} bottomSpace={bottomSpace} id={profile.club_id}
+    name={profile.display_name} user={user} visit={onProfile} onSessionChanged={onSessionChanged} />;
   return <>
     {filtering && <CategorySheet filter value={category}
       // Following is about people and clubs; the rest belongs to the whole campus. A club account follows no clubs.
@@ -861,51 +1015,43 @@ export const SocialScreen = memo(function SocialScreen(screen: Props) {
     {section ? <FeedSection key={section} user={user} section={section} header={header} bottomSpace={bottomSpace} message={onMessage} openClub={onClub ?? (() => {})} onProfile={visit}
       onError={err => { if (err instanceof ApiError && (err.status === 401 || err.status === 403)) onSessionChanged(); }} />
     : !author ? <Posts {...shared} key={category + ':' + state + ':' + folder} folder={folder} category={category} state={state} visible={visible} view={collection ?? 'posts'}
-      onLoaded={() => setCategorized(api.hasCategories())} /> : <View style={s.main}>
-      {opened.map(key => {
-        const active = tab === key;
-        return <View key={key} style={[StyleSheet.absoluteFill, !active && s.hidden]} pointerEvents={active ? 'auto' : 'none'}
-          accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}>
-          {key === 'reports' ? own && user.admin && <ReportDesk me={user.id} header={header} place={places.reports} visible={visible && active} bottomSpace={bottomSpace} />
-            : key === 'replies' ? <Replies bottomSpace={bottomSpace} target={{ author }} me={user} header={header} place={places.replies} visible={visible && active}
-            onProfile={visit} onOpen={onPost} onThread={id => onPost(id)} onAnswer={reply => onPost(reply.post_id, { write: true, answer: reply })} />
-            : <Posts {...shared} view={key} place={places[key]} visible={visible && active} />}
-        </View>;
-      })}
-    </View>}
+      onLoaded={() => setCategorized(api.hasCategories())} /> : <TabPages tab={tab} opened={opened} render={(key, active) => key === 'reports'
+      ? own && user.admin && <ReportDesk me={user.id} header={header} place={place(key)} visible={visible && active} bottomSpace={bottomSpace} />
+      : key === 'replies' ? <Replies bottomSpace={bottomSpace} target={{ author }} me={user} header={header} place={place(key)} visible={visible && active}
+        onProfile={visit} onOpen={onPost} onThread={id => onPost(id)} onAnswer={reply => onPost(reply.post_id, { write: true, answer: reply })} />
+      : <Posts {...shared} view={key} place={place(key)} visible={visible && active} />} />}
   </>;
 }, (before, after) => before.visible === false && after.visible === false);
 
 const line = { borderBottomWidth: 1, borderBottomColor: colors.hairline };
 const s = StyleSheet.create({
+  joint: { fontWeight: '400' },
   list: { flex: 1, width: '100%', maxWidth: 680, alignSelf: 'center', backgroundColor: colors.surface },
   profile: { paddingHorizontal: 16, paddingBottom: 10, gap: 10 },
   summary: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   number: { ...type.label, fontSize: 17, lineHeight: 22, fontWeight: '700' },
   identity: { gap: 2 },
   profileActions: { flexDirection: 'row', gap: 8, marginTop: 2 },
-  profileButton: { minHeight: 38, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10,
+  buttonText: { textAlign: 'center' },
+  badge: { position: 'absolute', top: -7, right: -5, minWidth: 20, height: 20, paddingHorizontal: 5, borderRadius: 10, backgroundColor: colors.danger, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.surface },
+  badgeText: { fontSize: 11, lineHeight: 14, fontWeight: '700', color: colors.onPrimary },
+  profileButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8, paddingVertical: 6,
     borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
   wideButton: { flex: 1 },
   iconButton: { width: 46, paddingHorizontal: 0 },
   follow: { backgroundColor: colors.primary, borderColor: colors.primary },
   faded: { opacity: 0.6 },
-  // A short band: the posts matter more here than the cover, which keeps its full size in the profile editor.
-  cover: { width: '100%', height: 96, backgroundColor: colors.tint, overflow: 'hidden', justifyContent: 'center' },
+  cover: { width: '100%', backgroundColor: colors.tint, overflow: 'hidden' },
   source: { padding: 12, gap: 8, borderWidth: 1, borderRadius: 16, borderColor: colors.hairline },
   stat: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 46 },
-  stats: { flex: 1, flexDirection: 'row', paddingTop: 6 },
-  avatar: { padding: 3, marginTop: -26, borderRadius: 41, backgroundColor: colors.surface },
-  // Drawn at full size, so that the band shows its middle.
-  art: { width: '100%', aspectRatio: COVER_RATIO },
-  options: { position: 'absolute', top: 8, right: 12, backgroundColor: '#142D4DAA', borderRadius: 22,
-    width: 44, height: 44, justifyContent: 'center', alignItems: 'center' },
+  stats: { flex: 1, flexDirection: 'row', paddingTop: 8 },
+  avatar: { padding: 3, marginTop: -30, borderRadius: 41, backgroundColor: colors.surface },
   heart: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   count: { minHeight: 40, minWidth: 24, marginLeft: -7, justifyContent: 'center' },
   tabs: { flexDirection: 'row', paddingHorizontal: 10, ...line },
   categories: line,
   filter: { width: 44, alignItems: 'center', justifyContent: 'center' },
-  tab: { paddingVertical: 13, color: colors.muted, fontSize: 15, fontWeight: '600' },
+  tab: { paddingVertical: 13, color: colors.muted, fontSize: 15, fontWeight: '600', textAlign: 'center' },
   active: { color: colors.ink, fontWeight: '700' },
   underline: { position: 'absolute', bottom: 0, width: 44, height: 3, borderRadius: 2, backgroundColor: colors.primary },
   post: { gap: 6, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 4, ...line },
@@ -921,8 +1067,11 @@ const s = StyleSheet.create({
   facts: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 },
   location: { flexShrink: 1 },
   link: { color: colors.primary },
-  clubInfo: { paddingHorizontal: 16, paddingTop: 12, gap: 10 },
-  clubPosts: { paddingHorizontal: 16, paddingTop: 18, paddingBottom: 8, ...line },
+  clubPage: { flex: 1, backgroundColor: colors.surface },
+  clubBar: { position: 'absolute', top: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingBottom: 8 },
+  clubBarWhite: { backgroundColor: colors.surface },
+  clubOptions: { width: 42, height: 44, alignItems: 'center', justifyContent: 'center' },
+  shortcut: { borderRadius: 16, backgroundColor: colors.tint, overflow: 'hidden' },
   placeHead: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingTop: 10 },
   placeIcon: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background },
   placeMap: { paddingHorizontal: 16, paddingTop: 12, gap: 6 },
@@ -931,7 +1080,7 @@ const s = StyleSheet.create({
   actions: { flexDirection: 'row', alignItems: 'center' },
   save: { marginLeft: 'auto', alignItems: 'flex-end' },
   icon: { minHeight: 40, minWidth: 28, justifyContent: 'center' },
-  control: { minHeight: 40, minWidth: 74, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  control: { flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 5 },
   main: { flex: 1 },
   context: { ...type.small, fontWeight: '600' },
   byline: { fontWeight: '700', fontSize: 15, lineHeight: 20, color: colors.ink, letterSpacing: -0.2, flexShrink: 1 },

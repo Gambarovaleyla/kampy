@@ -12,11 +12,8 @@ $db->exec("ALTER TABLE universities ADD COLUMN name TEXT; ALTER TABLE universiti
     UPDATE universities SET name = 'Test Üniversitesi';
     ALTER TABLE users ADD COLUMN email TEXT; ALTER TABLE users ADD COLUMN backup_email TEXT; ALTER TABLE users ADD COLUMN pending_backup_email TEXT; ALTER TABLE users ADD COLUMN password_hash TEXT;
     ALTER TABLE user_sessions ADD COLUMN access_token_hash TEXT; ALTER TABLE user_sessions ADD COLUMN refresh_token_hash TEXT; ALTER TABLE user_sessions ADD COLUMN access_expires_at TEXT;
-    ALTER TABLE messages ADD COLUMN body TEXT;
     CREATE TABLE activity_alerts(activity_id INTEGER, user_id INTEGER, kind TEXT, due_at TEXT, sent_at TEXT);
     CREATE TABLE campus_images(storage_key TEXT PRIMARY KEY, owner_id INTEGER, post_id INTEGER, jpeg BLOB);
-    CREATE TABLE reports(id INTEGER PRIMARY KEY, reporter_id INTEGER, target_type TEXT, target_id INTEGER, reason TEXT, status TEXT DEFAULT 'pending',
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP, handled_by INTEGER, handled_at TEXT);
     CREATE TABLE feedback(id INTEGER PRIMARY KEY, user_id INTEGER, type TEXT, message TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, handled_at TEXT);
     UPDATE users SET email = 'ogrenci' || id || '@ogr.test.edu.tr';
     INSERT INTO campus_clubs(id, owner_id, university_id, name, description, approved_at) VALUES (1, 2, 1, 'Kamp', 'Doğa', CURRENT_TIMESTAMP)");
@@ -52,7 +49,9 @@ $db->exec("INSERT INTO post_media(post_id, storage_key, media_type) VALUES ($pos
 $tell = fn(int $user, string $reason = 'Hakaret'): array => $api->reportPost($who($user), ['post_id' => $post, 'reason' => $reason]);
 refused(fn() => $tell(3), 'invalid_report');
 refused(fn() => $tell(1, 'x'), 'invalid_report');
-$tell(1); $tell(1, 'Yine hakaret'); $tell(4, 'Rahatsız edici');
+$tell(1);
+refused(fn() => $tell(1, 'Yine hakaret'), 'post_missing');
+$tell(4, 'Rahatsız edici');
 [$row] = $open();
 check(count($open()) === 1 && $row['total'] === 2 && $row['type'] === 'post' && $row['body'] === 'Kötü söz' && $row['images'] === [$photo] && !$row['gone'], 'one row');
 check(array_column($row['reasons'], 'reason') === ['Rahatsız edici', 'Hakaret'] && $row['owner']['display_name'] === 'Ayşe' && !$row['owner']['suspended']
@@ -62,15 +61,21 @@ check(array_column($row['reasons'], 'reason') === ['Rahatsız edici', 'Hakaret']
 $far = ['admin' => true] + $who(60);
 $sees = fn(array $viewer, string $key): bool => (new ReflectionMethod($api, 'reportedPhoto'))->invoke($api, $viewer, $key);
 check($sees($far, $photo) && !$sees($far, $other) && !$sees($who(60), $photo), 'photos');
+$db->exec("UPDATE campus_clubs SET cover_key = 'cover' WHERE id = 1");
+check(!$sees($far, 'cover'), 'nobody reported the club');
+$db->exec("INSERT INTO reports(id, reporter_id, target_type, target_id, reason) VALUES (900, 1, 'club', 1, 'Kapak')");
+check($sees($far, 'cover') && !$sees($who(60), 'cover'), 'the cover of a reported club');
+$db->exec('DELETE FROM reports WHERE id = 900');
 
 refused(fn() => $act($row['id'], 'x'), 'invalid_action');
 refused(fn() => $act('999', 'dismiss'), 'report_missing');
 $act($row['id'], 'dismiss');
-check($open() === [] && $done()[0]['status'] === 'dismissed' && !$done()[0]['gone'] && count($api->timeline($who(1), [])['posts']) === 1, 'nothing wrong with it');
-$tell(1, 'Hâlâ hakaret');
+check($open() === [] && $done()[0]['status'] === 'dismissed' && !$done()[0]['gone'] && count($api->timeline($who(2), [])['posts']) === 1
+    && $api->timeline($who(1), [])['posts'] === [], 'nothing wrong with it, but whoever reported it does not get it back');
+$tell(2, 'Hâlâ hakaret');
 check($open()[0]['total'] === 1, 'can be reported again after the answer');
 $act($open()[0]['id'], 'remove');
-check($open() === [] && $done()[0]['status'] === 'resolved' && $done()[0]['total'] === 3 && $done()[0]['gone'] && $api->timeline($who(1), [])['posts'] === [], 'taken down');
+check($open() === [] && $done()[0]['status'] === 'resolved' && $done()[0]['total'] === 3 && $done()[0]['gone'] && $api->timeline($who(2), [])['posts'] === [], 'taken down');
 check((int) $db->query('SELECT COUNT(*) FROM reports WHERE handled_by = 5 AND handled_at IS NOT NULL')->fetchColumn() === 3, 'who answered it');
 
 // Events, offers and clubs.

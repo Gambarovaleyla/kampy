@@ -76,8 +76,10 @@ final class DemoCampus
     {
         $chats = 'SELECT conversation_id FROM conversation_members WHERE user_id IN (' . self::EVERYONE . ')';
         return [
-            "DELETE FROM messages WHERE conversation_id IN ($chats)",
-            "DELETE FROM conversations WHERE id IN ($chats)",
+            // The group of a real club stays, without what they wrote in it.
+            'DELETE FROM messages WHERE sender_id IN (' . self::EVERYONE . ") OR conversation_id IN (SELECT id FROM conversations WHERE club_id IS NULL AND id IN ($chats))",
+            "DELETE FROM conversations WHERE club_id IS NULL AND id IN ($chats)",
+            'DELETE FROM conversation_members WHERE user_id IN (' . self::EVERYONE . ')',
             ...self::clear($data),
             "DELETE FROM users WHERE email LIKE '%" . self::DOMAIN . "'",
         ];
@@ -99,6 +101,9 @@ final class DemoCampus
             "DELETE FROM posts WHERE author_id IN ($everyone) OR club_id IN ($clubs)",
             // Written for a guest, who is not one of them.
             'DELETE FROM posts WHERE body IN (' . implode(', ', array_map(static fn(array $post): string => self::text($post[3]), $own)) . ')',
+            // The group of each club. It opens again by itself for the new club.
+            "DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE club_id IN ($clubs))",
+            "DELETE FROM conversations WHERE club_id IN ($clubs)",
             "DELETE FROM campus_clubs WHERE owner_id IN ($everyone)",
             "DELETE FROM users WHERE email LIKE 'kulup%" . self::DOMAIN . "'",
         ];
@@ -437,11 +442,11 @@ final class DemoCampus
         return $sql;
     }
 
-    /** The chats of the guest with these. DISTINCT keeps MySQL from reading the table that it changes. */
+    /** The chats of the guest with these, without the groups of clubs. DISTINCT keeps MySQL from reading the table that it changes. */
     private function shared(int $guest, string $partners): string
     {
         return "SELECT DISTINCT mine.conversation_id AS id FROM conversation_members mine JOIN conversation_members theirs ON theirs.conversation_id = mine.conversation_id
-                AND theirs.user_id $partners WHERE mine.user_id = $guest";
+                AND theirs.user_id $partners JOIN conversations own ON own.id = mine.conversation_id AND own.club_id IS NULL WHERE mine.user_id = $guest";
     }
 
     private function reads(string $chat, string $reader, string $until): string

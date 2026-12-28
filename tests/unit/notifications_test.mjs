@@ -42,13 +42,16 @@ assert.equal(rowTarget(row(1, now, { type: 'club_post', club_id: '6', post_id: '
 assert.deepEqual(rowTarget(row(1, now, { type: 'club_role', club_id: '6' })), { to: 'club', id: '6' });
 assert.deepEqual(pushTarget({ type: 'club_role', club_id: '6' }), { to: 'club', id: '6' });
 for (const type of ['club_request', 'club_member']) {
-  assert.deepEqual(rowTarget(row(1, now, { type, club_id: '6' })), { to: 'club', id: '6' });
-  assert.deepEqual(pushTarget({ type, club_id: '6' }), { to: 'club', id: '6' });
+  const target = type === 'club_request' ? { to: 'club', id: '6', requests: true } : { to: 'club', id: '6' };
+  assert.deepEqual(rowTarget(row(1, now, { type, club_id: '6' })), target);
+  assert.deepEqual(pushTarget({ type, club_id: '6' }), target);
 }
 assert.equal(pushTarget({ type: 'club_post', club_id: '6', post_id: '7' }).to, 'post');
 
 const big = '18446744073709551615';
 assert.deepEqual(pushTarget({ type: 'message', user_id: big }), { to: 'chat', id: big });
+assert.deepEqual(pushTarget({ type: 'group', club_id: '6' }), { to: 'group', id: '6' });
+assert.deepEqual(pushTarget({ type: 'group' }), { to: 'inbox' });
 assert.deepEqual(pushTarget({ type: 'post_reply', post_id: '7', comment_id: '9', notification_id: '1' }), { to: 'post', id: '7', comment: '9' });
 assert.deepEqual(pushTarget({ type: 'follow', user_id: '3' }), { to: 'profile', id: '3' });
 assert.deepEqual(pushTarget({ type: 'follow' }), { to: 'profile', id: undefined });

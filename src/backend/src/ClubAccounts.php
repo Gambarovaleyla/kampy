@@ -13,8 +13,8 @@ use Throwable;
  */
 final class ClubAccounts
 {
-    /** What only students do. */
-    private const STUDENTS_ONLY = ['POST /api/v1/follow', 'POST /api/v1/messages', 'POST /api/v1/board', 'POST /api/v1/activities/participation',
+    /** What only students do. Of the messages, a club may write in its own group, see DirectMessages. */
+    private const STUDENTS_ONLY = ['POST /api/v1/follow', 'POST /api/v1/board', 'POST /api/v1/activities/participation',
         'POST /api/v1/clubs/follow', 'POST /api/v1/clubs/join', 'POST /api/v1/pin', 'POST /api/v1/profile'];
 
     public function __construct(private readonly PDO $db)

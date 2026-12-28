@@ -99,7 +99,7 @@ export function EventForm({ event, clubs, only = false, busy, error = null, run,
         : <View style={s.row}>
           <Ionicons name="location-outline" size={22} color={colors.slate} />
           <TextInput accessibilityLabel="Yer" placeholder="Nerede? Yer adı veya bağlantı" placeholderTextColor={colors.subtle} value={where.location} maxLength={255} editable={!busy}
-            style={[s.label, s.where]} onChangeText={location => { onStart?.(); setWhere({ location }); }} />
+            style={s.where} onChangeText={location => { onStart?.(); setWhere({ location }); }} />
         </View>}
       <View style={s.divider} />
       <View style={s.row}>
@@ -219,8 +219,8 @@ const s = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 58, paddingHorizontal: 16 },
   label: { ...type.body, fontWeight: '500', color: colors.ink },
   value: { ...type.body, flex: 1, textAlign: 'right', color: colors.muted },
-  where: { flex: 1, minHeight: 56, padding: 0 },
-  number: { ...type.body, minWidth: 84, textAlign: 'right', padding: 0, minHeight: 44 },
+  where: { ...type.field, flex: 1, minHeight: 56 },
+  number: { ...type.field, minWidth: 74, textAlign: 'right', minHeight: 44 },
   description: { ...type.body, minHeight: 116, textAlignVertical: 'top', borderRadius: 20, padding: 16, backgroundColor: colors.background },
   note: { textAlign: 'center' },
   calendar: { paddingHorizontal: 12, gap: 6 },
@@ -229,7 +229,7 @@ const s = StyleSheet.create({
   week: { flexDirection: 'row' },
   weekday: { ...type.small, flex: 1, textAlign: 'center', color: colors.subtle },
   cell: { flex: 1, height: 44, alignItems: 'center', justifyContent: 'center' },
-  day: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  day: { width: 40, maxWidth: '100%', aspectRatio: 1, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   selected: { backgroundColor: colors.primary },
   today: { fontWeight: '800', textDecorationLine: 'underline' },
   gone: { color: colors.border },

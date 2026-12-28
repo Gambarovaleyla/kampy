@@ -6,7 +6,7 @@ namespace Kampy;
 use PDOException;
 use Throwable;
 
-/** Chats between two students of one campus. A chat is addressed by the other student, so it needs no id of its own. */
+/** Chats between two students of one campus. A chat is addressed by the other student, so it needs no id of its own. With `club_id` the same goes for the group of a club. */
 trait DirectMessages
 {
     private function directKey(string $a, string $b): string
@@ -50,6 +50,12 @@ trait DirectMessages
             JOIN conversation_members me ON me.conversation_id = c.id AND me.user_id = ? WHERE c.direct_key = ?');
         $query->execute([$viewer['id'], $this->directKey((string) $viewer['id'], $partner)]);
         return $query->fetch() ?: null;
+    }
+
+    /** The chat that a request names, if there is one: the group of a club, or the chat with another student. */
+    private function namedChat(array $viewer, array $input): ?array
+    {
+        return isset($input['club_id']) ? $this->groupChat($viewer, $input) : $this->chat($viewer, $this->chatPartner($viewer, $input)['id']);
     }
 
     private function openChat(array $viewer, string $partner): array
@@ -98,7 +104,31 @@ trait DirectMessages
             'body' => $removed ? null : $row['body'], 'removed' => $removed,
             'image_key' => $removed ? null : $row['image_key'], 'post_id' => $removed || $row['post_id'] === null ? null : (string) $row['post_id'],
             'activity_id' => $removed || $row['activity_id'] === null ? null : (string) $row['activity_id'],
-            'created_at' => str_replace(' ', 'T', $row['created_at']) . 'Z'];
+            'created_at' => str_replace(' ', 'T', $row['created_at']) . 'Z']
+            // In a group everyone needs a name.
+            + (isset($row['sender_name']) ? ['sender' => ['id' => (string) $row['sender_id'], 'display_name' => $row['sender_name'], 'avatar_key' => $row['sender_avatar']]] : []);
+    }
+
+    /** What the reader may see of one chat, for further conditions. @return array{string, list<mixed>} */
+    private function chatRows(array $viewer, array $chat): array
+    {
+        $group = isset($chat['club_id']);
+        // A bare "id" in ORDER BY would mean the text version and put 9 after 10.
+        return ['SELECT CAST(x.id AS CHAR) AS id, x.sender_id, x.body, x.created_at, x.removed_at, x.image_key, x.post_id, x.activity_id, x.reply_to_id'
+            . ($group ? ', (SELECT a.display_name FROM profiles a WHERE a.user_id = x.sender_id) AS sender_name, (SELECT a.avatar_key FROM profiles a WHERE a.user_id = x.sender_id) AS sender_avatar '
+                . $this->groupMessage() . ' AND' : ' FROM messages x WHERE') . ' x.conversation_id = ? AND x.id > ?',
+            [...($group ? $this->scope($viewer) : []), $chat['id'], $chat['cleared_id']]];
+    }
+
+    /** One page, newest first. @return array{list<array>, bool} */
+    private function chatPage(array $viewer, array $chat, array $params): array
+    {
+        $before = isset($params['before']) ? $this->id($params['before']) : null;
+        [$sql, $values] = $this->chatRows($viewer, $chat);
+        $query = $this->db->prepare($sql . ($before ? ' AND x.id < ?' : '') . ' ORDER BY x.id DESC LIMIT 31');
+        $query->execute([...$values, ...($before ? [$before] : [])]);
+        $rows = $query->fetchAll();
+        return [$this->messageRows($viewer, $chat, array_slice($rows, 0, 30)), count($rows) > 30];
     }
 
     /** Rows of one chat, with the answered messages and the shared posts and events that the viewer may see. */
@@ -109,9 +139,9 @@ trait DirectMessages
         $answered = [];
         if ($ids = array_values(array_unique(array_filter(array_column($rows, 'reply_to_id'))))) {
             // What the viewer cleared does not come back through an answer.
-            $query = $this->db->prepare('SELECT id, sender_id, body, created_at, removed_at, image_key, post_id, activity_id FROM messages
-                WHERE conversation_id = ? AND id > ? AND id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')');
-            $query->execute([$chat['id'], $chat['cleared_id'], ...$ids]);
+            [$sql, $values] = $this->chatRows($viewer, $chat);
+            $query = $this->db->prepare($sql . ' AND x.id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')');
+            $query->execute([...$values, ...$ids]);
             foreach ($query->fetchAll() as $row) $answered[$row['id']] = $this->messageRow($viewer, $row);
         }
         return array_map(function (array $row) use ($viewer, $posts, $events, $answered): array {
@@ -146,7 +176,9 @@ trait DirectMessages
             'person' => ['id' => $row['user_id'], 'display_name' => $row['display_name'], 'username' => $row['username'], 'avatar_key' => $row['avatar_key']],
             'last' => $this->messageRow($viewer, $row), 'unread_count' => (int) $row['unread_count'], 'muted' => (bool) $row['muted'],
         ], array_slice($rows, 0, 30));
-        return ['conversations' => $chats, 'has_more' => count($rows) > 30, 'requests' => $this->requestCount($viewer)];
+        return ['conversations' => $chats, 'has_more' => count($rows) > 30, 'requests' => $this->requestCount($viewer)]
+            // There are only a few, so they all come with the first page.
+            + ($before || $requests ? [] : ['groups' => $this->groups($viewer)]);
     }
 
     private function requestCount(array $viewer): int
@@ -171,36 +203,41 @@ trait DirectMessages
             AND EXISTS (SELECT 1 FROM messages x WHERE x.conversation_id = me.conversation_id AND x.sender_id <> me.user_id
                 AND x.id > me.last_read_id AND x.removed_at IS NULL)');
         $query->execute([...$this->scope($viewer), $viewer['id']]);
-        return (int) $query->fetchColumn();
+        return (int) $query->fetchColumn() + $this->unreadGroups($viewer);
     }
 
     /** Newest first. */
     public function messages(array $viewer, array $params): array
     {
+        if (isset($params['club_id'])) {
+            $chat = $this->groupChat($viewer, $params);
+            [$rows, $more] = $this->chatPage($viewer, $chat, $params);
+            // Nobody is told how far the others have read.
+            return ['messages' => $rows, 'read_id' => '0', 'request' => false, 'waiting' => false, 'muted' => (bool) $chat['muted'], 'has_more' => $more, 'can_message' => true,
+                'group' => ['id' => $chat['club_id'], 'name' => $chat['name'], 'image_key' => $chat['image_key'], 'members' => $this->groupSize($viewer, $chat)]];
+        }
         $partner = $this->chatPartner($viewer, $params);
-        $before = isset($params['before']) ? $this->id($params['before']) : null;
         $chat = $this->chat($viewer, $partner['id']);
         $rows = [];
+        $more = false;
         $read = '0';
         $waiting = $partner['club_id'] === null && $this->isRequest($chat, $partner['id'], (string) $viewer['id']);
         if ($chat) {
-            // A bare "id" in ORDER BY would mean the text version and put 9 after 10.
-            $query = $this->db->prepare('SELECT CAST(x.id AS CHAR) AS id, x.sender_id, x.body, x.created_at, x.removed_at, x.image_key, x.post_id, x.activity_id, x.reply_to_id FROM messages x
-                WHERE x.conversation_id = ? AND x.id > ?' . ($before ? ' AND x.id < ?' : '') . ' ORDER BY x.id DESC LIMIT 31');
-            $query->execute([$chat['id'], $chat['cleared_id'], ...($before ? [$before] : [])]);
-            $rows = $query->fetchAll();
+            [$rows, $more] = $this->chatPage($viewer, $chat, $params);
             $query = $this->db->prepare('SELECT CAST(last_read_id AS CHAR) FROM conversation_members WHERE conversation_id = ? AND user_id = ?');
             $query->execute([$chat['id'], $partner['id']]);
             $read = (string) $query->fetchColumn();
         }
-        return ['messages' => $chat ? $this->messageRows($viewer, $chat, array_slice($rows, 0, 30)) : [],
+        return ['messages' => $rows,
             // How far the other student has read. Someone who only wrote a request is not told.
             'read_id' => $waiting ? '0' : $read,
-            'request' => $rows && $this->isRequest($chat, (string) $viewer['id'], $partner['id']), 'waiting' => $waiting, 'muted' => (bool) ($chat['muted'] ?? false), 'has_more' => count($rows) > 30, 'can_message' => $this->canMessage($viewer, $partner['id'])];
+            'request' => $rows && $this->isRequest($chat, (string) $viewer['id'], $partner['id']), 'waiting' => $waiting, 'muted' => (bool) ($chat['muted'] ?? false), 'has_more' => $more, 'can_message' => $this->canMessage($viewer, $partner['id'])];
     }
 
     public function sendMessage(array $viewer, array $input): array
     {
+        $group = isset($input['club_id']) ? $this->groupChat($viewer, $input) : null;
+        if (!$group && ClubAccounts::is($viewer)) throw new ApiError(403, 'students_only', 'Kulüp hesabı yalnızca kulübün grubuna yazabilir.');
         $body = is_string($input['body'] ?? null) ? trim($input['body']) : '';
         $photo = $input['image'] ?? null;
         $post = isset($input['post_id']) ? $this->id($input['post_id']) : null;
@@ -208,21 +245,24 @@ trait DirectMessages
         $answered = isset($input['reply_to']) ? $this->id($input['reply_to']) : null;
         if ($post !== null && $event !== null) throw new ApiError(422, 'invalid_message', 'Bir mesajda ya gönderi ya da etkinlik olabilir.');
         if (!preg_match($photo === null && $post === null && $event === null ? '/^.{1,2000}$/usD' : '/^.{0,2000}$/usD', $body)) throw new ApiError(422, 'invalid_message', 'Mesajın 1-2000 karakter olmalı.');
-        ['id' => $partner, 'club_id' => $club] = $this->chatPartner($viewer, $input);
-        if ($club !== null) throw new ApiError(403, 'messages_closed', 'Kulüplere mesaj gönderilemez.');
-        if (!$this->canMessage($viewer, $partner)) {
-            throw new ApiError(403, 'messages_closed', 'Bu kişi mesaj almayı sınırlandırmış.');
+        if (!$group) {
+            ['id' => $partner, 'club_id' => $club] = $this->chatPartner($viewer, $input);
+            if ($club !== null) throw new ApiError(403, 'messages_closed', 'Kulüplere mesaj gönderilemez.');
+            if (!$this->canMessage($viewer, $partner)) {
+                throw new ApiError(403, 'messages_closed', 'Bu kişi mesaj almayı sınırlandırmış.');
+            }
         }
         if ($post !== null) $this->postOwner($viewer, $post);
         if ($event !== null) $this->visibleActivity($viewer, $event);
-        if ($photo !== null && $this->isRequest($this->chat($viewer, $partner), $partner, (string) $viewer['id'])) {
+        if ($photo !== null && !$group && $this->isRequest($this->chat($viewer, $partner), $partner, (string) $viewer['id'])) {
             throw new ApiError(403, 'request_photo', 'Mesaj isteğin kabul edilince fotoğraf gönderebilirsin.');
         }
         $jpeg = $photo === null ? null : CampusImage::clean($photo, 1280);
-        $chat = $this->openChat($viewer, $partner);
+        $chat = $group ?? $this->openChat($viewer, $partner);
         if ($answered !== null) {
-            $query = $this->db->prepare('SELECT 1 FROM messages WHERE id = ? AND conversation_id = ? AND id > ? AND removed_at IS NULL');
-            $query->execute([$answered, $chat['id'], $chat['cleared_id']]);
+            [$sql, $values] = $this->chatRows($viewer, $chat);
+            $query = $this->db->prepare($sql . ' AND x.id = ? AND x.removed_at IS NULL');
+            $query->execute([...$values, $answered]);
             if (!$query->fetchColumn()) throw new ApiError(404, 'message_missing', 'Yanıtladığın mesaj artık yok.');
         }
         $key = null;
@@ -246,16 +286,16 @@ trait DirectMessages
             // The message is already stored; a failed notification must not make the app send it again.
             error_log('Kampy message push could not be queued.');
         }
-        $query = $this->db->prepare('SELECT CAST(id AS CHAR) AS id, sender_id, body, created_at, removed_at, image_key, post_id, activity_id, reply_to_id FROM messages WHERE id = ?');
-        $query->execute([$id]);
+        [$sql, $values] = $this->chatRows($viewer, $chat);
+        $query = $this->db->prepare($sql . ' AND x.id = ?');
+        $query->execute([...$values, $id]);
         return ['message' => $this->messageRows($viewer, $chat, [$query->fetch()])[0]];
     }
 
     public function readMessages(array $viewer, array $input): array
     {
-        $partner = $this->chatPartner($viewer, $input);
         $message = $this->id($input['message_id'] ?? null);
-        $chat = $this->chat($viewer, $partner['id']);
+        $chat = $this->namedChat($viewer, $input);
         if ($chat) {
             $query = $this->db->prepare('SELECT MAX(id) FROM messages WHERE conversation_id = ? AND id <= ?');
             $query->execute([$chat['id'], $message]);
@@ -283,7 +323,7 @@ trait DirectMessages
     {
         $hours = array_key_exists('hours', $input) ? $input['hours'] : false;
         if (!in_array($hours, [0, 8, 168, null], true)) throw new ApiError(422, 'invalid_mute', 'Geçersiz sessize alma süresi.');
-        $chat = $this->chat($viewer, $this->chatPartner($viewer, $input)['id']) ?? throw new ApiError(404, 'chat_missing', 'Sohbet bulunamadı.');
+        $chat = $this->namedChat($viewer, $input) ?? throw new ApiError(404, 'chat_missing', 'Sohbet bulunamadı.');
         $until = $hours === 0 ? null : ($hours === null ? '9999-01-01 00:00:00' : gmdate('Y-m-d H:i:s', time() + $hours * 3600));
         $this->db->prepare('UPDATE conversation_members SET muted_until = ? WHERE conversation_id = ? AND user_id = ?')->execute([$until, $chat['id'], $viewer['id']]);
         // What already waits for the phone of the reader stays silent too.
@@ -297,8 +337,7 @@ trait DirectMessages
     /** Hides what was written so far for the viewer only. The chat returns with the next message. */
     public function clearChat(array $viewer, array $input): array
     {
-        $partner = $this->chatPartner($viewer, $input);
-        $chat = $this->chat($viewer, $partner['id']);
+        $chat = $this->namedChat($viewer, $input);
         if ($chat) {
             $query = $this->db->prepare('SELECT MAX(id) FROM messages WHERE conversation_id = ?');
             $query->execute([$chat['id']]);
@@ -309,7 +348,7 @@ trait DirectMessages
         return ['unread_messages' => $this->unreadChats($viewer)];
     }
 
-    /** Hides the text, photo, post and event for both students. The row stays for a report about it. */
+    /** Hides the text, photo, post and event for everyone in the chat. The row stays for a report about it. */
     public function deleteMessage(array $viewer, array $input): array
     {
         $id = $this->id($input['message_id'] ?? null);
@@ -323,7 +362,7 @@ trait DirectMessages
     {
         $id = $this->id($input['message_id'] ?? null);
         $query = $this->db->prepare('SELECT 1 FROM messages x JOIN conversation_members me ON me.conversation_id = x.conversation_id
-            WHERE x.id = ? AND me.user_id = ? AND x.sender_id <> me.user_id');
+            WHERE x.id = ? AND me.user_id = ? AND x.sender_id <> me.user_id AND me.left_at IS NULL AND x.id > me.cleared_id');
         $query->execute([$id, $viewer['id']]);
         if (!$query->fetchColumn()) throw new ApiError(404, 'message_missing', 'Mesaj bulunamadı.');
         return $this->fileReport($viewer, 'message', $id, $input['reason'] ?? null);

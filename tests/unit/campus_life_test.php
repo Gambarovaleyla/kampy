@@ -271,7 +271,6 @@ $db->exec("UPDATE activities SET members_only=1 WHERE id=$id");
 refused(fn()=>$api->participants($who(1),['activity_id'=>$id]),'activity_missing');
 
 // Questions and answers under an event.
-$db->exec('CREATE TABLE reports(id INTEGER PRIMARY KEY,reporter_id INTEGER,target_type TEXT,target_id INTEGER,reason TEXT,status TEXT DEFAULT \'pending\')');
 $db->exec('DELETE FROM activities; DELETE FROM activity_participants; DELETE FROM activity_alerts; DELETE FROM blocked_users; DELETE FROM notifications; DELETE FROM notification_entries; DELETE FROM comments; DELETE FROM club_members');
 $id = (string)$api->createActivity($who(2),['club_id'=>null,'capacity'=>null]+$draft)['id'];
 $else = (string)$api->createActivity($who(3),['club_id'=>null]+$draft)['id'];

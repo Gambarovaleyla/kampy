@@ -72,7 +72,7 @@ try {
     $route = $method . ' ' . $path;
     $campusRoutes = [
         'POST /api/v1/activities', 'GET /api/v1/activities/people', 'POST /api/v1/activities/participation', 'POST /api/v1/activities/edit', 'POST /api/v1/activities/cancel', 'GET /api/v1/clubs', 'POST /api/v1/clubs/follow',
-        'GET /api/v1/club', 'POST /api/v1/clubs/edit', 'POST /api/v1/clubs/team',
+        'GET /api/v1/club', 'POST /api/v1/clubs/edit', 'POST /api/v1/clubs/team', 'GET /api/v1/clubs/group', 'POST /api/v1/clubs/group',
         'POST /api/v1/clubs/join', 'GET /api/v1/clubs/members', 'POST /api/v1/clubs/members',
         'GET /api/v1/board', 'POST /api/v1/board', 'POST /api/v1/board/close',
         'POST /api/v1/replies/like',
@@ -90,7 +90,7 @@ try {
         'POST /api/v1/posts/undo',
         'POST /api/v1/posts/comments',
         'GET /api/v1/likers', 'GET /api/v1/post', 'POST /api/v1/posts/edit', 'POST /api/v1/posts/delete',
-        'POST /api/v1/posts/archive', 'POST /api/v1/posts/report',
+        'POST /api/v1/posts/archive', 'POST /api/v1/posts/visibility', 'POST /api/v1/posts/report', 'POST /api/v1/posts/report/undo',
         'GET /api/v1/feed', 'POST /api/v1/follow', 'POST /api/v1/like', 'POST /api/v1/posts', 'GET /api/v1/activities',
         'GET /api/v1/photo', 'GET /api/v1/image', 'GET /api/v1/people', 'POST /api/v1/save', 'POST /api/v1/pin',
         'GET /api/v1/admin/reports', 'POST /api/v1/admin/reports', 'GET /api/v1/admin/feedback', 'POST /api/v1/admin/feedback',
@@ -101,7 +101,7 @@ try {
         ...$campusRoutes, 'POST /api/v1/clubs',
         'POST /api/v1/auth/email/send', 'POST /api/v1/auth/email/verify',
         'POST /api/v1/auth/backup-email/send', 'POST /api/v1/auth/backup-email/verify', 'POST /api/v1/auth/backup-email/cancel',
-        'POST /api/v1/auth/password/forgot', 'POST /api/v1/auth/password/reset', 'POST /api/v1/auth/student-email/check',
+        'POST /api/v1/auth/password/forgot', 'POST /api/v1/auth/password/verify', 'POST /api/v1/auth/password/reset', 'POST /api/v1/auth/student-email/check',
         'POST /api/v1/profile', 'GET /api/v1/preferences', 'POST /api/v1/preferences',
         'POST /api/v1/auth/password/change', 'POST /api/v1/auth/logout-others',
         'GET /api/v1/feedback', 'POST /api/v1/feedback',
@@ -121,7 +121,7 @@ try {
 
     $emailRoutes = ['POST /api/v1/auth/email/send', 'POST /api/v1/auth/email/verify'];
     $backupRoutes = ['POST /api/v1/auth/backup-email/send', 'POST /api/v1/auth/backup-email/verify', 'POST /api/v1/auth/backup-email/cancel'];
-    $passwordRoutes = ['POST /api/v1/auth/password/forgot', 'POST /api/v1/auth/password/reset'];
+    $passwordRoutes = ['POST /api/v1/auth/password/forgot', 'POST /api/v1/auth/password/verify', 'POST /api/v1/auth/password/reset'];
     $accountRoutes = ['POST /api/v1/profile', 'GET /api/v1/preferences', 'POST /api/v1/preferences',
         'POST /api/v1/auth/password/change', 'POST /api/v1/auth/logout-others', 'GET /api/v1/feedback', 'POST /api/v1/feedback'];
     $clubRoutes = ['POST /api/v1/clubs'];
@@ -210,6 +210,10 @@ try {
             $account->forgotPassword($input['email'] ?? null);
             respond(['sent' => true]);
         }
+        if ($route === 'POST /api/v1/auth/password/verify') {
+            $account->verifyResetCode($input);
+            respond(['verified' => true]);
+        }
         if ($route === 'POST /api/v1/auth/password/reset') {
             respond($account->resetPassword($input));
         }
@@ -262,8 +266,12 @@ try {
                 respond($campus->deletePost($viewer, Request::json()));
             case 'POST /api/v1/posts/archive':
                 respond($campus->archivePost($viewer, Request::json()));
+            case 'POST /api/v1/posts/visibility':
+                respond($campus->setVisibility($viewer, Request::json()));
             case 'POST /api/v1/posts/report':
                 respond($campus->reportPost($viewer, Request::json()));
+            case 'POST /api/v1/posts/report/undo':
+                respond($campus->undoPostReport($viewer, Request::json()));
             case 'GET /api/v1/photo':
                 $jpeg = $campus->photo($viewer, $_GET);
                 header('Content-Type: image/jpeg');
@@ -381,7 +389,11 @@ try {
             case 'GET /api/v1/club':
                 respond($campus->club($viewer, $_GET));
             case 'POST /api/v1/clubs/edit':
-                respond($campus->editClub($viewer, Request::json(1450000)));
+                respond($campus->editClub($viewer, Request::json(2900000)));
+            case 'GET /api/v1/clubs/group':
+                respond($campus->groupInfo($viewer, $_GET));
+            case 'POST /api/v1/clubs/group':
+                respond($campus->editGroup($viewer, Request::json(1450000)));
             case 'POST /api/v1/clubs/team':
                 respond($campus->setClubRole($viewer, Request::json()));
             case 'POST /api/v1/clubs/join':

@@ -5,5 +5,5 @@ export function wantsPush(preferences: Pick<Preferences, 'campus_notifications' 
   return preferences.campus_notifications || !!preferences.message_notifications;
 }
 
-/** The chat on screen, so that its own messages do not also appear as a banner. */
+/** The chat on screen as in `chatKey`, so that its own messages do not also appear as a banner. */
 export const openChat: { id?: string } = {};

@@ -108,9 +108,9 @@ export function NotificationPanel({ me, revision, bottomSpace, onCount, onError,
     onEndReachedThreshold={0.6} onEndReached={() => { if (page?.more && !loading && !error) void load('more'); }}
     ListHeaderComponent={<>
       {unread > 0 && <View style={s.top}>
-        <Text style={[type.small, s.flex]}>{unread} okunmamış</Text>
+        <Text style={type.small}>{unread} okunmamış</Text>
         <Pressable accessibilityRole="button" hitSlop={10} onPress={() => void readAll()}>
-          <Text style={s.action}>Tümünü okundu işaretle</Text>
+          <Text style={s.action}>Tümünü okundu say</Text>
         </Pressable>
       </View>}
       {error && <View style={s.notice}><ErrorMessage message={error} />
@@ -174,7 +174,7 @@ function Row({ item, onPress }: { item: CampusNotification; onPress: () => void 
 const s = StyleSheet.create({
   flex: { flex: 1 },
   list: { flex: 1, backgroundColor: colors.surface, width: '100%', maxWidth: 680, alignSelf: 'center' },
-  top: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingTop: spacing.md },
+  top: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.md },
   action: { ...type.label, color: colors.primary },
   notice: { padding: spacing.lg, gap: spacing.md },
   heading: { ...type.heading, fontSize: 17, paddingHorizontal: spacing.lg, paddingTop: 18, paddingBottom: 6 },

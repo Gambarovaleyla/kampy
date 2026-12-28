@@ -1,23 +1,29 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { api, ClubPage, ClubRole, errorMessage, Person } from './api';
+import { api, ClubChange, ClubPage, ClubRole, errorMessage, Person, User } from './api';
+import { Announce } from './Announce';
 import { MenuModal, MenuPanel, Option } from './BottomSheet';
 import { managesPage, roleLabels, roleNotes } from './campusLife';
 import { Publish } from './CampusBoard';
 import { ClubMembers } from './ClubMembers';
-import { Button, ErrorMessage, ListRow, TextField } from './components';
+import { Button, Card, ErrorMessage, ListRow, TextField } from './components';
 import { Photo, PhotoPicker } from './Photos';
-import { SheetPage } from './ProfileLists';
+import { Sheet } from './ProfileLists';
 import { colors, type } from './theme';
 
-type Step = 'menu' | 'post' | 'event' | 'edit' | 'team' | 'add' | 'members';
-const titles: Record<Step, string> = { menu: 'Yönet', post: 'Duyuru paylaş', event: 'Etkinlik oluştur', edit: 'Sayfayı düzenle', team: 'Ekip', add: 'Ekibe ekle', members: 'Üyeler' };
+type Step = 'menu' | 'event' | 'edit' | 'team' | 'add' | 'members' | 'requests';
+const titles: Record<Step, string> = { menu: 'Kulübü yönet', event: 'Etkinlik oluştur', edit: 'Sayfayı düzenle', team: 'Ekip', add: 'Ekibe ekle', members: 'Üyeler', requests: 'Üyelik başvuruları' };
 
 /** What the team of a club does with its page. Every step opens inside the same modal. */
-export function ClubManage({ club, me, close, changed, published, left }: {
-  club: ClubPage; me: string; close: () => void; changed: (club: ClubPage) => void; published: (what: 'post' | 'event') => void; left: () => void;
+export function ClubManage({ club, user, close, changed, published, left, group }: {
+  /** The group chat of the club, which opens above this sheet. */
+  group: (close: () => void) => React.ReactElement | null;
+  club: ClubPage; user: User; close: () => void; changed: (club: ClubPage) => void; published: (what: 'post' | 'event') => void; left: () => void;
 }) {
   const [step, setStep] = useState<Step>('menu');
+  const me = user.id;
+  const [chat, setChat] = useState(false);
+  const [announcing, setAnnouncing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const back = () => {
@@ -46,41 +52,57 @@ export function ClubManage({ club, me, close, changed, published, left }: {
   }
 
   const team = club.team ?? [];
-  return <SheetPage title={titles[step]} close={back}>
+  const manageMembers = managesPage(club.role) && club.membership !== undefined;
+  return <Sheet title={titles[step]} close={back}>
+    {chat && group(() => setChat(false))}
+    {announcing && <Announce club={club} user={user} close={() => setAnnouncing(false)} done={() => published('post')} />}
     {step === 'add' ? <AddMember team={team} busy={busy} error={error} add={(person, role) => void run(() => setRole(person.id, role))} />
-    : <ScrollView contentContainerStyle={[s.page, (step === 'menu' || step === 'team' || step === 'members') && s.rows]} keyboardShouldPersistTaps="handled">
+    : step === 'requests' || step === 'members' ? <ClubMembers club={club} changed={changed} status={step === 'requests' ? 'pending' : 'member'} />
+    : <ScrollView key={step} contentContainerStyle={[s.page, (step === 'menu' || step === 'team') && s.rows]} keyboardShouldPersistTaps="handled">
       {step === 'menu' && <>
-        <ListRow icon="megaphone-outline" title="Duyuru paylaş" value="Takipçilerine veya yalnızca üyelerine" onPress={() => setStep('post')} />
+        <Text style={s.section}>Topluluk</Text>
+        {manageMembers && <View style={club.requests ? s.highlight : undefined}>
+          <ListRow icon="person-add-outline" title="Üyelik başvuruları" onPress={() => setStep('requests')}
+            value={club.requests ? club.requests + ' başvuru bekliyor' : 'Bekleyen başvuru yok'} />
+        </View>}
+        {manageMembers && <ListRow icon="id-card-outline" title="Üyeler" onPress={() => setStep('members')} value={(club.members ?? 0) + ' üye'} />}
+        <ListRow icon="chatbubbles-outline" title="Kulüp grubu" value="Üyeler ve kulüp ekibi" onPress={() => setChat(true)} />
+        <Text style={s.section}>Paylaşımlar</Text>
+        <ListRow icon="megaphone-outline" title="Duyuru paylaş" value="Takipçilerine veya yalnızca üyelerine" onPress={() => setAnnouncing(true)} />
         <ListRow icon="calendar-outline" title="Etkinlik oluştur" onPress={() => setStep('event')} />
-        {managesPage(club.role) && <ListRow icon="create-outline" title="Sayfayı düzenle" value="Logo ve tanıtım" onPress={() => setStep('edit')} />}
-        {managesPage(club.role) && club.membership !== undefined && <ListRow icon="id-card-outline" title="Üyeler" onPress={() => setStep('members')}
-          value={(club.members ?? 0) + ' üye' + (club.requests ? ' · ' + club.requests + ' yeni istek' : '')} />}
+        <Text style={s.section}>Kulüp ayarları</Text>
+        {managesPage(club.role) && <ListRow icon="create-outline" title="Sayfayı düzenle" value="Kapak, logo ve tanıtım" onPress={() => setStep('edit')} />}
         <ListRow icon="people-outline" title="Ekip" value={team.length + ' kişi'} onPress={() => setStep('team')} />
         {club.role !== 'president' && <ListRow icon="exit-outline" title="Ekipten ayrıl" tone="danger" onPress={busy ? undefined : leave} />}
       </>}
-      {(step === 'post' || step === 'event') && <Publish section={step === 'post' ? 'clubs' : 'events'} clubs={[club]} only busy={busy}
+      {step === 'event' && <Publish section="events" clubs={[club]} only busy={busy}
         run={action => void run(async () => { await action(); published(step); })} />}
       {step === 'edit' && <EditPage club={club} busy={busy} save={change => void run(async () => { changed(await api.editClub(club.id, change)); setStep('menu'); })} />}
-      {step === 'members' && <ClubMembers club={club} changed={changed} />}
       {step === 'team' && <Team team={team} me={me} president={club.role === 'president'} busy={busy} add={() => setStep('add')}
         change={(person, role) => void run(() => setRole(person, role))} />}
       {error && <View style={s.pad}><ErrorMessage message={error} /></View>}
     </ScrollView>}
-  </SheetPage>;
+  </Sheet>;
 }
 
-function EditPage({ club, busy, save }: { club: ClubPage; busy: boolean; save: (change: { description: string; logo?: string | null }) => void }) {
+function EditPage({ club, busy, save }: { club: ClubPage; busy: boolean; save: (change: ClubChange) => void }) {
   const [description, setDescription] = useState(club.description);
   const [logo, setLogo] = useState<string | null>();
+  const [cover, setCover] = useState<string | null>();
+  // Older servers know no cover.
+  const covers = club.cover_key !== undefined;
   return <>
-    <PhotoPicker slot="avatar" title="Kulüp logosu" style={s.logo} imageKey={club.logo_key} value={logo} onChange={setLogo} name={club.name} disabled={busy} />
-    <View>
-      <Text style={type.heading}>{club.name}</Text>
-      <Text style={type.small}>Adı değiştirmek için Yardım bölümünden bize yaz.</Text>
-    </View>
+    <Card style={s.card}>
+      {covers && <PhotoPicker slot="cover" imageKey={club.cover_key} value={cover} onChange={setCover} disabled={busy} />}
+      <PhotoPicker slot="avatar" title="Kulüp logosu" style={!covers && s.logo} imageKey={club.logo_key} value={logo} onChange={setLogo} name={club.name} disabled={busy} />
+      <View style={s.identity}>
+        <Text style={type.heading}>{club.name}</Text>
+        <Text style={type.small}>Adı değiştirmek için Yardım bölümünden bize yaz.</Text>
+      </View>
+    </Card>
     <TextField label="Tanıtım" value={description} onChangeText={setDescription} maxLength={1000} editable={!busy} multiline />
-    <Button label="Kaydet" loading={busy} disabled={!description.trim() || (description.trim() === club.description && logo === undefined)}
-      onPress={() => save({ description: description.trim(), ...(logo === undefined ? {} : { logo }) })} />
+    <Button label="Kaydet" loading={busy} disabled={!description.trim() || (description.trim() === club.description && logo === undefined && cover === undefined)}
+      onPress={() => save({ description: description.trim(), ...(logo === undefined ? {} : { logo }), ...(cover === undefined ? {} : { cover }) })} />
   </>;
 }
 
@@ -173,9 +195,13 @@ function AddMember({ team, busy, error, add }: { team: Member[]; busy: boolean; 
 
 const s = StyleSheet.create({
   page: { padding: 18, gap: 16, width: '100%', maxWidth: 680, alignSelf: 'center' },
-  rows: { padding: 0, paddingTop: 6, gap: 0 },
+  rows: { padding: 0, paddingBottom: 20, gap: 0 },
+  section: { ...type.overline, paddingHorizontal: 16, paddingTop: 16, paddingBottom: 6, backgroundColor: colors.background },
+  highlight: { backgroundColor: colors.tint },
   pad: { padding: 18, gap: 12 },
-  logo: { marginTop: 0, marginLeft: 0, alignSelf: 'flex-start' },
+  card: { padding: 0, gap: 0, alignItems: 'flex-start', overflow: 'hidden' },
+  logo: { marginTop: 14 },
+  identity: { gap: 4, padding: 18, paddingTop: 8 },
   list: { flex: 1, width: '100%', maxWidth: 680, alignSelf: 'center' },
   person: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingVertical: 10, minHeight: 62 },
   pressed: { backgroundColor: colors.tint },

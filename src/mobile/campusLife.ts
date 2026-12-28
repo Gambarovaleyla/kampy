@@ -5,8 +5,17 @@ export const roleNotes: Record<Exclude<ClubRole, 'president'>, string> = {
   manager: 'Sayfayı düzenler, duyuru ve etkinlik paylaşır.', editor: 'Yalnızca duyuru ve etkinlik paylaşır.',
 };
 
+/** What stands beside someone in the list of a group. Nothing for a member. */
+export const groupRole = (role: ClubRole | null) => role ? roleLabels[role] : undefined;
+
 /** Who may change the page and take down what the team wrote. Everyone in the team may publish. */
 export const managesPage = (role?: ClubRole | null) => role === 'president' || role === 'manager';
+
+/** How many requests wait for this person. An editor cannot answer them. */
+export const waitingRequests = (club: { role?: ClubRole | null; requests?: number }) => managesPage(club.role) ? club.requests ?? 0 : 0;
+
+/** Who is in the group chat of the club. */
+export const canChat = (club: Club) => !!club.role || club.membership === 'member';
 
 export function clubDraftProblem(draft: ClubDraft) {
   if (draft.name.trim().length < 3) return 'Kulüp adı en az 3 karakter olmalı.';
@@ -15,6 +24,13 @@ export function clubDraftProblem(draft: ClubDraft) {
 }
 
 export const isClub = (user: Pick<User, 'account_type'>) => user.account_type === 'club';
+
+/** The club of a club account as its forms need it. Announcements can be limited to its members. */
+export function accountClub(user: Pick<User, 'account_type' | 'club'>): Club | undefined {
+  if (!isClub(user) || !user.club) return;
+  const { id, name, description } = user.club;
+  return { id, name, description, following: false, followers: 0, mine: true, role: 'president', membership: null };
+}
 
 /** What someone who is signed in sees: the campus, the code for the e-mail, or for a club its application. */
 export function accountStep(user: Pick<User, 'account_type' | 'club' | 'email_verified' | 'verification_status'>): 'campus' | 'code' | 'application' {

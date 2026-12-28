@@ -22,7 +22,7 @@ export function ClubFields({ value, onChange, disabled, afterName }: {
 }
 
 const steps: [IconName, string, string][] = [
-  ['person-add-outline', 'Kulüp olarak kaydol', 'Hesabından çıkış yap, Kaydol ekranında Kulüp’ü seç. Kulübün kendi e-postasını kullan.'],
+  ['person-add-outline', 'Kulüp olarak kaydol', 'Profilinde üstteki adına, ardından “Hesap ekle”ye dokun. Kaydol ekranında Kulüp’ü seç ve kulübün kendi e-postasını kullan.'],
   ['checkmark-circle-outline', 'Onayı bekle', 'Kulübü doğruladıktan sonra sonucu o adrese yazarız.'],
   ['people-outline', 'Ekibini ekle', 'Sen ve arkadaşların kendi hesabınızla kulüp adına paylaşım yapabilirsiniz.'],
 ];

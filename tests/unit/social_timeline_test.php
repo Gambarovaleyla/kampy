@@ -8,6 +8,8 @@ require __DIR__ . '/../../src/backend/src/ApiError.php';
 require __DIR__ . '/../../src/backend/src/SocialPosts.php';
 require __DIR__ . '/../../src/backend/src/CommentActions.php';
 require __DIR__ . '/../../src/backend/src/DirectMessages.php';
+require __DIR__ . '/../../src/backend/src/GroupMessages.php';
+require __DIR__ . '/../../src/backend/src/ClubGroups.php';
 require __DIR__ . '/../../src/backend/src/Discover.php';
 require __DIR__ . '/../../src/backend/src/Collections.php';
 require __DIR__ . '/../../src/backend/src/Reports.php';
@@ -43,8 +45,9 @@ $db->exec("CREATE TABLE profiles(user_id INTEGER, display_name, username, bio, e
     CREATE TABLE listings(id INTEGER PRIMARY KEY,author_id INTEGER,university_id INTEGER,status TEXT,expires_at TEXT,
         title TEXT,description TEXT,price_kurus INTEGER,item_condition TEXT,course_code TEXT,created_at TEXT);
     CREATE TABLE listing_media(id INTEGER PRIMARY KEY,listing_id INTEGER,storage_key TEXT);
+    CREATE TABLE conversations(id INTEGER PRIMARY KEY, type TEXT, activity_id INTEGER, title TEXT, direct_key TEXT UNIQUE, club_id INTEGER UNIQUE, image_key TEXT);
     CREATE TABLE conversation_members(conversation_id INTEGER, user_id INTEGER, last_read_id INTEGER DEFAULT 0, cleared_id INTEGER DEFAULT 0, accepted INTEGER DEFAULT 0, muted_until TEXT,
-        PRIMARY KEY(conversation_id, user_id));
+        joined_at TEXT DEFAULT CURRENT_TIMESTAMP, left_at TEXT, PRIMARY KEY(conversation_id, user_id));
     CREATE TABLE messages(id INTEGER PRIMARY KEY, conversation_id INTEGER, sender_id INTEGER, body TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, removed_at TEXT,
         reply_to_id INTEGER, image_key TEXT, post_id INTEGER, activity_id INTEGER);
     CREATE TABLE campus_images(storage_key TEXT PRIMARY KEY, owner_id INTEGER, post_id INTEGER, jpeg BLOB);
@@ -53,7 +56,7 @@ $db->exec("CREATE TABLE profiles(user_id INTEGER, display_name, username, bio, e
     CREATE TABLE post_collections(id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT COLLATE NOCASE, UNIQUE(user_id,name));
     CREATE TABLE post_collection_items(collection_id INTEGER, post_id INTEGER, PRIMARY KEY(collection_id,post_id));
     CREATE TABLE reports(reporter_id INTEGER, target_type, target_id INTEGER, reason, status TEXT DEFAULT 'pending');
-    CREATE TABLE comments(id INTEGER PRIMARY KEY, post_id INTEGER, author_id INTEGER, body, created_at DEFAULT CURRENT_TIMESTAMP, removed_at);
+    CREATE TABLE comments(id INTEGER PRIMARY KEY AUTOINCREMENT, post_id INTEGER, author_id INTEGER, body, created_at DEFAULT CURRENT_TIMESTAMP, removed_at);
     CREATE TABLE users(id INTEGER, account_status, account_type TEXT DEFAULT 'student');
     CREATE TABLE student_memberships(user_id INTEGER, university_id INTEGER, status, expires_at);
     CREATE TABLE posts(id INTEGER PRIMARY KEY, author_id INTEGER, university_id INTEGER, body, created_at DEFAULT CURRENT_TIMESTAMP, removed_at);
@@ -76,11 +79,12 @@ $db->exec("UPDATE student_memberships SET university_id=2 WHERE user_id=3;
 foreach (range(1,31) as $id) {
     $db->exec("INSERT INTO posts VALUES ($id,2,1,'post','2026-01-01 00:00:00',NULL)");
 }
-$db->exec('CREATE TABLE campus_clubs(id INTEGER PRIMARY KEY, owner_id INTEGER, university_id INTEGER, name, logo_key, approved_at, rejected_at);
+$db->exec('CREATE TABLE campus_clubs(id INTEGER PRIMARY KEY, owner_id INTEGER, university_id INTEGER, name, logo_key, cover_key, approved_at, rejected_at);
     CREATE TABLE club_members(club_id INTEGER, user_id INTEGER, role);
     CREATE TABLE club_followers(club_id INTEGER, user_id INTEGER);
     CREATE TABLE club_memberships(club_id INTEGER, user_id INTEGER, status);
     ALTER TABLE posts ADD COLUMN members_only INTEGER DEFAULT 0;
+    ALTER TABLE posts ADD COLUMN visible_to TEXT DEFAULT \'everyone\';
     ALTER TABLE posts ADD COLUMN club_id INTEGER');
 $db->exec('ALTER TABLE posts ADD COLUMN archived_at DATETIME; ALTER TABLE posts ADD COLUMN edited_at DATETIME');
 $db->exec('ALTER TABLE posts ADD COLUMN comments_closed INTEGER DEFAULT 0;
@@ -270,6 +274,8 @@ denied(fn() => $service->reportPost($other, $report), 422);
 denied(fn() => $service->reportPost($viewer, $target + ['reason'=>' ']), 422);
 $service->reportPost($viewer, $report);
 expectSocial((int)$db->query("SELECT COUNT(*) FROM reports WHERE target_type='post' AND target_id=1 AND reporter_id=1")->fetchColumn() === 1, 'post report');
+denied(fn() => $detail($viewer));
+$service->undoPostReport($viewer, $target);
 $service->pin($other, $target + ['pinned'=>true]);
 $service->save($viewer, $target + ['saved'=>true]);
 $db->exec('INSERT INTO post_likes VALUES (1,1); INSERT INTO follows VALUES (1,2)');

@@ -77,6 +77,42 @@ $accounts->verifyBackup($id, $code($id, 'backup_email'));
 check($row($id)['backup_email'] === 'elif@mail.test', 'backup address');
 $accounts->forgotPassword($school);
 check($sentTo($id, 'password_reset') === 'elif@mail.test', 'the code goes to the backup address');
-$accounts->resetPassword(['email' => $school, 'code' => $code($id, 'password_reset'), 'password' => 'another-one']);
+$proof = ['email' => $school, 'code' => $code($id, 'password_reset')];
+refused(fn() => $accounts->verifyResetCode(['email' => $other] + $proof), 'incorrect_code');
+refused(fn() => $accounts->verifyResetCode(['code' => '000000'] + $proof), 'incorrect_code');
+check((int) $db->query("SELECT failed_attempts FROM account_codes WHERE purpose = 'password_reset'")->fetchColumn() === 1, 'preview counts wrong guesses');
+$accounts->verifyResetCode($proof);
+check(password_verify('the-owner', $row($id)['password_hash']), 'preview alone never resets');
+$accounts->resetPassword($proof + ['password' => 'another-one']);
+refused(fn() => $accounts->verifyResetCode($proof), 'incorrect_code');
+refused(fn() => $accounts->resetPassword($proof + ['password' => 'reused-code']), 'incorrect_code');
 check($row($id)['backup_email'] === 'elif@mail.test', 'and the backup address stays');
+$db->exec('DELETE FROM account_codes');
+$accounts->forgotPassword($school);
+$code($id, 'password_reset');
+$accounts->verifyResetCode($proof);
+$db->exec("UPDATE account_codes SET expires_at = '2000-01-01 00:00:00'");
+refused(fn() => $accounts->resetPassword($proof + ['password' => 'expired-code']), 'incorrect_code');
+check(password_verify('another-one', $row($id)['password_hash']), 'expired after preview');
+$db->exec("UPDATE account_codes SET expires_at = '2999-01-01 00:00:00'");
+for ($i = 0; $i < 5; $i++) refused(fn() => $accounts->verifyResetCode(['code' => '000000'] + $proof), 'incorrect_code');
+refused(fn() => $accounts->verifyResetCode($proof), 'incorrect_code');
+refused(fn() => $accounts->resetPassword($proof + ['password' => 'too-many-guesses']), 'incorrect_code');
+
+// Nobody learns from the answer whether an address has an account.
+$answer = function (array $input) use ($accounts): array {
+    try {
+        $accounts->resetPassword($input + ['password' => 'does-not-matter']);
+    } catch (Kampy\ApiError $error) {
+        return [$error->status, $error->errorCode, $error->getMessage()];
+    }
+    throw new RuntimeException('must be refused');
+};
+$unknown = $answer(['email' => 'hesapyok@ogr.test.edu.tr', 'code' => '000000']);
+check($answer($proof) === $unknown, 'a used up code answers like an unknown address');
+$db->exec('DELETE FROM account_codes');
+check($answer($proof) === $unknown, 'so does an account that asked for no code');
+$accounts->forgotPassword($school);
+$code($id, 'password_reset');
+check($answer(['code' => '000000'] + $proof) === $unknown, 'and a wrong code');
 echo "Account recovery checks passed.\n";

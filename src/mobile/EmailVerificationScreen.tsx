@@ -76,7 +76,7 @@ export function EmailVerificationScreen({ user, delivery, onVerified, onLogout, 
           disabled={verifying} error={Boolean(error)} />
         <ErrorMessage message={error} />
         <Button label="Doğrula" onPress={() => void verify()} loading={verifying} disabled={code.length !== 6} />
-        <ResendLink secondsLeft={countdown.left} busy={status === 'sending'} onPress={() => void send()}
+        <ResendLink secondsLeft={countdown.left} busy={status === 'sending'} disabled={verifying} onPress={() => void send()}
           label={status === 'idle' ? 'Kod gönder' : 'Kodu tekrar gönder'} />
       </View>
 

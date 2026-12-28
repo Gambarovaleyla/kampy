@@ -251,6 +251,7 @@ await posts.archivePost('42', true);
 await posts.feed(undefined, false, undefined, 'archive');
 await posts.archivePost('42', false);
 await posts.reportPost('42', 'Spam');
+await posts.undoPostReport('42');
 await posts.deletePost('42');
 assert.deepEqual(calls, [
   ['/post?post_id=42', 'GET', undefined],
@@ -259,6 +260,7 @@ assert.deepEqual(calls, [
   ['/feed?view=archive', 'GET', undefined],
   ['/posts/archive', 'POST', { post_id: '42', archived: false }],
   ['/posts/report', 'POST', { post_id: '42', reason: 'Spam' }],
+  ['/posts/report/undo', 'POST', { post_id: '42' }],
   ['/posts/delete', 'POST', { post_id: '42' }],
 ].map(call => [...call, 'Bearer new']));
 console.log('Authenticated post requests passed.');
@@ -535,9 +537,21 @@ const { api: campus } = start((url, init) => {
   if (url.endsWith('/health')) return ok({});
   if (url.endsWith('/me')) return ok({ user });
   seen.push([url.split('/api/v1')[1], init.method, init.body && JSON.parse(init.body)]);
+  if (url.endsWith('/auth/password/verify')) return ok({ verified: true });
   return ok({ user, activities: [] });
 });
 await campus.restore();
+await campus.forgotPassword('student@example.org');
+await campus.verifyResetCode('student@example.org', '123456');
+await campus.clubs();
+await campus.clubMembers('6', 'pending');
+await campus.setClubMember('6', '8', false, true);
+await campus.messages({ club_id: '6' });
+await campus.messages({ club_id: '6' }, '81');
+await campus.sendMessage({ club_id: '6' }, 'Selam', { reply_to: '81' });
+await campus.readMessages({ club_id: '6' }, '82');
+await campus.muteChat({ club_id: '6' }, 8);
+await campus.clearChat({ club_id: '6' });
 const event = { title: 'Koşu', category: 'sports', description: '', location: 'Kapı', starts_at: '2027-03-01T10:00:00Z', capacity: 5 };
 const listing = { kind: 'study', title: 'Çalışma', description: 'Tekrar', course_code: 'MAT101' };
 await campus.campusLife();
@@ -551,11 +565,11 @@ await campus.campusLife(true);
 await campus.participants('27');
 await campus.participants('27', '9');
 await campus.activity('27');
-await campus.sendMessage('8', '', { activity_id: '27' });
+await campus.sendMessage({ user_id: '8' }, '', { activity_id: '27' });
 await campus.conversations();
 await campus.conversations('9', true);
 await campus.acceptChat('8');
-await campus.muteChat('8', null);
+await campus.muteChat({ user_id: '8' }, null);
 await campus.collections('21');
 await campus.saveCollection('Final');
 await campus.saveCollection('Final notları', '4');
@@ -572,6 +586,17 @@ await campus.setClubRole('6', '3', 'editor');
 await campus.setClubRole('6', '3', null);
 await assert.rejects(campus.clubPosts('6'), error => error.code === 'clubs_unavailable');
 assert.deepEqual(seen, [
+  ['/auth/password/forgot', 'POST', { email: 'student@example.org' }],
+  ['/auth/password/verify', 'POST', { email: 'student@example.org', code: '123456' }],
+  ['/clubs', 'GET', undefined],
+  ['/clubs/members?id=6&status=pending', 'GET', undefined],
+  ['/clubs/members', 'POST', { club_id: '6', user_id: '8', member: false, pending: true }],
+  ['/messages?club_id=6', 'GET', undefined],
+  ['/messages?club_id=6&before=81', 'GET', undefined],
+  ['/messages', 'POST', { club_id: '6', body: 'Selam', reply_to: '81' }],
+  ['/messages/read', 'POST', { club_id: '6', message_id: '82' }],
+  ['/messages/mute', 'POST', { club_id: '6', hours: 8 }],
+  ['/messages/clear', 'POST', { club_id: '6' }],
   ['/activities', 'GET', undefined],
   ['/activities', 'POST', event],
   ['/activities/participation', 'POST', { activity_id: '27', join: true }],

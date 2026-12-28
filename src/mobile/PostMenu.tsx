@@ -4,8 +4,8 @@ import React, { useState } from 'react';
 import { Alert, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { AudienceOptions, MenuModal, MenuPanel, Option } from './BottomSheet';
 import { PostInput } from './PostText';
-import { api, Audience, errorMessage, Post, sessionEnded, User } from './api';
-import { CategoryButton } from './CategoryControls';
+import { api, Audience, errorMessage, Post, sessionEnded, User, Visibility } from './api';
+import { CategoryButton, ChoiceRow } from './CategoryControls';
 import { CollectionPicker } from './Collections';
 import { categoryReady, losesAnswer } from './categories';
 import { Button, ErrorMessage } from './components';
@@ -16,6 +16,7 @@ import { SendSheet } from './SendSheet';
 import { deleteButtons, postActions } from './profileTools';
 import { colors, type } from './theme';
 import { publish } from './timeline';
+import { clubAudiences, visibilities, visibilityKeys } from './visibility';
 
 type Action = ReturnType<typeof postActions>[number];
 
@@ -25,7 +26,7 @@ export function PostMenu({ post, me, own, pinnedRepost, close }: {
   pinnedRepost?: Post;
 }) {
   const pinTarget = pinnedRepost ?? post;
-  const [mode, setMode] = useState<'menu' | 'edit' | 'report' | 'comments' | 'send' | 'collect'>('menu');
+  const [mode, setMode] = useState<'menu' | 'edit' | 'report' | 'comments' | 'visible' | 'send' | 'collect'>('menu');
   const [body, setBody] = useState(post.body ?? '');
   const [category, setCategory] = useState(post.category);
   const [itemStatus, setItemStatus] = useState(post.item_status);
@@ -67,6 +68,7 @@ export function PostMenu({ post, me, own, pinnedRepost, close }: {
     const old = Object.fromEntries(Object.keys(next).map(key => [key, post[key as keyof Post]])) as Partial<Post>;
     quick(() => patch(next), async () => { const saved = await send(); if (saved) patch(saved); }, () => patch(old));
   }
+  const show = (visible_to: Visibility) => change({ visible_to, can_repost: visible_to === 'everyone', can_quote: visible_to === 'everyone' }, () => api.setVisibility(post.id, visible_to));
   /** The lists take a post back with their next load. */
   const renew = () => { publish({ type: 'stale' }); publish({ type: 'new' }); };
 
@@ -131,19 +133,25 @@ export function PostMenu({ post, me, own, pinnedRepost, close }: {
 
   const relabelled = category !== post.category || (category === 'lost_found' && itemStatus !== post.item_status);
   const dismiss = () => { if (!busy) close(); };
-  if (mode === 'menu' || mode === 'comments') return <MenuModal close={dismiss}>
-    <MenuPanel title={mode === 'comments' ? options.comments[1] : undefined} close={dismiss}>
-      {mode === 'comments' ? <AudienceOptions<Audience> options={post.club ? clubAudiences : audiences} value={post.audience} disabled={busy} onChange={value => void apply('comments', value)} /> : <>
+  if (mode === 'menu' || mode === 'comments' || mode === 'visible') return <MenuModal close={dismiss}>
+    <MenuPanel title={mode === 'comments' ? options.comments[1] : mode === 'visible' ? 'Gönderimi kimler görsün?' : undefined} close={dismiss}>
+      {mode === 'comments' ? <AudienceOptions<Audience> options={post.club ? clubAudiences : audiences} value={post.audience} disabled={busy} onChange={value => void apply('comments', value)} />
+      : mode === 'visible' ? visibilityKeys.map(key => <ChoiceRow key={key} icon={visibilities[key].icon} label={visibilities[key].label} note={visibilities[key].note} selected={post.visible_to === key}
+        onPress={() => post.visible_to === key ? close() : show(key)} />) : <>
         {own && !post.archived && post.category === 'lost_found' && post.item_status !== 'returned' && <Option icon="checkmark-circle-outline"
           label="Sahibine ulaştı" disabled={busy} onPress={() => void apply('returned')} />}
         {own && !post.archived && !!post.expires_at && <Option icon="infinite-outline" label="Süreyi kaldır" note="Gönderi kalıcı olur. Sonradan yeniden süre eklenemez."
           disabled={busy} onPress={() => void apply('keep')} />}
+        {own && !post.archived && !post.is_repost && !post.club && post.visible_to && <Option icon={visibilities[post.visible_to].icon} label="Kimler görebilir?" note={visibilities[post.visible_to].label}
+          disabled={busy} onPress={() => setMode('visible')} />}
         {!own && !post.archived && <Option icon={post.watching ? 'notifications-off-outline' : 'notifications-outline'} disabled={busy}
           label={'Yorum bildirimlerini ' + (post.watching ? 'kapat' : 'aç')} onPress={() => void apply('watch')} />}
         {postActions(own, post.archived, !!pinnedRepost, post.club ? managesPage(post.club.role) ? 'manage' : 'other' : undefined).map(action => {
           if (post.is_repost && (action === 'edit' || action === 'archive')) return null;
           // Clubs do not write messages.
           if (action === 'send' && (post.is_repost || isClub(me))) return null;
+          // Nobody could open it.
+          if (post.visible_to === 'me' && (action === 'send' || action === 'share' || action === 'copy' || action === 'comments')) return null;
           const [icon, label] = options[action];
           return <Option key={action} icon={icon} label={label} disabled={busy} danger={action === 'delete' || action === 'report'}
             note={action === 'archive' ? 'Yalnızca sen görebilirsin. Sabitleme kaldırılır.' : action === 'restore' ? 'Yeniden görünür ve kalıcı olur.' : undefined} onPress={() => choose(action)} />;
@@ -171,8 +179,6 @@ export function PostMenu({ post, me, own, pinnedRepost, close }: {
 }
 
 const audiences = ['everyone', 'followers', 'following', 'mentioned', 'closed'] as const;
-// The other choices are about the followers of one student.
-const clubAudiences = ['everyone', 'closed'] as const;
 const s = StyleSheet.create({
   content: { padding: 20, gap: 12, maxWidth: 680, width: '100%', alignSelf: 'center' },
   input: { minHeight: 160, maxHeight: 300, textAlignVertical: 'top', borderRadius: 16, padding: 14, backgroundColor: colors.background },

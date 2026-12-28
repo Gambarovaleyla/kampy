@@ -1,7 +1,8 @@
+import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { commentActions, deleteButtons, relativeTime } from './profileTools';
 import React, { ReactElement, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Activity, api, CommentTarget, errorMessage, LikeTarget, PeopleList, Person, Post, Reply, ReportKind, User } from './api';
 import { MenuModal, MenuPanel, Option } from './BottomSheet';
@@ -12,7 +13,8 @@ import { PostBody, PostInput } from './PostText';
 import { reportKinds } from './reports';
 import { colors, type } from './theme';
 import { applyReplies, PostEvent, publish, subscribe, tracked } from './timeline';
-import { likeComment, withPendingLike } from './postStore';
+import { hideReported, likeComment, withPendingLike } from './postStore';
+import { UndoBar } from './UndoBar';
 import { Place, useListPlace } from './place';
 
 export function Sheet({ title, close, children }: { title: string; close: () => void; children: React.ReactNode }) {
@@ -24,9 +26,12 @@ export function Sheet({ title, close, children }: { title: string; close: () => 
 /** The inside of a full-screen modal, for callers that bring their own modal. */
 export function SheetPage({ title, close, children }: { title: string; close: () => void; children: React.ReactNode }) {
   return <SafeAreaView style={s.flex}>
+    {/* The page may open over a cover photo, where the clock is white. */}
+    <StatusBar style="dark" />
     <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <View style={s.row}><BackButton onPress={close} /><Text style={type.heading}>{title}</Text></View>
+      <View style={[s.row, s.header]}><BackButton onPress={close} /><Text accessibilityRole="header" numberOfLines={2} style={[type.heading, s.content]}>{title}</Text></View>
       {children}
+      <UndoBar />
     </KeyboardAvoidingView>
   </SafeAreaView>;
 }
@@ -512,19 +517,26 @@ export function ReportForm({ kind, id, close }: { kind: ReportKind; id: string; 
   const [busy, setBusy] = useState(false);
   async function send() {
     setBusy(true);
-    try { await sendReport[kind](id, reason.trim()); close(); Alert.alert('Şikâyetin alındı'); }
+    try {
+      await sendReport[kind](id, reason.trim());
+      close();
+      if (kind === 'post') hideReported(id);
+      else Alert.alert('Şikâyetin alındı');
+    }
     catch (e) { Alert.alert('Şikâyet gönderilemedi', errorMessage(e, 'Tekrar dene.')); }
     finally { setBusy(false); }
   }
-  return <View style={s.pad}>
+  return <ScrollView contentContainerStyle={[s.pad, s.form]} keyboardShouldPersistTaps="handled">
       <Text style={type.label}>Bu {reportKinds[kind].what} neden şikâyet ediyorsun?</Text>
       <TextInput multiline maxLength={500} value={reason} onChangeText={setReason} style={[type.body, s.input]}
         placeholder="Ne olduğunu kısaca anlat…" accessibilityLabel="Şikâyet nedeni" />
       <Button label="Şikâyeti gönder" disabled={reason.trim().length < 3} loading={busy} onPress={() => void send()} />
-    </View>;
+    </ScrollView>;
 }
 
 const s = StyleSheet.create({
+  form: { width: '100%', maxWidth: 680, alignSelf: 'center' },
+  header: { paddingVertical: 8, width: '100%', maxWidth: 680, alignSelf: 'center' },
   flex: { flex: 1, backgroundColor: colors.surface },
   list: { flex: 1, backgroundColor: colors.surface, width: '100%', maxWidth: 680, alignSelf: 'center' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderBottomColor: colors.hairline, borderBottomWidth: 1 },

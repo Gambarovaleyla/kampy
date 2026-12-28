@@ -336,7 +336,7 @@ Başlamadan önce: en az bir Android ve bir iPhone'da deneme, Firebase ve Apple 
 
 ### Paket 10 — Kampüs yaşamı (Aşama 8)
 
-- **Kulüpler:** yönetimin onayladığı kulüp sayfası, kulüp adına gönderi ve etkinlik, takip. **Sunucu tarafı 26 Aralık 2026'da canlıya yüklendi (`028`–`031`), telefonda henüz denenmedi:** kayıtta Öğrenci/Kulüp seçimi, kulübün ayrı hesabı, onay bekleme ekranı, kulüp sayfası, yönetici ve editör rolleri, "Yönet" ekranı, akışta kulüp adıyla duyuru, takipçilere bildirim, `bin/clubs.php` ile onay. Aynı telefonda beş hesaba kadar geçiş de yazıldı. **Sırada:** aynı telefonda birden çok hesabın bildirimleri.
+- **Kulüpler:** yönetimin onayladığı kulüp sayfası, kulüp adına gönderi ve etkinlik, takip. **Sunucu tarafı 26 Aralık 2026'da canlıya yüklendi (`028`–`031`), telefonda henüz denenmedi:** kayıtta Öğrenci/Kulüp seçimi, kulübün ayrı hesabı, onay bekleme ekranı, kulüp sayfası, yönetici ve editör rolleri, "Yönet" ekranı, akışta kulüp adıyla duyuru, takipçilere bildirim, `bin/clubs.php` ile onay. Aynı telefonda beş hesaba kadar geçiş de yazıldı. **Sunucu tarafı 28 Aralık 2026'da canlıya yüklendi (göç `039`), telefonda henüz denenmedi:** otomatik üye grubu, grup bilgisi ve fotoğrafı, öğrenci profiliyle aynı düzende kapaklı kulüp sayfası ve kulüp hesabında beş sekme. **Sırada:** aynı telefonda birden çok hesabın bildirimleri.
 - **İkinci el:** ilanda renkli simge, yanında başlık, fiyat ve durum, altında açıklama, en altta fotoğraf görünür. Kayıp eşya gönderisinin üstünde de durumunu söyleyen simgeli bir satır vardır. Fotoğraf, fiyat, durum, "Satıldı", 30 gün sonra kendiliğinden kapanma, satıcıya mesaj. Uygulama içinde ödeme yok. Yasaklı ürün listesi ve güvenli buluşma uyarısı var.
 - **Ders arkadaşı:** ders kodu ve amaç, isteyenler mesajla ulaşır. Listede görünmek isteğe bağlı.
 - **Kayıp eşya bölümü:** Paket 1'deki gönderilerin ayrı görünümü. İkinci bir sistem kurulmaz.
@@ -392,7 +392,7 @@ Başlamadan önce: en az bir Android ve bir iPhone'da deneme, Firebase ve Apple 
 - **Video, hikâye, canlı yayın:** depolama, işleme ve denetleme yükü bugünkü altyapıya fazla.
 - **Yapay zekâ ile kişiye özel akış:** yeterli kullanım verisi yok. Zaman sırası ve açıklanabilir popüler puanı yeterli.
 - **Kampüsler arası akış:** uygulamanın temel sözü yalnızca kendi kampüsün.
-- **Grup sohbeti:** etkinliklerden sonra ihtiyaç görülürse. O zamana kadar etkinlikte soru-cevap ve duyuru kullanılır.
+- **Serbest grup sohbeti:** kulüplerin üye grubu var, öğrencilerin kendi açtığı gruplar ihtiyaç görülürse. Etkinlikte soru-cevap ve duyuru kullanılır.
 - **Biletli etkinlik ve ödeme:** ödeme, iade ve vergi yükümlülüğü ayrı bir iş.
 
 ## 8. Başlıca riskler

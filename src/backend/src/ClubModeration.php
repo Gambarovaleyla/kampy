@@ -32,6 +32,7 @@ final class ClubModeration
         // Clubs do not graduate: the membership lasts until the page is closed.
         $this->change($club, 'UPDATE campus_clubs SET approved_at = UTC_TIMESTAMP(), rejected_at = NULL, review_note = NULL WHERE id = ?', [$id],
             "status = 'verified', provider = 'club_review', verified_at = ?, expires_at = ?", [gmdate('Y-m-d H:i:s'), gmdate('Y-m-d H:i:s', time() + 50 * 365 * 86400)]);
+        (new ClubGroups($this->db))->sync((string) $id);
         return $club;
     }
 

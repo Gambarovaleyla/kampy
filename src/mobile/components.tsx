@@ -1,10 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { ReactNode, useEffect, useRef, useState } from 'react';
+import React, { createContext, ReactNode, useContext, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleProp, StyleSheet, Text, TextInput,
+  ActivityIndicator, BackHandler, KeyboardAvoidingView, Pressable, ScrollView, StyleProp, StyleSheet, Text, TextInput,
   TextInputProps, View, ViewStyle,
 } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
+import { fieldShift } from './fieldView';
 import { colors, radius, shadow, spacing, type } from './theme';
 
 export type IconName = React.ComponentProps<typeof Ionicons>['name'];
@@ -23,9 +24,41 @@ export function Brand({ size = 'large' }: { size?: 'large' | 'small' }) {
   );
 }
 
+/** Told by a field that someone starts to write in it. */
+const FieldFocus = createContext<() => void>(() => {});
+
+/** A form that ends above the keyboard and brings the field being written in into view. */
+export function FormPage({ children, header, footer, contentStyle }: { children: ReactNode; header?: ReactNode; footer?: ReactNode; contentStyle: StyleProp<ViewStyle> }) {
+  const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const offset = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  // After a field is chosen, and again once the keyboard has made the page shorter.
+  function reveal() {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      const field = TextInput.State.currentlyFocusedInput();
+      if (!field) return;
+      scroll.current?.getNativeScrollRef()?.measureInWindow((_x, top, _width, height) => field.measureInWindow((_left, start, _wide, high) => {
+        const shift = fieldShift({ top: start, bottom: start + high }, { top, bottom: top + height });
+        if (shift) scroll.current?.scrollTo({ y: Math.max(0, offset.current + shift), animated: true });
+      }));
+    }, 80);
+  }
+  // Newer Android versions draw behind the keyboard as well; the padding is zero where the window has already shrunk.
+  return <KeyboardAvoidingView style={styles.flex} behavior="padding">
+    {header}
+    <ScrollView ref={scroll} onLayout={reveal} onScroll={event => { offset.current = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16}
+      keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" showsVerticalScrollIndicator={false} contentContainerStyle={contentStyle}>
+      <FieldFocus.Provider value={reveal}>{children}</FieldFocus.Provider>
+    </ScrollView>
+    {footer}
+  </KeyboardAvoidingView>;
+}
+
 /** Scrollable page that keeps the keyboard out of the way, centred and width-limited on tablets and web. */
-export function Screen({ children, onBack, backLabel = 'Geri', footer, centered }: {
-  children: ReactNode; onBack?: () => void; backLabel?: string; footer?: ReactNode; centered?: boolean;
+export function Screen({ children, onBack, backLabel = 'Geri', header, footer, centered }: {
+  children: ReactNode; onBack?: () => void; backLabel?: string; header?: ReactNode; footer?: ReactNode; centered?: boolean;
 }) {
   useEffect(() => {
     if (!onBack) return;
@@ -33,14 +66,11 @@ export function Screen({ children, onBack, backLabel = 'Geri', footer, centered 
     return () => subscription.remove();
   }, [onBack]);
   return (
-    <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      {onBack && <View style={styles.topBar}><BackButton onPress={onBack} label={backLabel} /></View>}
-      <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}
-        contentContainerStyle={[styles.screen, centered && styles.screenCentered, !onBack && styles.screenNoBar]}>
-        {children}
-      </ScrollView>
-      {footer && <View style={styles.footer}>{footer}</View>}
-    </KeyboardAvoidingView>
+    <FormPage header={onBack && <View style={styles.topBar}><BackButton onPress={onBack} label={backLabel} />{header}</View>}
+      footer={footer && <View style={styles.footer}>{footer}</View>}
+      contentStyle={[styles.screen, centered && styles.screenCentered, !onBack && styles.screenNoBar]}>
+      {children}
+    </FormPage>
   );
 }
 
@@ -80,19 +110,21 @@ const buttonTones: Record<ButtonVariant, { box: ViewStyle; pressed: ViewStyle; t
   danger: { box: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.dangerTint }, pressed: { backgroundColor: colors.dangerTint }, text: { color: colors.danger } },
 };
 
-export function TextField({ label, labelAction, icon, error, hint, password, right, style, ...props }: TextInputProps & {
-  label: string; labelAction?: ReactNode; icon?: IconName; error?: string | null; hint?: string; password?: boolean; right?: ReactNode;
+export function TextField({ label, icon, error, hint, password, right, style, inputRef, ...props }: TextInputProps & {
+  inputRef?: React.Ref<React.ComponentRef<typeof TextInput>>;
+  label: string; icon?: IconName; error?: string | null; hint?: string; password?: boolean; right?: ReactNode;
 }) {
+  const reveal = useContext(FieldFocus);
   const [focused, setFocused] = useState(false);
   const [visible, setVisible] = useState(false);
   return (
     <View style={styles.field}>
-      <View style={styles.labelRow}><Text style={type.label}>{label}</Text>{labelAction}</View>
+      <Text style={type.label}>{label}</Text>
       <View style={[styles.inputBox, focused && styles.inputFocused, Boolean(error) && styles.inputError, props.editable === false && styles.inputDisabled]}>
         {icon && <Ionicons name={icon} size={19} color={focused ? colors.primary : colors.subtle} />}
-        <TextInput {...props} accessibilityLabel={label} placeholderTextColor={colors.subtle} selectionColor={colors.primary}
+        <TextInput {...props} ref={inputRef} accessibilityLabel={label} placeholderTextColor={colors.muted} selectionColor={colors.primary}
           secureTextEntry={password ? !visible : props.secureTextEntry}
-          onFocus={event => { setFocused(true); props.onFocus?.(event); }}
+          onFocus={event => { setFocused(true); reveal(); props.onFocus?.(event); }}
           onBlur={event => { setFocused(false); props.onBlur?.(event); }}
           style={[styles.input, props.multiline && styles.inputMultiline, style]} />
         {password && <Pressable onPress={() => setVisible(v => !v)} hitSlop={10} accessibilityRole="button"
@@ -115,6 +147,7 @@ export function CodeInput({ value, onChange, onComplete, disabled, error }: {
   value: string; onChange: (value: string) => void; onComplete?: (code: string) => void; disabled?: boolean; error?: boolean;
 }) {
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const reveal = useContext(FieldFocus);
   const [focused, setFocused] = useState(false);
   useEffect(() => { const t = setTimeout(() => input.current?.focus(), 250); return () => clearTimeout(t); }, []);
   return (
@@ -127,9 +160,9 @@ export function CodeInput({ value, onChange, onComplete, disabled, error }: {
           </View>
         );
       })}
-      <TextInput ref={input} value={value} editable={!disabled} maxLength={6} caretHidden
+      <TextInput ref={input} accessibilityLabel="Altı haneli kod" value={value} editable={!disabled} maxLength={6} caretHidden
         keyboardType="number-pad" textContentType="oneTimeCode" autoComplete="one-time-code" inputMode="numeric"
-        onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+        onFocus={() => { setFocused(true); reveal(); }} onBlur={() => setFocused(false)}
         onChangeText={text => {
           const digits = text.replace(/[^0-9]/g, '').slice(0, 6);
           onChange(digits);
@@ -151,13 +184,13 @@ export function useCountdown(initial = 0) {
   return { left, restart: (seconds: number) => setLeft(Math.max(0, Math.ceil(seconds))) };
 }
 
-export function ResendLink({ secondsLeft, busy, onPress, label = 'Kodu tekrar gönder' }: {
-  secondsLeft: number; busy?: boolean; onPress: () => void; label?: string;
+export function ResendLink({ secondsLeft, busy, disabled, onPress, label = 'Kodu tekrar gönder' }: {
+  secondsLeft: number; busy?: boolean; disabled?: boolean; onPress: () => void; label?: string;
 }) {
   const waiting = secondsLeft > 0;
   return (
-    <Pressable onPress={onPress} disabled={waiting || busy} accessibilityRole="button" style={styles.resend}
-      accessibilityState={{ disabled: waiting || busy }}>
+    <Pressable onPress={onPress} disabled={waiting || busy || disabled} accessibilityRole="button" style={styles.resend}
+      accessibilityState={{ disabled: waiting || busy || disabled }}>
       {busy ? <ActivityIndicator color={colors.primary} size="small" />
         : <Text style={[styles.resendText, waiting && styles.resendWaiting]}>
           {waiting ? `Yeni kod ${formatSeconds(secondsLeft)} sonra` : label}
@@ -227,7 +260,7 @@ export function Avatar({ name, size = 42 }: { name: string; size?: number }) {
   const hue = [colors.primary, colors.slate, colors.blue, colors.navy][name.length % 4];
   return (
     <View style={[styles.avatar, { width: size, height: size, borderRadius: size / 2, backgroundColor: hue }]}>
-      <Text style={[styles.avatarText, { fontSize: size * 0.38 }]}>{initials || '?'}</Text>
+      <Text numberOfLines={1} allowFontScaling={false} style={[styles.avatarText, { fontSize: size * 0.38 }]}>{initials || '?'}</Text>
     </View>
   );
 }
@@ -263,7 +296,7 @@ export function ListRow({ icon, title, value, onPress, tone }: { icon: IconName;
       </View>
       <View style={styles.flex}>
         <Text style={[styles.listTitle, { color }]}>{title}</Text>
-        {value ? <Text style={type.small} numberOfLines={1}>{value}</Text> : null}
+        {value ? <Text style={type.small} numberOfLines={2}>{value}</Text> : null}
       </View>
       {onPress && tone !== 'danger' && <Ionicons name="chevron-forward" size={18} color={colors.subtle} />}
     </Pressable>
@@ -277,23 +310,22 @@ const styles = StyleSheet.create({
   brand: { flexDirection: 'row', gap: 5, alignItems: 'center' },
   wordmark: { fontSize: 41, letterSpacing: -2.1, fontWeight: '900', color: colors.ink, lineHeight: 50, paddingRight: 3 },
   brandSmall: { fontSize: 30, letterSpacing: -1.5, lineHeight: 38 },
-  topBar: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, width: '100%', maxWidth: 520, alignSelf: 'center' },
+  topBar: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg, paddingHorizontal: spacing.xl, paddingTop: spacing.sm, width: '100%', maxWidth: 520, alignSelf: 'center' },
   screen: { flexGrow: 1, paddingHorizontal: spacing.xl, paddingTop: spacing.lg, paddingBottom: spacing.xxxl, gap: spacing.xl, width: '100%', maxWidth: 520, alignSelf: 'center' },
   screenNoBar: { paddingTop: spacing.xxxl },
   screenCentered: { justifyContent: 'center' },
   footer: { paddingHorizontal: spacing.xl, paddingVertical: spacing.lg, width: '100%', maxWidth: 520, alignSelf: 'center' },
   back: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.tint, alignItems: 'center', justifyContent: 'center' },
   button: { minHeight: 54, borderRadius: 17, flexDirection: 'row', gap: spacing.sm, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xl },
-  buttonText: { flexShrink: 1, textAlign: 'center' },
+  buttonText: { flexShrink: 1, textAlign: 'center', paddingVertical: 8 },
   disabled: { opacity: 0.45 },
-  labelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 },
   field: { gap: spacing.sm },
   inputBox: { minHeight: 55, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background },
   inputFocused: { borderColor: colors.primary, backgroundColor: colors.surface },
   inputError: { borderColor: colors.danger },
   inputDisabled: { backgroundColor: colors.background },
-  input: { flex: 1, minHeight: 50, fontSize: 16, color: colors.text, paddingVertical: 0 },
-  inputMultiline: { minHeight: 150, paddingVertical: spacing.md, textAlignVertical: 'top' },
+  input: { ...type.field, flex: 1, paddingVertical: spacing.md },
+  inputMultiline: { minHeight: 128, lineHeight: 23, textAlignVertical: 'top' },
   fieldError: { color: colors.danger, fontSize: 13, lineHeight: 18 },
   codeRow: { flexDirection: 'row', gap: spacing.sm, justifyContent: 'center' },
   codeBox: { flex: 1, maxWidth: 56, height: 62, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center' },
@@ -307,15 +339,15 @@ const styles = StyleSheet.create({
   resendWaiting: { color: colors.subtle, fontWeight: '600' },
   notice: { flexDirection: 'row', gap: spacing.md, padding: spacing.lg, borderRadius: radius.md, alignItems: 'flex-start' },
   noticeText: { flex: 1, fontSize: 14, lineHeight: 20, fontWeight: '500' },
-  hero: { alignItems: 'center', gap: spacing.md },
-  heroIcon: { width: 64, height: 64, borderRadius: 21, backgroundColor: colors.tint, alignItems: 'center', justifyContent: 'center', marginBottom: spacing.xs },
+  hero: { alignItems: 'center', gap: spacing.sm },
+  heroIcon: { width: 56, height: 56, borderRadius: 18, backgroundColor: colors.tint, alignItems: 'center', justifyContent: 'center', marginBottom: spacing.xs },
   sectionLabel: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.sm },
   card: { backgroundColor: colors.surface, borderRadius: radius.lg, padding: spacing.lg + 2, gap: spacing.md, borderWidth: 1, borderColor: colors.hairline, ...shadow },
   cardPressed: { backgroundColor: colors.tint },
   avatar: { alignItems: 'center', justifyContent: 'center' },
   avatarText: { color: colors.onPrimary, fontWeight: '800' },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.full, alignSelf: 'flex-start', maxWidth: '100%' },
-  chipText: { fontSize: 12, fontWeight: '700' },
+  chipText: { flexShrink: 1, fontSize: 12, fontWeight: '700' },
   empty: { alignItems: 'center', paddingVertical: spacing.xxl, paddingHorizontal: spacing.xl, gap: spacing.md },
   emptyIcon: { width: 64, height: 64, borderRadius: 32, backgroundColor: colors.tint, justifyContent: 'center', alignItems: 'center' },
   listRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingVertical: spacing.md, paddingHorizontal: spacing.lg, minHeight: 60 },

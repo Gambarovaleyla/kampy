@@ -56,9 +56,9 @@ $db->exec("PRAGMA foreign_keys = ON;
     CREATE TABLE posts(id INTEGER PRIMARY KEY, author_id INTEGER, university_id INTEGER, body TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, removed_at TEXT,
         archived_at TEXT, edited_at TEXT, comments_closed INTEGER DEFAULT 0, pinned_comment_id INTEGER, location TEXT, audience TEXT DEFAULT 'everyone',
         source_id INTEGER, is_repost INTEGER DEFAULT 0, repost_audience TEXT DEFAULT 'everyone', quote_audience TEXT DEFAULT 'everyone',
-        category TEXT DEFAULT 'general', accepted_comment_id INTEGER, item_status TEXT, place_id INTEGER, club_id INTEGER, members_only INTEGER DEFAULT 0);
+        category TEXT DEFAULT 'general', accepted_comment_id INTEGER, item_status TEXT, place_id INTEGER, club_id INTEGER, members_only INTEGER DEFAULT 0, visible_to TEXT DEFAULT 'everyone');
     CREATE TABLE campus_clubs(id INTEGER PRIMARY KEY, owner_id INTEGER, university_id INTEGER, name TEXT, description TEXT, approved_at TEXT,
-        logo_key TEXT, application_note TEXT, applied_at TEXT DEFAULT CURRENT_TIMESTAMP, rejected_at TEXT, review_note TEXT, UNIQUE(university_id, name));
+        logo_key TEXT, cover_key TEXT, application_note TEXT, applied_at TEXT DEFAULT CURRENT_TIMESTAMP, rejected_at TEXT, review_note TEXT, UNIQUE(university_id, name));
     CREATE TABLE club_followers(club_id INTEGER, user_id INTEGER, PRIMARY KEY(club_id, user_id));
     CREATE TABLE club_memberships(club_id INTEGER, user_id INTEGER, status TEXT DEFAULT 'pending', PRIMARY KEY(club_id, user_id));
     CREATE TABLE club_members(club_id INTEGER, user_id INTEGER, role TEXT, PRIMARY KEY(club_id, user_id));
@@ -94,8 +94,14 @@ $db->exec("PRAGMA foreign_keys = ON;
     CREATE TABLE notification_settings(user_id INTEGER, kind TEXT, audience TEXT, PRIMARY KEY(user_id, kind));
     CREATE TABLE notification_push_jobs(notification_id INTEGER REFERENCES notifications(id) ON DELETE CASCADE, device_token_id INTEGER REFERENCES device_tokens(id) ON DELETE CASCADE, status TEXT DEFAULT 'queued',
         attempts INTEGER DEFAULT 0, ticket_id TEXT, next_attempt_at TEXT, revision INTEGER DEFAULT 0, PRIMARY KEY(notification_id, device_token_id));
-    CREATE TABLE conversation_members(conversation_id INTEGER, user_id INTEGER, last_read_id INTEGER DEFAULT 0, cleared_id INTEGER DEFAULT 0, accepted INTEGER DEFAULT 0, muted_until TEXT);
-    CREATE TABLE messages(id INTEGER PRIMARY KEY, conversation_id INTEGER, sender_id INTEGER, removed_at TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, image_key TEXT);
+    CREATE TABLE reports(id INTEGER PRIMARY KEY, reporter_id INTEGER, target_type TEXT, target_id INTEGER, reason TEXT, status TEXT DEFAULT 'pending',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP, handled_by INTEGER, handled_at TEXT);
+    CREATE TABLE conversations(id INTEGER PRIMARY KEY, type TEXT, activity_id INTEGER, title TEXT, direct_key TEXT UNIQUE, created_at TEXT, image_key TEXT,
+        club_id INTEGER UNIQUE REFERENCES campus_clubs(id) ON DELETE SET NULL);
+    CREATE TABLE conversation_members(conversation_id INTEGER, user_id INTEGER, joined_at TEXT DEFAULT CURRENT_TIMESTAMP, left_at TEXT, last_read_id INTEGER DEFAULT 0,
+        cleared_id INTEGER DEFAULT 0, accepted INTEGER DEFAULT 0, muted_until TEXT, PRIMARY KEY(conversation_id, user_id));
+    CREATE TABLE messages(id INTEGER PRIMARY KEY, conversation_id INTEGER, sender_id INTEGER, body TEXT, removed_at TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        image_key TEXT, reply_to_id INTEGER, post_id INTEGER, activity_id INTEGER);
     CREATE TABLE message_push_jobs(conversation_id INTEGER, device_token_id INTEGER, message_id INTEGER, status TEXT DEFAULT 'queued', attempts INTEGER DEFAULT 0,
         ticket_id TEXT, next_attempt_at TEXT, PRIMARY KEY(conversation_id, device_token_id));
     INSERT INTO universities VALUES (1,1),(2,1);

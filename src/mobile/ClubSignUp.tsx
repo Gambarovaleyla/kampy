@@ -42,7 +42,7 @@ export function ClubSignUp({ onAuthenticated }: { onAuthenticated: (user: User, 
         <Text style={type.label}>Üniversite</Text>
         <Pressable accessibilityRole="button" accessibilityLabel={'Üniversite: ' + (university?.name ?? 'seçilmedi')} disabled={busy} onPress={() => setChoosing(true)}
           style={({ pressed }) => [s.choice, pressed && s.pressed]}>
-          <Text style={[type.body, s.flex, !university && { color: colors.subtle }]} numberOfLines={1}>{university?.name ?? 'Üniversiteni seç'}</Text>
+          <Text style={[type.body, s.flex, !university && { color: colors.muted }]}>{university?.name ?? 'Üniversiteni seç'}</Text>
           <Ionicons name="chevron-down" size={20} color={colors.muted} />
         </Pressable>
       </View>} />

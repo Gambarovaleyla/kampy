@@ -14,8 +14,7 @@ $db->exec("ALTER TABLE universities ADD COLUMN slug TEXT; UPDATE universities SE
     ALTER TABLE users ADD COLUMN email TEXT; UPDATE users SET email = 'user' || id || '@example.edu'; ALTER TABLE users ADD COLUMN password_hash TEXT; CREATE UNIQUE INDEX one_address ON users(email);
     CREATE UNIQUE INDEX one_handle ON profiles(username);
     ALTER TABLE student_memberships ADD COLUMN provider TEXT; ALTER TABLE student_memberships ADD COLUMN verified_at TEXT;
-    ALTER TABLE post_likes ADD COLUMN created_at TEXT; CREATE TABLE conversations(id INTEGER PRIMARY KEY, type TEXT, direct_key TEXT UNIQUE, created_at TEXT);
-    ALTER TABLE messages ADD COLUMN body TEXT; ALTER TABLE messages ADD COLUMN post_id INTEGER; ALTER TABLE messages ADD COLUMN activity_id INTEGER; ALTER TABLE messages ADD COLUMN reply_to_id INTEGER;
+    ALTER TABLE post_likes ADD COLUMN created_at TEXT;
     CREATE TABLE campus_images(storage_key TEXT PRIMARY KEY, owner_id INTEGER, post_id INTEGER, jpeg BLOB);
     INSERT INTO activity_categories(id,slug,name) VALUES (2,'social','Sosyalleşme'),(3,'gaming','Oyun'),(4,'education','Eğitim'),(5,'entertainment','Eğlence'),
         (6,'travel','Gezi'),(7,'software','Yazılım'),(8,'board-games','Masa oyunları'),(9,'hobbies','Hobi'),(10,'food','Yemek')");

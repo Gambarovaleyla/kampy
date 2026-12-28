@@ -7,6 +7,8 @@ export type PostEvent =
   /** `author` and `source` are set only while the post still counts towards their totals. A `source` means it was a quote. */
   | { type: 'remove'; id: string; author?: string; source?: string; /** Its time is over; the owner still has it in the archive. */ expired?: boolean }
   | { type: 'undo'; id: string; author: string }
+  /** The reader reported a post or took the report back. The rows stay in the lists, so that the post returns to its place. */
+  | { type: 'reported'; id: string; reported: boolean }
   /** `saved` comes once the server knows it, so that a list may be loaded again. */
   | { type: 'pin'; id: string; author: string; pinned: boolean; saved?: boolean }
   /** The reader followed or left someone. It is shown before the server knows it. */
@@ -69,6 +71,9 @@ export function unwrap(row: Post): { post: Post; sharer?: Post } {
   return row.is_repost && row.original ? { post: row.original, sharer: row } : { post: row };
 }
 
+/** Whether a row shows a post that the reader reported. */
+export const isReported = (row: Post) => !!unwrap(row).post.reported;
+
 export function applyPosts(posts: Post[], event: PostEvent, view: PostView = 'posts'): Post[] {
   switch (event.type) {
     case 'patch':
@@ -84,6 +89,9 @@ export function applyPosts(posts: Post[], event: PostEvent, view: PostView = 'po
     case 'undo':
       return posts.filter(post => !(post.is_repost && post.author_id === event.author && post.source?.id === event.id))
         .map(row => eachPost(row, post => post.id === event.id ? withRepost(post, false) : post));
+    case 'reported':
+      return posts.map(row => eachPost(row, post => post.id === event.id ? { ...post, reported: event.reported }
+        : post.source?.id === event.id ? { ...post, source: { ...post.source, reported: event.reported } } : post));
     case 'pin':
       return posts.map(row => eachPost(row, post =>
         post.author_id === event.author ? { ...post, pinned: event.pinned && post.id === event.id } : post));
@@ -164,7 +172,8 @@ export function newMix(seen?: Pick<Timeline, 'posts'> | null): Mix {
 }
 
 /** The rows of a list. In the feed of the campus the events and offers stand between the posts: where the server put them, or at the time they were published. */
-export function feedRows({ posts, events = [], listings = [], order }: Pick<Timeline, 'posts' | 'events' | 'listings' | 'order'>): FeedRow[] {
+export function feedRows({ posts: all, events = [], listings = [], order }: Pick<Timeline, 'posts' | 'events' | 'listings' | 'order'>): FeedRow[] {
+  const posts = all.filter(post => !isReported(post));
   if (order) {
     const found = new Map<string, FeedRow>();
     for (const post of posts) found.set(post.id, { key: post.id, post });

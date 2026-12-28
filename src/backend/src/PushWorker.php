@@ -28,6 +28,7 @@ final class PushWorker
             $this->db->prepare("UPDATE message_push_jobs SET status = 'failed'
                 WHERE status = 'queued' AND message_id IN (SELECT id FROM messages WHERE created_at < ?)")->execute([$yesterday]);
             $this->sendMessages();
+            $this->sendGroupMessages();
             $this->sendNotifications();
             $this->sendDigest();
             $this->sendActivityAlerts();
@@ -47,6 +48,7 @@ final class PushWorker
             FROM message_push_jobs j JOIN device_tokens d ON d.id = j.device_token_id
             JOIN user_sessions s ON s.id = d.session_id AND s.user_id = d.user_id
             JOIN conversation_members me ON me.conversation_id = j.conversation_id AND me.user_id = d.user_id
+            JOIN conversations c ON c.id = j.conversation_id AND c.direct_key IS NOT NULL
             JOIN conversation_members other ON other.conversation_id = j.conversation_id AND other.user_id <> d.user_id
             JOIN users u ON u.id = d.user_id JOIN student_memberships m ON m.user_id = u.id JOIN universities v ON v.id = m.university_id
             JOIN profiles a ON a.user_id = other.user_id JOIN users w ON w.id = a.user_id
@@ -68,6 +70,34 @@ final class PushWorker
             // A later notification of the same chat replaces the earlier one on Android and on iOS.
             'tag' => 'chat-' . $job['sender_id'], 'collapseId' => 'chat-' . $job['sender_id'],
             'data' => ['type' => 'message', 'user_id' => $job['sender_id']],
+        ]);
+    }
+
+    /** The same for the group of a club: only for those who still belong to it, and never about someone they blocked. */
+    private function sendGroupMessages(): void
+    {
+        $unread = "FROM messages x JOIN users w ON w.id = x.sender_id JOIN student_memberships n ON n.user_id = w.id
+            WHERE x.conversation_id = j.conversation_id AND x.sender_id <> u.id AND x.id > me.last_read_id AND x.id > me.cleared_id AND x.removed_at IS NULL
+            AND w.account_status = 'active' AND n.university_id = m.university_id AND n.status = 'verified' AND n.expires_at > UTC_TIMESTAMP()
+            AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.blocker_id = u.id AND b.blocked_id = w.id) OR (b.blocked_id = u.id AND b.blocker_id = w.id))";
+        $jobs = $this->db->query("SELECT j.*, d.token, d.user_id, CAST(c.id AS CHAR) AS club_id, c.name, (SELECT COUNT(*) $unread) AS unread_count
+            FROM message_push_jobs j JOIN device_tokens d ON d.id = j.device_token_id
+            JOIN user_sessions s ON s.id = d.session_id AND s.user_id = d.user_id
+            JOIN conversation_members me ON me.conversation_id = j.conversation_id AND me.user_id = d.user_id AND me.left_at IS NULL
+            JOIN conversations g ON g.id = j.conversation_id JOIN campus_clubs c ON c.id = g.club_id AND c.approved_at IS NOT NULL
+            JOIN users u ON u.id = d.user_id JOIN student_memberships m ON m.user_id = u.id AND m.university_id = c.university_id JOIN universities v ON v.id = m.university_id
+            LEFT JOIN account_preferences pref ON pref.user_id = u.id
+            WHERE j.status = 'queued' AND j.next_attempt_at <= UTC_TIMESTAMP() AND s.revoked_at IS NULL AND s.refresh_expires_at > UTC_TIMESTAMP()
+            AND u.account_status = 'active' AND u.email_verified_at IS NOT NULL AND v.is_enabled = 1 AND m.status = 'verified' AND m.expires_at > UTC_TIMESTAMP()
+            AND COALESCE(pref.message_notifications, 1) = 1" . $this->awake() . '
+            AND ' . ClubGroups::belongs('c', 'u.id') . " AND EXISTS (SELECT 1 $unread)
+            ORDER BY j.next_attempt_at LIMIT 100")->fetchAll();
+        $this->send($jobs, static fn(array $job): array => [
+            'title' => $job['name'],
+            'body' => (int) $job['unread_count'] > 1 ? 'Grupta ' . $job['unread_count'] . ' yeni mesaj var.' : 'Grupta yeni bir mesaj var.',
+            'channelId' => 'messages', 'priority' => 'high',
+            'tag' => 'group-' . $job['club_id'], 'collapseId' => 'group-' . $job['club_id'],
+            'data' => ['type' => 'group', 'club_id' => $job['club_id']],
         ]);
     }
 
@@ -169,7 +199,7 @@ final class PushWorker
         $query = $this->db->prepare("SELECT d.id AS device_token_id, d.token, d.user_id, (SELECT COUNT(*) FROM posts p
                 JOIN users u ON u.id = p.author_id JOIN student_memberships a ON a.user_id = p.author_id AND a.university_id = p.university_id
                 WHERE p.university_id = m.university_id AND p.created_at > ? AND p.author_id <> m.user_id AND p.is_repost = 0
-                AND p.removed_at IS NULL AND p.members_only = 0 AND " . NotificationService::LIVE_POST . " AND u.account_status = 'active' AND a.status = 'verified' AND a.expires_at > UTC_TIMESTAMP()
+                AND p.removed_at IS NULL AND p.members_only = 0 AND p.visible_to = 'everyone' AND " . NotificationService::LIVE_POST . " AND u.account_status = 'active' AND a.status = 'verified' AND a.expires_at > UTC_TIMESTAMP()
                 AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.blocker_id = m.user_id AND b.blocked_id = p.author_id)
                     OR (b.blocked_id = m.user_id AND b.blocker_id = p.author_id))) AS post_count
             FROM device_tokens d JOIN user_sessions s ON s.id = d.session_id AND s.user_id = d.user_id

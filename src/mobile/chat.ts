@@ -1,4 +1,4 @@
-import type { Conversation, Message } from './api';
+import type { ChatTo, ChatWith, Conversation, GroupChat, Message } from './api';
 
 /** Ids can be larger than a JavaScript number. */
 export function newerId(a: string, b: string) {
@@ -43,6 +43,23 @@ export function mergeMessages(old: Message[], page: Message[], more: boolean): M
   return [...sent, ...fresh, ...old.filter(row => newerId(last, row.id))];
 }
 
+/** Tells chats apart. A club and a student can have the same id. */
+export const chatKey = ({ person, club }: ChatWith) => club ? groupKey(club.id) : person.id;
+export const groupKey = (club: string) => 'club:' + club;
+export const chatTo = ({ person, club }: ChatWith): ChatTo => club ? { club_id: club.id } : { user_id: person.id };
+
+export type ChatRow = { key: string; with: ChatWith; name: string; imageKey?: string | null; text: string; at: string; unread: number; muted: boolean };
+
+/** Groups and people in one list, the latest first. A group without messages stands where the reader joined it. */
+export function chatRows(groups: GroupChat[], chats: Conversation[]): ChatRow[] {
+  return [...groups.map(({ club, last, unread_count, muted, joined_at }): ChatRow => ({ key: groupKey(club.id), with: { club }, name: club.name, imageKey: club.image_key,
+    text: last ? (last.mine ? 'Sen: ' : last.sender ? last.sender.display_name + ': ' : '') + summary(last) : 'Üyeler burada yazışır',
+    at: last?.created_at ?? joined_at, unread: unread_count, muted })),
+  ...chats.map(({ person, last, unread_count, muted }): ChatRow => ({ key: person.id, with: { person }, name: person.display_name, imageKey: person.avatar_key,
+    text: (last.mine ? 'Sen: ' : '') + summary(last), at: last.created_at, unread: unread_count, muted: !!muted }))]
+    .sort((a, b) => a.at === b.at ? 0 : a.at < b.at ? 1 : -1);
+}
+
 /** The first page is always right; chats loaded further down stay below it. */
 export function mergeChats(old: Conversation[], page: Conversation[], more: boolean): Conversation[] {
   if (!more) return page;
@@ -59,9 +76,16 @@ export function dayLabel(iso: string, now = new Date()) {
   return date.toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
 }
 
+const sameWriter = (a: Message, b: Message) => a.mine === b.mine && a.sender?.id === b.sender?.id;
+
+/** In a group the name stands once above messages that one person wrote in a row on one day. */
+export function startsGroup(row: Message, older?: Message) {
+  return !older || !sameWriter(row, older) || dayLabel(row.created_at) !== dayLabel(older.created_at);
+}
+
 /** The time is shown once below messages that one person wrote shortly after each other. */
 export function endsGroup(row: Message, newer?: Message) {
-  return !newer || newer.mine !== row.mine || new Date(newer.created_at).getTime() - new Date(row.created_at).getTime() >= 300000;
+  return !newer || !sameWriter(row, newer) || new Date(newer.created_at).getTime() - new Date(row.created_at).getTime() >= 300000;
 }
 
 /** Quick while people are writing, slower in a quiet chat: a whole campus may share one network address. */

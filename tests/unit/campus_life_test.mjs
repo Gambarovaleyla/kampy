@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { accountStep, byDay, clubDraftProblem, findUniversities, dayTitle, eventCategories, eventLook, hasBegun, isGone, matchesFilter, monthDays, managesPage, offerFacts, ownEvents, startTime, priceInKurus, participationAction, withClubFollow, withParticipation } from '../../src/mobile/campusLife.ts';
+import { accountStep, byDay, clubDraftProblem, findUniversities, dayTitle, eventCategories, eventLook, hasBegun, isGone, matchesFilter, monthDays, managesPage, offerFacts, ownEvents, startTime, priceInKurus, participationAction, waitingRequests, withClubFollow, withParticipation } from '../../src/mobile/campusLife.ts';
 
 assert.equal(startTime('29.02.2028 19:30'), new Date(2028, 1, 29, 19, 30).toISOString().replace('.000Z','Z'));
 for (const text of ['29.02.2027 19:30','12.12.2027 25:10','14.03.2027','']) assert.equal(startTime(text),undefined);
@@ -34,6 +34,7 @@ const found = query => findUniversities(schools, query).map(row => row.id);
 assert.deepEqual([found(''), found('teknik ist'), found('iz'), found('niversite'), found('ege teknik')], [[1, 2], [1], [2], [], []]);
 assert.deepEqual([found('Istanbul universite'), found('İZ'), found('itü')], [[1], [2], [1]]);
 assert.deepEqual(['president', 'manager', 'editor', null, undefined].map(managesPage), [true, true, false, false, false]);
+assert.deepEqual([{ role: 'president', requests: 3 }, { role: 'manager', requests: 1 }, { role: 'editor', requests: 3 }, { role: 'manager' }, { role: null }].map(waitingRequests), [3, 1, 0, 0, 0]);
 // Wednesday, 30 December 2026
 const now = new Date(2026, 11, 30, 15);
 const on = (day, hour = 19, more = {}) => ({ starts_at: new Date(2026, 11, day, hour).toISOString(), participation: null, category: 'Spor', ...more });

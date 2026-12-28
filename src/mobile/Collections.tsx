@@ -68,7 +68,7 @@ function CollectionForm({ item, close, removed }: { item?: Collection; close: ()
     }
   }
   return <Sheet title={item ? 'Koleksiyonu düzenle' : 'Yeni koleksiyon'} close={close}>
-    <View style={s.form}>
+    <ScrollView contentContainerStyle={s.form} keyboardShouldPersistTaps="handled">
       <TextInput style={s.input} value={name} onChangeText={setName} maxLength={40} autoFocus editable={!busy} accessibilityLabel="Koleksiyon adı"
         placeholder="Koleksiyon adı" placeholderTextColor={colors.subtle} />
       <ErrorMessage message={error} />
@@ -76,7 +76,7 @@ function CollectionForm({ item, close, removed }: { item?: Collection; close: ()
       {item && <Pressable accessibilityRole="button" disabled={busy} style={s.remove} onPress={() => Alert.alert('Koleksiyon silinsin mi?', 'Gönderiler kaydedilenlerde kalır.', [
         { text: 'Vazgeç', style: 'cancel' }, { text: 'Sil', style: 'destructive', onPress: () => void run(() => api.deleteCollection(item.id), removed) },
       ])}><Text style={[type.label, { color: colors.danger }]}>Koleksiyonu sil</Text></Pressable>}
-    </View>
+    </ScrollView>
   </Sheet>;
 }
 
@@ -159,6 +159,6 @@ const s = StyleSheet.create({
   edit: { width: 40, height: 32, alignItems: 'flex-end', justifyContent: 'center' },
   form: { padding: 16, gap: 14, width: '100%', maxWidth: 680, alignSelf: 'center' },
   line: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 50 },
-  input: { ...type.body, backgroundColor: colors.background, paddingHorizontal: 16, paddingVertical: 13, borderRadius: 16, minHeight: 52 },
+  input: { ...type.field, backgroundColor: colors.background, paddingHorizontal: 16, borderRadius: 16, minHeight: 52 },
   remove: { minHeight: 48, alignItems: 'center', justifyContent: 'center' },
 });

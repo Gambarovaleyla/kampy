@@ -5,6 +5,7 @@ declare(strict_types=1);
 require '/app/src/Config.php';
 require '/app/src/Database.php';
 require '/app/src/NotificationService.php';
+require '/app/src/ClubGroups.php';
 require '/app/src/ClubModeration.php';
 
 function request(string $path, int $expectedStatus, ?array $body = null, ?string $token = null): array
@@ -157,7 +158,9 @@ try {
     $desk->approve((int) $club);
     check(request('/me', 200, null, $speaker)['data']['user']['club']['state'] === 'open');
     check(in_array($clubEmail, array_column($desk->rows(true), 'email'), true));
-    foreach (['/follow', '/messages', '/board', '/activities/participation', '/clubs/follow', '/pin', '/profile'] as $path) request($path, 403, [], $speaker);
+    foreach (['/follow', '/board', '/activities/participation', '/clubs/follow', '/pin', '/profile'] as $path) request($path, 403, [], $speaker);
+    // A club writes only in its own group, not to a student.
+    request('/messages', 403, ['user_id' => (string) $ids[1], 'body' => 'Selam'], $speaker);
     request('/clubs/follow', 200, ['club_id' => $club, 'following' => true], $second);
     request('/clubs/follow', 404, ['club_id' => $club, 'following' => true], $other);
     $announcement = request('/posts', 201, ['body' => 'Duyuru'], $speaker)['data']['id'];
@@ -171,6 +174,39 @@ try {
     request('/clubs/team', 403, $member + ['role' => 'editor'], $second);
     $team = request('/clubs/team', 200, $member + ['role' => 'manager'], $speaker)['data']['club']['team'];
     check(array_column($team, 'role', 'id') === [(string) $clubUser => 'president', (string) $ids[2] => 'manager']);
+    // The group of the club: its account and team are in it, a follower gets in as an accepted member and out again.
+    $hello = request('/messages', 201, ['club_id' => $club, 'body' => 'Hoş geldiniz'], $speaker)['data']['message'];
+    $group = request('/conversations', 200, null, $muted)['data']['groups'][0];
+    check($group['club']['id'] === $club && $group['last']['sender']['id'] === (string) $clubUser && $group['unread_count'] === 1);
+    check(request('/messages/read', 200, ['club_id' => $club, 'message_id' => $hello['id']], $muted)['data']['unread_messages'] === 0);
+    request('/messages?club_id=' . $club, 403, null, $second);
+    request('/clubs/join', 200, ['club_id' => $club, 'join' => true], $second);
+    request('/messages', 403, ['club_id' => $club, 'body' => 'Selam'], $second);
+    $joining = ['club_id' => $club, 'user_id' => (string) $ids[1]];
+    request('/clubs/members', 200, $joining + ['member' => true, 'pending' => true], $speaker);
+    $inGroup = request('/messages?club_id=' . $club, 200, null, $second)['data'];
+    check($inGroup['messages'] === [] && $inGroup['group']['members'] === 3);
+    $selam = request('/messages', 201, ['club_id' => $club, 'body' => 'Selam', 'reply_to' => null], $second)['data']['message'];
+    check(request('/messages?club_id=' . $club, 200, null, $speaker)['data']['messages'][0]['id'] === $selam['id']);
+    check(request('/messages/mute', 200, ['club_id' => $club, 'hours' => 8], $speaker)['data']['muted'] === true);
+    request('/messages/clear', 200, ['club_id' => $club], $speaker);
+    $people = request('/clubs/group?club_id=' . $club, 200, null, $second)['data'];
+    check(array_column($people['people'], 'role', 'id') === [(string) $clubUser => 'president', (string) $ids[2] => 'manager', (string) $ids[1] => null]);
+    check($people['group']['members'] === 3 && !$people['group']['can_edit'] && $people['group']['image_key'] === null);
+    request('/clubs/group', 403, ['club_id' => $club, 'photo' => null], $second);
+    ob_start();
+    imagejpeg(imagecreatetruecolor(20, 20));
+    $picture = base64_encode(ob_get_clean());
+    $groupPhoto = request('/clubs/group', 200, ['club_id' => $club, 'photo' => $picture], $muted)['data']['group']['photo_key'];
+    check($groupPhoto !== null && request('/conversations', 200, null, $second)['data']['groups'][0]['club']['image_key'] === $groupPhoto);
+    $covered = request('/clubs/edit', 200, ['club_id' => $club, 'description' => 'Kapaklı', 'cover' => $picture], $muted)['data']['club'];
+    // The manager counts as a member too.
+    check($covered['cover_key'] !== null && $covered['members'] === 2);
+    request('/clubs/edit', 200, ['club_id' => $club, 'description' => 'Kapaksız', 'cover' => null], $muted);
+    request('/clubs/group', 200, ['club_id' => $club, 'photo' => null], $muted);
+    request('/clubs/members', 200, $joining + ['member' => false, 'pending' => false], $speaker);
+    request('/messages?club_id=' . $club, 403, null, $second);
+    request('/clubs/group?club_id=' . $club, 403, null, $second);
     request('/clubs/edit', 403, ['club_id' => $club, 'description' => 'Yeni'], $second);
     check(request('/clubs/edit', 200, ['club_id' => $club, 'description' => 'Yeni'], $muted)['data']['club']['description'] === 'Yeni');
     request('/posts/delete', 200, ['post_id' => $announcement], $muted);
@@ -298,6 +334,10 @@ try {
     check($detail['comment_count'] === 1 && $detail['image_keys'] === [$post['image_key']]);
     check($detail['body'] === 'Updated' && $detail['edited_at'] && $detail['image_key'] === $post['image_key']);
     request('/posts/report', 200, $target + ['reason'=>'Spam'], $second);
+    request($detailPath, 404, null, $second);
+    request($detailPath, 200, null, $changed);
+    request('/posts/report/undo', 200, $target, $second);
+    request($detailPath, 200, null, $second);
     request('/posts/archive', 200, $target + ['archived'=>true], $changed);
     check(request('/feed?view=archive', 200, null, $changed)['data']['posts'][0]['id'] === $post['id']);
     check(!request('/feed?view=archive', 200, null, $second)['data']['posts']);
@@ -305,6 +345,11 @@ try {
     request('/image?key=' . $post['image_key'], 404, null, $second);
     request('/replies?post_id=' . $post['id'], 404, null, $second);
     request('/posts/archive', 200, $target + ['archived'=>false], $changed);
+    request('/posts/visibility', 404, $target + ['visible_to'=>'me'], $second);
+    check(request('/posts/visibility', 200, $target + ['visible_to'=>'me'], $changed)['data'] === ['visible_to'=>'me', 'can_repost'=>false, 'can_quote'=>false]);
+    request($detailPath, 404, null, $second);
+    request('/image?key=' . $post['image_key'], 404, null, $second);
+    request('/posts/visibility', 200, $target + ['visible_to'=>'everyone'], $changed);
     request($detailPath, 200, null, $second);
     // Everything so far came from the first student or was not addressed to the others, except the news about the event. Now all kinds on the real database.
     foreach ([$changed, $muted] as $accessToken) request('/notifications/read-all', 200, [], $accessToken);

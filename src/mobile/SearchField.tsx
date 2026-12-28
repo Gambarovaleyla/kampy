@@ -20,5 +20,5 @@ export function SearchField({ value, onChange, label = 'Kampüste ara', placehol
 
 const s = StyleSheet.create({
   field: { flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, borderRadius: 22, backgroundColor: colors.background },
-  input: { ...type.body, lineHeight: undefined, flex: 1, minWidth: 0, paddingVertical: 8 },
+  input: { ...type.field, flex: 1, minHeight: 44 },
 });

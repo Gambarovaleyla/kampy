@@ -2,6 +2,7 @@ import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { api, currentSessionVersion } from './api';
+import { groupKey } from './chat';
 import { pushedRow, pushTarget, Target } from './notifications';
 import { openChat, wantsPush } from './push';
 
@@ -56,10 +57,10 @@ export async function askForPushOnce(): Promise<void> {
   } catch { /* Messages work without notifications. */ }
 }
 
-/** The sender of a message notification, or nothing for every other kind. */
-function sender(data: unknown): string | undefined {
+/** The chat of a message notification, as in `chatKey`, or nothing for every other kind. */
+function chatOf(data: unknown): string | undefined {
   const target = pushTarget(data);
-  return target.to === 'chat' ? target.id : undefined;
+  return target.to === 'chat' ? target.id : target.to === 'group' ? groupKey(target.id) : undefined;
 }
 
 /** What was read in the app does not stay in the notification list of the phone. */
@@ -73,7 +74,7 @@ async function dismiss(matches: (data: unknown) => boolean): Promise<void> {
   } catch { /* The user can still swipe it away. */ }
 }
 
-export const dismissChatNotifications = (userId: string) => dismiss(data => sender(data) === userId);
+export const dismissChatNotifications = (key: string) => dismiss(data => chatOf(data) === key);
 /** One notification of the inbox, or all of them. */
 export const dismissInboxNotifications = (id?: string) => dismiss(data => id ? pushedRow(data) === id : pushedRow(data) !== undefined);
 
@@ -101,7 +102,7 @@ export async function subscribeToPush(onReceived: () => void, onOpened: (target:
   const Notifications = await import('expo-notifications');
   const open = (data: unknown) => onOpened(pushTarget(data), pushedRow(data));
   Notifications.setNotificationHandler({ handleNotification: async ({ request }) => {
-    const show = !openChat.id || sender(request.content.data) !== openChat.id;
+    const show = !openChat.id || chatOf(request.content.data) !== openChat.id;
     return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
   } });
   const received = Notifications.addNotificationReceivedListener(onReceived);

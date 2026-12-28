@@ -2,9 +2,8 @@ import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { User } from './api';
-import { isClub } from './campusLife';
 import { IconName } from './components';
-import { barHeight, Tab } from './navigation';
+import { barBottom, barHeight, Tab } from './navigation';
 import { Photo } from './Photos';
 import { colors } from './theme';
 
@@ -15,17 +14,14 @@ const tabs: { id: Tab; label: string; name: string; icon: IconName; active: Icon
   { id: 'messages', label: 'Mesajlar', name: 'Mesajlar', icon: 'chatbubbles-outline', active: 'chatbubbles' },
   { id: 'profile', label: 'Profil', name: 'Profil', icon: 'person-outline', active: 'person' },
 ];
-/** A club joins no events and writes to nobody. */
-const clubTabs = tabs.filter(item => item.id === 'home' || item.id === 'create' || item.id === 'profile')
-  .map(item => item.id === 'create' ? { ...item, name: 'Duyuru veya etkinlik paylaş' } : item.id === 'profile' ? { ...item, label: 'Kulüp', name: 'Kulüp sayfası' } : item);
 
-/** Sits below the content instead of over it, so it never covers a button. */
+/** Floats over the page. The pages leave room below their last row with `pageSpace`. */
 export function TabBar({ tab, onSelect, safeBottom, user, unread }: {
   /** Chats with something new. */
   unread: number; tab: Tab; onSelect: (tab: Tab) => void; safeBottom: number; user: User;
 }) {
-  return <View style={[s.bar, { paddingBottom: safeBottom }]} accessibilityRole="tablist">
-    {(isClub(user) ? clubTabs : tabs).map(item => {
+  return <View style={[s.place, { bottom: barBottom(safeBottom) }]} pointerEvents="box-none"><View style={s.bar} accessibilityRole="tablist">
+    {tabs.map(item => {
       const selected = item.id === tab;
       return <Pressable key={item.id} accessibilityRole={item.id === 'create' ? 'button' : 'tab'}
         accessibilityLabel={item.id === 'messages' && unread ? `${item.name}, ${unread} okunmamış sohbet` : item.name}
@@ -38,16 +34,19 @@ export function TabBar({ tab, onSelect, safeBottom, user, unread }: {
             <Ionicons name={selected ? item.active : item.icon} color={selected ? colors.primary : colors.muted} size={24} />
             {item.id === 'messages' && unread > 0 && <View style={s.badge}><Text style={s.badgeText} allowFontScaling={false}>{unread > 99 ? '99+' : unread}</Text></View>}
           </View>}
-          <Text numberOfLines={1} maxFontSizeMultiplier={1.2} style={[s.label, selected && s.selected]}>{item.label}</Text>
+          <Text numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.2} style={[s.label, selected && s.selected]}>{item.label}</Text>
         </>}
       </Pressable>;
     })}
-  </View>;
+  </View></View>;
 }
 
 const s = StyleSheet.create({
-  bar: { flexDirection: 'row', backgroundColor: colors.surface, borderTopWidth: 1, borderTopColor: colors.hairline },
-  item: { flex: 1, height: barHeight, alignItems: 'center', justifyContent: 'center', gap: 2 },
+  place: { position: 'absolute', left: 16, right: 16, alignItems: 'center' },
+  bar: { flexDirection: 'row', width: '100%', maxWidth: 480, height: barHeight, paddingHorizontal: 8, borderRadius: barHeight / 2,
+    backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.hairline,
+    elevation: 10, shadowColor: colors.navy, shadowOpacity: 0.18, shadowRadius: 14, shadowOffset: { width: 0, height: 6 } },
+  item: { flex: 1, paddingVertical: 6, alignItems: 'center', justifyContent: 'center', gap: 3 },
   pressed: { opacity: 0.6 },
   label: { fontSize: 11, lineHeight: 14, fontWeight: '500', color: colors.muted },
   selected: { color: colors.primary, fontWeight: '700' },

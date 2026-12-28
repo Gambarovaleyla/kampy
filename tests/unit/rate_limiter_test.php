@@ -45,3 +45,4 @@ if ($allowed(1, fn() => $limiter->checkUser($feed, '2')) !== 1) throw new Runtim
 if ($allowed(620, fn() => $limiter->checkUser('GET /api/v1/photo', '1')) !== 600) throw new RuntimeException('Photos have their own limit');
 if ($allowed(70, fn() => $limiter->checkIp('POST /api/v1/auth/login', '192.0.2.11')) !== 60) throw new RuntimeException('Sign-in stays strict per network');
 echo "Shared network and photo limit checks passed.\n";
+if ($allowed(11, fn() => $limiter->checkEmail('POST /api/v1/auth/password/verify', 'student@example.org')) !== 10) throw new RuntimeException('Reset preview limit');

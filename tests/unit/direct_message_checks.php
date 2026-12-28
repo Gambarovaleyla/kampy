@@ -2,8 +2,7 @@
 declare(strict_types=1);
 
 // Reuses the students of social_timeline_test.php: 3 is on another campus, 4 and 5 are blocked, 6 and 7 are inactive.
-$db->exec("CREATE TABLE conversations(id INTEGER PRIMARY KEY, type TEXT, activity_id INTEGER, title TEXT, direct_key TEXT UNIQUE);
-    CREATE TABLE message_push_jobs(conversation_id INTEGER, device_token_id INTEGER, message_id INTEGER, status TEXT DEFAULT 'queued', attempts INTEGER DEFAULT 0,
+$db->exec("CREATE TABLE message_push_jobs(conversation_id INTEGER, device_token_id INTEGER, message_id INTEGER, status TEXT DEFAULT 'queued', attempts INTEGER DEFAULT 0,
         ticket_id TEXT, next_attempt_at TEXT, PRIMARY KEY(conversation_id, device_token_id));
     INSERT INTO device_tokens VALUES (900,1,90), (901,2,91);
     INSERT INTO user_sessions VALUES (90,1,NULL,'2999-01-01'), (91,2,NULL,'2999-01-01');

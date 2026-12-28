@@ -11,6 +11,6 @@ assert.equal(wantsPush({ campus_notifications: false }), false);
 // Android drops a notification whose channel the app did not create.
 const read = path => readFileSync(new URL('../../src/' + path, import.meta.url), 'utf8');
 const used = [...read('backend/src/PushWorker.php').matchAll(/'channelId' => '(\w+)'/g)].map(match => match[1]);
-assert.equal(used.length, 3);
+assert.equal(used.length, 4);
 for (const channel of used) assert.ok(read('mobile/pushNotifications.ts').includes(`setNotificationChannelAsync('${channel}'`), channel);
 console.log('Push notification checks passed.');

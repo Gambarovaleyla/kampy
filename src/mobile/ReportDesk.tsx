@@ -125,14 +125,14 @@ function Head({ name, avatar, note, time }: { name: string; avatar?: string | nu
 
 const s = StyleSheet.create({
   flex: { flex: 1 },
-  views: { flexDirection: 'row', gap: 20, paddingHorizontal: 16, borderBottomWidth: 1, borderBottomColor: colors.hairline },
-  view: { minHeight: 44, justifyContent: 'center' },
+  views: { flexDirection: 'row', gap: 8, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: colors.hairline },
+  view: { flex: 1, alignItems: 'center', minHeight: 44, justifyContent: 'center' },
   on: { color: colors.primary },
   off: { color: colors.muted },
   row: { padding: 16, gap: 10, borderBottomWidth: 1, borderBottomColor: colors.hairline },
   head: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   content: { gap: 8, padding: 12, borderRadius: 14, backgroundColor: colors.background },
   photo: { width: '100%', aspectRatio: 4 / 3, borderRadius: 12 },
-  buttons: { flexDirection: 'row', gap: 8 },
-  button: { flex: 1 },
+  buttons: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  button: { flexGrow: 1, flexBasis: 160, paddingHorizontal: 12 },
 });

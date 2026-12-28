@@ -217,4 +217,14 @@ assert.deepEqual(values.at(-1), { a: 0, b: 1 });
 const third = changes.add({ a: 0, b: 1 }, { a: 2 });
 calls[2].resolve({ a: 2, b: 1 });
 assert.deepEqual(await third, { a: 2, b: 1 });
+
+// A reported post is not shown, nor what carries it, and returns to its place when the report is taken back.
+const told = { posts: [post('3'), post('2', { is_repost: true, source: { id: '1' }, original: post('1') }), post('1'), post('4', { source: { id: '1', body: 'x' } })] };
+const report = (list, reported) => ({ posts: applyPosts(list.posts, { type: 'reported', id: '1', reported }) });
+const without = report(told, true);
+assert.deepEqual(keys(without), ['3', '4']);
+assert.equal(without.posts[3].source.reported, true);
+assert.deepEqual(keys({ ...without, order: ['1', '4', '3'] }), ['4', '3']);
+assert.deepEqual(keys(report(without, false)), ['3', '2', '1', '4']);
+assert.equal(report(without, false).posts[3].source.reported, false);
 console.log('Timeline checks passed.');

@@ -9,6 +9,7 @@ use Kampy\PushWorker;
 require __DIR__ . '/../../src/backend/src/ApiError.php';
 require __DIR__ . '/../../src/backend/src/Config.php';
 require __DIR__ . '/../../src/backend/src/NotificationService.php';
+require __DIR__ . '/../../src/backend/src/ClubGroups.php';
 require __DIR__ . '/../../src/backend/src/PushWorker.php';
 
 function check(bool $condition, string $label): void
@@ -32,7 +33,7 @@ $db->exec("PRAGMA foreign_keys = ON;
         campus_digest INTEGER DEFAULT 0, quiet_nights INTEGER DEFAULT 0, paused_until TEXT, digest_on TEXT);
     CREATE TABLE blocked_users(blocker_id INTEGER, blocked_id INTEGER);
     CREATE TABLE club_memberships(club_id INTEGER, user_id INTEGER, status TEXT);
-    CREATE TABLE posts(id INTEGER PRIMARY KEY, members_only INTEGER DEFAULT 0, club_id INTEGER, author_id INTEGER, university_id INTEGER, removed_at TEXT, archived_at TEXT, source_id INTEGER, is_repost INTEGER DEFAULT 0, accepted_comment_id INTEGER);
+    CREATE TABLE posts(id INTEGER PRIMARY KEY, visible_to TEXT DEFAULT 'everyone', members_only INTEGER DEFAULT 0, club_id INTEGER, author_id INTEGER, university_id INTEGER, removed_at TEXT, archived_at TEXT, source_id INTEGER, is_repost INTEGER DEFAULT 0, accepted_comment_id INTEGER);
     CREATE TABLE comments(id INTEGER PRIMARY KEY, post_id INTEGER, author_id INTEGER, removed_at TEXT);
     CREATE TABLE post_likes(post_id INTEGER, user_id INTEGER);
     CREATE TABLE comment_likes(comment_id INTEGER, user_id INTEGER);
@@ -48,7 +49,10 @@ $db->exec("PRAGMA foreign_keys = ON;
     CREATE TABLE notification_push_jobs(notification_id INTEGER, device_token_id INTEGER REFERENCES device_tokens(id) ON DELETE CASCADE,
         status TEXT DEFAULT 'queued', attempts INTEGER DEFAULT 0, ticket_id TEXT, next_attempt_at TEXT DEFAULT CURRENT_TIMESTAMP, revision INTEGER DEFAULT 0,
         PRIMARY KEY(notification_id, device_token_id));
-    CREATE TABLE conversation_members(conversation_id INTEGER, user_id INTEGER, last_read_id INTEGER DEFAULT 0, accepted INTEGER DEFAULT 1, muted_until TEXT);
+    CREATE TABLE reports(reporter_id INTEGER, target_type TEXT, target_id INTEGER);
+    CREATE TABLE conversations(id INTEGER PRIMARY KEY, direct_key TEXT, club_id INTEGER);
+    INSERT INTO conversations(id, direct_key) VALUES (5,'1:2');
+    CREATE TABLE conversation_members(conversation_id INTEGER, user_id INTEGER, last_read_id INTEGER DEFAULT 0, cleared_id INTEGER DEFAULT 0, left_at TEXT, accepted INTEGER DEFAULT 1, muted_until TEXT);
     CREATE TABLE messages(id INTEGER PRIMARY KEY, conversation_id INTEGER, sender_id INTEGER, removed_at TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE message_push_jobs(conversation_id INTEGER, device_token_id INTEGER REFERENCES device_tokens(id) ON DELETE CASCADE, message_id INTEGER,
         status TEXT DEFAULT 'queued', attempts INTEGER DEFAULT 0, ticket_id TEXT, next_attempt_at TEXT, PRIMARY KEY(conversation_id, device_token_id));

@@ -6,6 +6,7 @@ if (PHP_SAPI !== 'cli') exit(1);
 require dirname(__DIR__) . '/src/Config.php';
 require dirname(__DIR__) . '/src/Database.php';
 require dirname(__DIR__) . '/src/NotificationService.php';
+require dirname(__DIR__) . '/src/ClubGroups.php';
 require dirname(__DIR__) . '/src/PushWorker.php';
 require dirname(__DIR__) . '/src/PlaceModeration.php';
 

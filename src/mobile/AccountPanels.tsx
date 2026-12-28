@@ -227,7 +227,8 @@ export function PasswordPanel({ onSaved, onError }: { onSaved: (user: User) => v
   return <>
     <Card>
       <TextField label="Mevcut şifre" value={current} onChangeText={setCurrent} password editable={!busy} autoComplete="current-password" />
-      <TextField label="Yeni şifre" value={password} onChangeText={setPassword} password editable={!busy} autoComplete="new-password" hint={passwordHint} />
+      <TextField label="Yeni şifre" value={password} onChangeText={setPassword} password editable={!busy} autoComplete="new-password" hint={passwordHint}
+        error={password && password === current ? 'Yeni şifren mevcut şifrenden farklı olmalı.' : null} />
       <TextField label="Yeni şifre tekrar" value={confirmation} onChangeText={setConfirmation} password editable={!busy}
         error={confirmation && password !== confirmation ? 'Şifreler eşleşmiyor.' : null} />
     </Card>

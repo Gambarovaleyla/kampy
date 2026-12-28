@@ -62,7 +62,7 @@ trait Clubs
     /** A club belongs to the campus, so it stays visible whoever its account has blocked. */
     private function clubRows(array $viewer, ?string $only = null): array
     {
-        $q = $this->db->prepare("SELECT CAST(c.id AS CHAR) AS id, c.name, c.description, c.logo_key,
+        $q = $this->db->prepare("SELECT CAST(c.id AS CHAR) AS id, c.name, c.description, c.logo_key, c.cover_key,
             CASE WHEN c.owner_id = ? THEN 'president' ELSE (SELECT cm.role FROM club_members cm WHERE cm.club_id = c.id AND cm.user_id = ?) END AS role,
             EXISTS (SELECT 1 FROM club_followers f WHERE f.club_id = c.id AND f.user_id = ?) AS following,
             (SELECT COUNT(*) FROM club_followers f WHERE f.club_id = c.id) AS followers,
@@ -79,17 +79,29 @@ trait Clubs
     {
         $id = $this->id($params['id'] ?? null);
         $club = $this->clubRows($viewer, $id)[0] ?? throw new ApiError(404, 'club_missing', 'Kulüp bulunamadı.');
-        // Who runs a club is shown to its team only.
+        $q = $this->db->prepare('SELECT COUNT(*) FROM posts p WHERE p.club_id = ? AND p.removed_at IS NULL AND ' . self::LIVE . $this->readable($viewer));
+        $q->execute([$id]);
+        $club['posts'] = (int) $q->fetchColumn();
+        $count = function (string $status) use ($viewer, $id): int {
+            $q = $this->db->prepare('SELECT COUNT(*) FROM ' . $this->clubPeople($status) . ' cs JOIN student_memberships m ON m.user_id = cs.user_id' . self::VISIBLE_MEMBER);
+            $q->execute([$id, $id, ...$this->scope($viewer)]);
+            return (int) $q->fetchColumn();
+        };
+        $club['members'] = $count('member');
+        // The page names nobody. Members see who manages the club in their group, and only the team sees the rest.
         if ($club['role'] !== null) {
             $club['team'] = $this->clubTeam($id);
-            $q = $this->db->prepare('SELECT cs.status, COUNT(*) FROM club_memberships cs JOIN student_memberships m ON m.user_id = cs.user_id'
-                . self::VISIBLE_MEMBER . ' AND cs.club_id = ? GROUP BY cs.status');
-            $q->execute([...$this->scope($viewer), $id]);
-            $counts = $q->fetchAll(PDO::FETCH_KEY_PAIR);
-            $club['members'] = (int) ($counts['member'] ?? 0);
-            $club['requests'] = (int) ($counts['pending'] ?? 0);
+            $club['requests'] = $count('pending');
         }
         return ['club' => $club, 'activities' => $this->activities($viewer, $id)];
+    }
+
+    /** SQL for the students behind a list, given the club twice. The team counts as members, also without having asked to become one. */
+    private function clubPeople(string $status): string
+    {
+        return $status === 'member'
+            ? "(SELECT user_id FROM club_members WHERE club_id = ? UNION SELECT user_id FROM club_memberships WHERE club_id = ? AND status = 'member')"
+            : "(SELECT user_id FROM club_memberships WHERE club_id = ? AND status = 'pending' AND user_id NOT IN (SELECT user_id FROM club_members WHERE club_id = ?))";
     }
 
     private function clubTeam(string $id): array
@@ -141,15 +153,16 @@ trait Clubs
         $id = $this->actingClub($viewer, ['club_id' => $params['id'] ?? null], ['president', 'manager']);
         $status = $params['status'] ?? 'member';
         if (!in_array($status, ['member', 'pending'], true)) throw new ApiError(422, 'invalid_list', 'Geçersiz liste.');
-        $args = [...$this->scope($viewer), $id, $status];
+        $args = [$id, $id, $id, ...$this->scope($viewer)];
         $cursor = '';
         if (isset($params['before'])) {
             $cursor = ' AND cs.user_id < ?';
             $args[] = $this->id($params['before']);
         }
-        $q = $this->db->prepare('SELECT CAST(a.user_id AS CHAR) AS id, a.display_name, a.username, a.avatar_key
-            FROM club_memberships cs JOIN profiles a ON a.user_id = cs.user_id JOIN student_memberships m ON m.user_id = cs.user_id'
-            . self::VISIBLE_MEMBER . " AND cs.club_id = ? AND cs.status = ? $cursor ORDER BY cs.user_id DESC LIMIT 31");
+        $q = $this->db->prepare('SELECT CAST(a.user_id AS CHAR) AS id, a.display_name, a.username, a.avatar_key,
+            (SELECT cm.role FROM club_members cm WHERE cm.club_id = ? AND cm.user_id = a.user_id) AS role
+            FROM ' . $this->clubPeople($status) . ' cs JOIN profiles a ON a.user_id = cs.user_id JOIN student_memberships m ON m.user_id = cs.user_id'
+            . self::VISIBLE_MEMBER . " $cursor ORDER BY cs.user_id DESC LIMIT 31");
         $q->execute($args);
         $rows = $q->fetchAll();
         return ['people' => array_slice($rows, 0, 30), 'has_more' => count($rows) > 30, 'status' => $status];
@@ -162,15 +175,21 @@ trait Clubs
         $user = $this->id($input['user_id'] ?? null);
         $member = $input['member'] ?? null;
         if (!is_bool($member)) throw new ApiError(422, 'invalid_membership', 'Üyelik tercihini belirt.');
-        if (!$member) {
+        if (!$member && ($input['pending'] ?? false) === true) {
+            // A second manager may already have approved this request.
+            $this->db->prepare("DELETE FROM club_memberships WHERE club_id = ? AND user_id = ? AND status = 'pending'")
+                ->execute([$id, $user]);
+        } elseif (!$member) {
             $this->endMembership($viewer, $id, $user);
         } else {
             $this->profile($viewer, $user);
             // The request may have been taken back in the meantime. Nobody becomes a member without asking.
             $q = $this->db->prepare("UPDATE club_memberships SET status = 'member' WHERE club_id = ? AND user_id = ? AND status = 'pending'");
             $q->execute([$id, $user]);
-            if ($q->rowCount() === 1) (new NotificationService($this->db))->clubAccepted($viewer, $user, $id);
-            else {
+            if ($q->rowCount() === 1) {
+                (new ClubGroups($this->db))->sync($id);
+                (new NotificationService($this->db))->clubAccepted($viewer, $user, $id);
+            } else {
                 $q = $this->db->prepare('SELECT 1 FROM club_memberships WHERE club_id = ? AND user_id = ?');
                 $q->execute([$id, $user]);
                 if (!$q->fetchColumn()) throw new ApiError(409, 'request_missing', 'Öğrenci isteğini geri almış.');
@@ -184,6 +203,7 @@ trait Clubs
         $student = ['id' => $user, 'university_id' => $viewer['university_id']];
         if ($this->clubRole($student, $club) === null) $this->leaveMemberEvents($student, $club);
         $this->db->prepare('DELETE FROM club_memberships WHERE club_id = ? AND user_id = ?')->execute([$club, $user]);
+        (new ClubGroups($this->db))->sync($club);
     }
 
     /** Someone who no longer belongs to the club gives up the seats in its member events, before those disappear for them. */
@@ -207,30 +227,50 @@ trait Clubs
     {
         $id = $this->actingClub($viewer, $input, ['president', 'manager']);
         $description = $this->field($input['description'] ?? null, 1000);
-        $logo = isset($input['logo']) ? CampusImage::clean($input['logo'], 512) : null;
-        $stored = $replaced = null;
+        $photos = [];
+        foreach (['logo' => 512, 'cover' => 1280] as $slot => $edge) {
+            if (array_key_exists($slot, $input)) $photos[$slot . '_key'] = $input[$slot] === null ? null : CampusImage::clean($input[$slot], $edge);
+        }
+        $this->changeClubPhotos($id, 'campus_clubs', 'id', $photos, function (array $keys) use ($id, $description): void {
+            $this->db->prepare('UPDATE campus_clubs SET description = ? WHERE id = ?')->execute([$description, $id]);
+            // Comments of the club show its logo.
+            if (array_key_exists('logo_key', $keys)) $this->db->prepare("UPDATE profiles SET avatar_key = ? WHERE user_id = (SELECT c.owner_id FROM campus_clubs c
+                JOIN users u ON u.id = c.owner_id WHERE c.id = ? AND u.account_type = 'club')")->execute([$keys['logo_key'], $id]);
+        });
+        return $this->club($viewer, ['id' => $id]);
+    }
+
+    /**
+     * Puts new photos in the place of the old ones, or none. They belong to the account of the club, whoever of the team chose them.
+     * @param array<string, ?string> $photos JPEG by column
+     * @param callable(array<string, ?string>): void|null $also Changes that are saved together with the photos, given their new keys.
+     */
+    private function changeClubPhotos(string $club, string $table, string $match, array $photos, ?callable $also = null): void
+    {
+        $stored = $replaced = [];
         $this->db->beginTransaction();
         try {
-            $this->db->prepare('UPDATE campus_clubs SET description = ? WHERE id = ?')->execute([$description, $id]);
-            if (array_key_exists('logo', $input)) {
-                $old = $this->db->prepare('SELECT logo_key FROM campus_clubs WHERE id = ?' . $this->lockRow());
-                $old->execute([$id]);
-                $replaced = $old->fetchColumn() ?: null;
-                if ($logo !== null) $stored = CampusImage::store($this->db, (string) $viewer['id'], $logo);
-                $this->db->prepare('UPDATE campus_clubs SET logo_key = ? WHERE id = ?')->execute([$stored, $id]);
-                // Comments of the club show its logo.
-                $this->db->prepare("UPDATE profiles SET avatar_key = ? WHERE user_id = (SELECT c.owner_id FROM campus_clubs c JOIN users u ON u.id = c.owner_id
-                    WHERE c.id = ? AND u.account_type = 'club')")->execute([$stored, $id]);
-                if ($replaced) $this->db->prepare('DELETE FROM campus_images WHERE storage_key = ? AND post_id IS NULL')->execute([$replaced]);
+            $q = $this->db->prepare('SELECT owner_id FROM campus_clubs WHERE id = ?' . $this->lockRow());
+            $q->execute([$club]);
+            $owner = (string) $q->fetchColumn();
+            foreach ($photos as $column => $jpeg) {
+                $old = $this->db->prepare("SELECT $column FROM $table WHERE $match = ?" . $this->lockRow());
+                $old->execute([$club]);
+                $previous = $old->fetchColumn();
+                $stored[$column] = $jpeg === null ? null : CampusImage::store($this->db, $owner, $jpeg);
+                $this->db->prepare("UPDATE $table SET $column = ? WHERE $match = ?")->execute([$stored[$column], $club]);
+                if (!$previous) continue;
+                $this->db->prepare('DELETE FROM campus_images WHERE storage_key = ? AND post_id IS NULL')->execute([$previous]);
+                $replaced[] = $previous;
             }
+            if ($also) $also($stored);
             $this->db->commit();
         } catch (Throwable $error) {
             $this->db->rollBack();
-            if ($stored) PhotoFiles::delete($stored);
+            array_map(PhotoFiles::delete(...), array_filter($stored));
             throw $error;
         }
-        if ($replaced) PhotoFiles::delete($replaced);
-        return $this->club($viewer, ['id' => $id]);
+        array_map(PhotoFiles::delete(...), $replaced);
     }
 
     /** Adds a student, or changes or takes back a role. Everyone in the team may leave. */
@@ -264,11 +304,12 @@ trait Clubs
             $this->db->rollBack();
             throw $error;
         }
+        (new ClubGroups($this->db))->sync($id);
         if ($role !== null && $before === null) (new NotificationService($this->db))->joinedClub($viewer, $user, $id);
         return $this->club($viewer, ['id' => $id]);
     }
 
-    /** Club posts carry the name and logo of the club. Only its team learns who wrote them. */
+    /** Club posts carry the name and logo of the club, and beside it the student of the team who wrote them. */
     private function nameClubs(array $viewer, array &$posts): void
     {
         $ids = array_values(array_unique(array_filter(array_column($posts, 'club_id'))));
@@ -279,14 +320,21 @@ trait Clubs
                 FROM campus_clubs c WHERE c.id IN (" . implode(',', array_fill(0, count($ids), '?')) . ')');
             $q->execute([$viewer['id'], $viewer['id'], ...$ids]);
             $clubs = array_column($q->fetchAll(), null, 'id');
+            // The post stays when its writer leaves the campus or blocks the reader, but then without the name.
+            $writers = array_values(array_unique(array_column(array_filter($posts, static fn(array $post): bool => $post['club_id'] !== null), 'author_id')));
+            $q = $this->db->prepare('SELECT CAST(m.user_id AS CHAR) FROM student_memberships m' . self::VISIBLE_MEMBER
+                . ' AND m.user_id IN (' . implode(',', array_fill(0, count($writers), '?')) . ')');
+            $q->execute([...$this->scope($viewer), ...$writers]);
+            $named = array_flip($q->fetchAll(PDO::FETCH_COLUMN));
         }
         foreach ($posts as &$post) {
             $club = $clubs[$post['club_id'] ?? ''] ?? null;
             unset($post['club_id']);
-            $post['club'] = $club ? ['id' => $club['id'], 'role' => $club['role'], 
-                // Nothing to add when the club wrote it itself.
-                'by' => $club['role'] === null || $post['display_name'] === $club['name'] ? null : $post['display_name']] : null;
+            $post['club'] = null;
             if (!$club) continue;
+            // Nothing to add when the club wrote it itself.
+            $by = $post['display_name'] !== $club['name'] && isset($named[$post['author_id']]);
+            $post['club'] = ['id' => $club['id'], 'role' => $club['role'], 'by' => $by ? $post['display_name'] : null, 'by_id' => $by ? $post['author_id'] : null];
             [$post['display_name'], $post['username'], $post['avatar_key']] = [$club['name'], null, $club['logo_key']];
             if ($club['role'] === null && $post['author_id'] !== (string) $viewer['id']) $post['author_id'] = '0';
         }

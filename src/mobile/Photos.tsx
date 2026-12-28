@@ -91,9 +91,9 @@ async function preparePhoto(slot: PhotoSlot, uri: string) {
   } finally { ctx.release(); }
 }
 
-export function PhotoPicker({ slot, imageKey, value, onChange, name, disabled, style, title = slot === 'avatar' ? 'Profil fotoğrafı' : 'Kapak fotoğrafı' }: {
+export function PhotoPicker({ slot, imageKey, fallback, value, onChange, name, disabled, style, title = slot === 'avatar' ? 'Profil fotoğrafı' : 'Kapak fotoğrafı' }: {
   title?: string; style?: StyleProp<ViewStyle>;
-  slot: Exclude<PhotoSlot, 'post'>; imageKey?: string | null; value?: string | null;
+  slot: Exclude<PhotoSlot, 'post'>; imageKey?: string | null; /** Shown while there is no photo of its own, so it cannot be removed here. */ fallback?: string | null; value?: string | null;
   onChange: (value: string | null) => void; name?: string; disabled: boolean;
 }) {
   const [busy, setBusy] = useState(false);
@@ -118,7 +118,7 @@ export function PhotoPicker({ slot, imageKey, value, onChange, name, disabled, s
 
   const avatar = slot === 'avatar';
   return <View style={[avatar ? styles.avatar : styles.cover, style]}>
-    {avatar ? <Photo imageKey={imageKey} preview={value} name={name ?? ''} size={94} />
+    {avatar ? <Photo imageKey={imageKey ?? fallback} preview={value} name={name ?? ''} size={94} />
       : hasPhoto ? <Photo imageKey={imageKey} preview={value} label={title} style={StyleSheet.absoluteFill} />
       : <CampusArt />}
     <Pressable style={[styles.camera, avatar ? styles.avatarCamera : styles.coverCamera]}
@@ -144,11 +144,11 @@ export async function pickPhotos(value: string[], limit = MAX_PHOTOS) {
   } catch { Alert.alert('Fotoğraflar eklenemedi', 'Galeri erişimini kontrol et veya daha küçük fotoğraflar seç.'); }
 }
 
-export function PhotoPreviews({ value, onChange, disabled }: { value: string[]; onChange: (images: string[]) => void; disabled: boolean }) {
+export function PhotoPreviews({ value, onChange, disabled, large = false }: { value: string[]; onChange: (images: string[]) => void; disabled: boolean; large?: boolean }) {
   if (!value.length) return null;
   return <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 10 }}>
     {value.map((photo, index) => <View key={index}>
-      <Photo preview={photo} label={index + 1 + '. fotoğraf'} style={styles.preview} />
+      <Photo preview={photo} label={index + 1 + '. fotoğraf'} style={large ? styles.largePreview : styles.preview} />
       <Pressable disabled={disabled} accessibilityRole="button" accessibilityLabel={index + 1 + '. fotoğrafı kaldır'}
         style={styles.remove} hitSlop={5} onPress={() => onChange(value.filter((_, i) => i !== index))}>
         <Ionicons name="close" color="white" size={20} />
@@ -188,6 +188,7 @@ const styles = StyleSheet.create({
   cameraLabel: { ...type.label, color: colors.surface },
   post: { width: '100%', aspectRatio: 1.35, borderRadius: 18, overflow: 'hidden', backgroundColor: colors.tint },
   preview: { width: 148, height: 165, borderRadius: 16 },
+  largePreview: { width: 186, height: 248, borderRadius: 18 },
   remove: { position: 'absolute', right: 6, top: 6, backgroundColor: '#142D4DBB', padding: 7, borderRadius: 20 },
   badge: { position: 'absolute', right: 10, top: 10, backgroundColor: '#142D4DBB', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 16 },
 });

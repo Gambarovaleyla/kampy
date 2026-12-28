@@ -24,21 +24,20 @@ function Arcade({ x, count }: { x: number; count: number }) {
 }
 
 /** A shared waterfront panorama, drawn at the same aspect ratio as a member's cover. */
-export const CampusArt = React.memo(function CampusArt() {
-  return <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} viewBox="0 0 400 225"
+export const CampusArt = React.memo(function CampusArt({ extraSky = 0 }: { extraSky?: number }) {
+  return <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} viewBox={`0 ${-extraSky} 400 ${225 + extraSky}`}
     preserveAspectRatio="xMidYMax slice" accessible={false}>
     <Defs>
       <LinearGradient id="dawn" x1="0%" y1="0%" x2="0%" y2="100%">
-        <Stop offset="0" stopColor={colors.border} />
-        {/* Without the zero in front the library reads 0, and the sky loses its colour. */}
-        <Stop offset="0.66" stopColor="#F7FCFF" />
+        <Stop offset="0%" stopColor="#DEEEFF" />
+        <Stop offset="66%" stopColor="#F7FCFF" />
       </LinearGradient>
       <LinearGradient id="water" x1="0%" y1="0%" x2="0%" y2="100%">
         <Stop offset="0" stopColor="#88BFF2" />
         <Stop offset="1" stopColor="#286DCC" />
       </LinearGradient>
     </Defs>
-    <Rect width={400} height={225} fill="url(#dawn)" />
+    <Rect y={-extraSky} width={400} height={225 + extraSky} fill="url(#dawn)" />
     <Circle cx={211} cy={105} r={34} fill="#FFF9E7" />
     <Circle cx={211} cy={105} r={29} fill="#FFE09B" />
     <Path fill="#fff" opacity=".9" d="M-10 91h132c-9-7-25-4-31-7-7-4-12-12-25-10-17 1-16 14-32 12-17-2-31 1-44 5ZM316 84h105V68c-30 7-29-9-48-5-17 4-15 16-34 14-11-1-18 1-23 7Z" />

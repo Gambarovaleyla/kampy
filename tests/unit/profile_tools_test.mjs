@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { backTab, pageSpace } from '../../src/mobile/navigation.ts';
+import { backTab, barBottom, barHeight, coverBand, coverPassed, pageSpace } from '../../src/mobile/navigation.ts';
 import { canPublish, doubleTapAction, heartFrames, heartScale, zoomTransform, commentActions, deleteButtons, postActions, relativeTime, tabOffset, photoLayout, photoSize } from '../../src/mobile/profileTools.ts';
+import { announcementSummary, optionsSummary, visibilities, visibilityKeys } from '../../src/mobile/visibility.ts';
 import { linkedPost, linkedProfile, postLink, profileLink } from '../../src/mobile/links.ts';
 
 const id = '9007199254740993';
@@ -27,6 +28,16 @@ assert.deepEqual(commentActions(false, false), ['report']);
 assert.deepEqual(commentActions(false, true, true), ['accept', 'pin', 'report', 'delete']);
 assert.deepEqual(commentActions(false, false, true), ['report']);
 assert.deepEqual(commentActions(false, true, false, true), ['report', 'delete']);
+assert.deepEqual([...visibilityKeys], ['everyone', 'followers', 'me']);
+assert.deepEqual(visibilityKeys.map(key => visibilities[key].label), ['Herkes', 'Sadece takipçilerim', 'Kimse']);
+assert.deepEqual(visibilityKeys.map(key => !!visibilities[key].mark), [false, true, true]);
+assert.equal(optionsSummary('followers', 'closed'), 'Takipçilerin görür · Yorumlar kapalı');
+assert.equal(optionsSummary('followers', 'everyone'), 'Takipçilerin görür');
+assert.equal(optionsSummary('me', 'closed'), 'Yalnızca sen görürsün');
+assert.equal(optionsSummary(undefined, 'everyone'), 'Herkes yorum yapabilir');
+assert.equal(optionsSummary(undefined, undefined), '');
+assert.equal(announcementSummary(false, 'everyone'), 'Herkes görür');
+assert.equal(announcementSummary(true, 'closed'), 'Sadece kulüp üyeleri görür · Yorumlar kapalı');
 assert.equal(postLink(id), 'https://lulusolutions.com.tr/backend/kampy/p/' + id);
 assert.equal(profileLink(id), 'https://lulusolutions.com.tr/backend/kampy/u/' + id);
 assert.equal(linkedPost('kampy://post/' + id), id);
@@ -68,9 +79,18 @@ assert.equal(backTab('messages', 'home'), 'home');
 assert.equal(backTab('create', 'messages'), 'messages');
 assert.equal(backTab('home', 'profile'), null);
 for (const inset of [0, 10, 34, 48]) {
-  // The tab bar covers the safe area itself; a page without it must clear that area.
-  assert.equal(pageSpace(inset, true), 20);
+  // The tab bar floats above the edge and the safe area, and the last row can be scrolled clear of it.
+  assert.ok(barBottom(inset) >= Math.max(16, inset));
+  assert.ok(pageSpace(inset, true) > barBottom(inset) + barHeight);
+  // A page without the bar must clear the safe area.
   assert.ok(pageSpace(inset, false) > inset);
+}
+// The header turns white before the cover has scrolled away, and is clear again at the top.
+for (const width of [320, 390, 430, 1024]) {
+  assert.ok(coverBand(width) > 100 && coverBand(width) <= 170);
+  assert.equal(coverPassed(0, width), false);
+  assert.equal(coverPassed(-80, width), false);
+  assert.equal(coverPassed(coverBand(width), width), true);
 }
 console.log('Post actions and confirmation, links, photo layout and page spacing checks passed.');
 

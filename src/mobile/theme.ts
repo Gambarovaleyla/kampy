@@ -37,6 +37,9 @@ export const type = {
   title: { fontFamily: family, fontSize: 29, lineHeight: 36, fontWeight: '800', letterSpacing: -1, color: colors.ink },
   heading: { fontFamily: family, fontSize: 19, lineHeight: 25, fontWeight: '700', letterSpacing: -0.45, color: colors.ink },
   body: { fontFamily: family, fontSize: 16, lineHeight: 23, color: colors.text },
+  // Native single-line placeholders and typed text share the same font metrics.
+  field: { fontFamily: family, fontSize: 16, color: colors.text, paddingHorizontal: 0, paddingVertical: 10,
+    minWidth: 0, textAlignVertical: 'center', includeFontPadding: false },
   bodyMuted: { fontFamily: family, fontSize: 15, lineHeight: 22, color: colors.muted },
   small: { fontFamily: family, fontSize: 13, lineHeight: 18, color: colors.muted },
   label: { fontFamily: family, fontSize: 14, lineHeight: 19, fontWeight: '600', color: colors.ink },

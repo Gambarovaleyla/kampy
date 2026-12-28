@@ -78,7 +78,7 @@ export function BackupEmailPanel({ user, onUpdated, autoSend, onDone }: Props) {
   }
 
   const invalid = address.length > 0 && !emailPattern.test(address) ? 'Geçerli bir e-posta adresi yaz.'
-    : address === user.email ? 'Öğrenci adresinden farklı bir adres olmalı.' : null;
+    : address === user.email ? 'Hesabının ana adresinden farklı bir adres olmalı.' : null;
 
   return (
     <View style={styles.page}>
@@ -111,7 +111,7 @@ export function BackupEmailPanel({ user, onUpdated, autoSend, onDone }: Props) {
             disabled={busy !== null} error={Boolean(error)} />
           <ErrorMessage message={error} />
           <Button label="Doğrula" onPress={() => void verify()} loading={busy === 'verify'} disabled={code.length !== 6} />
-          <ResendLink secondsLeft={countdown.left} busy={busy === 'send'} onPress={() => void send(sentTo)} />
+          <ResendLink secondsLeft={countdown.left} busy={busy === 'send'} disabled={!!busy} onPress={() => void send(sentTo)} />
           <Button label="Farklı bir adres yaz" variant="ghost" onPress={() => { setSentTo(null); setEditing(true); setEmail(''); setCode(''); }} />
         </View>
       ) : editing ? (
@@ -139,7 +139,7 @@ const styles = StyleSheet.create({
   form: { gap: spacing.lg },
   pending: { gap: spacing.sm, marginTop: spacing.sm, paddingTop: spacing.md, borderTopWidth: 1, borderTopColor: colors.hairline },
   address: { color: colors.navy, fontWeight: '700', fontSize: 15 },
-  row: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs },
-  flex: { flex: 1 },
+  row: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.xs },
+  flex: { flexGrow: 1, flexBasis: 120, paddingHorizontal: 10 },
   center: { textAlign: 'center' },
 });

@@ -1,11 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useState } from 'react';
-import { BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { BackHandler, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CampusArt } from './CampusArt';
-import { COVER_RATIO } from './profileTools';
 import { api, ApiError, CodeDelivery, errorMessage, loginErrorMessage, University, User } from './api';
-import { BackButton, Brand, Button, Chip, ErrorMessage, Notice, Screen, TextField } from './components';
+import { BackButton, Brand, Button, Chip, ErrorMessage, FormPage, Notice, Screen, TextField } from './components';
 import { ClubSignUp } from './ClubSignUp';
 import { ForgotPasswordScreen } from './ForgotPasswordScreen';
 import { HelpPanel } from './AccountPanels';
@@ -45,6 +44,10 @@ function LoginScreen({ email, onEmail, onForgot, onRegister, onAuthenticated, on
   const [busy, setBusy] = useState(false);
   const [touched, setTouched] = useState({ email: false, password: false });
   const [showNotice, setShowNotice] = useState(!!notice);
+  const passwordField = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const { width, height } = useWindowDimensions();
+  const extraSky = (top + 8) * 400 / Math.min(width, 520);
+  const compact = height < 750 || width < 360;
   const ready = emailPattern.test(email.trim()) && password.length > 0;
 
   useEffect(() => {
@@ -66,43 +69,43 @@ function LoginScreen({ email, onEmail, onForgot, onRegister, onAuthenticated, on
   }
 
   return (
-    <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView contentContainerStyle={styles.login} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-        <View style={[styles.sky, { paddingTop: top + 10 }]}>
-          <View style={styles.landscape}><CampusArt /></View>
-          <View style={[styles.brandRow, { top: top + 12 }]}>
-            {onCancel ? <BackButton onPress={() => { if (!busy) onCancel(); }} /> : <Brand />}
-            <Pressable onPress={onHelp} accessibilityRole="button" accessibilityLabel="Giriş için yardım"
-              style={({ pressed }) => [styles.help, pressed && styles.pressed]} disabled={busy}>
-              <Ionicons name="help-circle-outline" size={25} color={colors.navy} />
-            </Pressable>
-          </View>
+    <FormPage contentStyle={styles.login}>
+      <View style={[styles.sky, { aspectRatio: 400 / (225 + extraSky) }]}>
+        <CampusArt extraSky={extraSky} />
+        <View style={[styles.brandRow, { top: top + 6 }]}>
+          {onCancel ? <BackButton onPress={() => { if (!busy) onCancel(); }} /> : <Brand size={compact ? 'small' : 'large'} />}
+          <Pressable onPress={onHelp} accessibilityRole="button" accessibilityLabel="Giriş için yardım"
+            style={({ pressed }) => [styles.help, pressed && styles.pressed]} disabled={busy}>
+            <Ionicons name="help-circle-outline" size={25} color={colors.navy} />
+          </Pressable>
         </View>
-        <View style={[styles.sheet, { paddingBottom: bottom + 18 }]}>
-          <View style={styles.header}>
-            <Text style={type.title} accessibilityRole="header">{onCancel ? 'Hesap ekle' : 'Kampüsüne giriş yap'}</Text>
-            <Text style={type.bodyMuted}>{onCancel ? 'Diğer hesabın açık kalır, istediğinde ona dönersin.' : 'Öğrenci, kulüp veya yedek e-postanı kullanabilirsin.'}</Text>
-          </View>
-          {notice && showNotice && <Notice tone={notice.tone}>{notice.message}</Notice>}
-          <View style={styles.form}>
-            <TextField label="E-posta" icon="mail-outline" value={email} onChangeText={value => { onEmail(value); setError(null); }}
-              onBlur={() => setTouched(value => ({ ...value, email: true }))} error={touched.email && !emailPattern.test(email.trim()) ? 'Geçerli bir e-posta adresi gir.' : null}
-              placeholder="ad@ogr.universite.edu.tr" keyboardType="email-address" autoCapitalize="none" autoCorrect={false}
-              autoComplete="email" textContentType="username" returnKeyType="next" editable={!busy} />
-            <TextField label="Şifre" icon="lock-closed-outline" value={password} onChangeText={value => { setPassword(value); setError(null); }}
+      </View>
+      <View style={[styles.sheet, compact && styles.compact, { paddingBottom: bottom + 14 }]}>
+        <View style={styles.header}>
+          <Text style={[type.title, compact && styles.compactTitle]} accessibilityRole="header">{onCancel ? 'Hesap ekle' : 'Kampüsüne giriş yap'}</Text>
+          <Text style={type.bodyMuted}>{onCancel ? 'Diğer hesabın açık kalır, istediğinde ona dönersin.' : 'Öğrenci, kulüp veya yedek e-postanı kullanabilirsin.'}</Text>
+        </View>
+        {notice && showNotice && <Notice tone={notice.tone}>{notice.message}</Notice>}
+        <View style={styles.form}>
+          <TextField label="E-posta" icon="mail-outline" value={email} onChangeText={value => { onEmail(value); setError(null); }}
+            onBlur={() => setTouched(value => ({ ...value, email: true }))} error={touched.email && !emailPattern.test(email.trim()) ? 'Geçerli bir e-posta adresi gir.' : null}
+            placeholder="ad@ogr.universite.edu.tr" keyboardType="email-address" autoCapitalize="none" autoCorrect={false}
+            autoComplete="email" textContentType="username" returnKeyType="next" onSubmitEditing={() => passwordField.current?.focus()} editable={!busy} />
+          <View style={styles.fieldGroup}>
+            <TextField inputRef={passwordField} label="Şifre" icon="lock-closed-outline" value={password} onChangeText={value => { setPassword(value); setError(null); }}
               onBlur={() => setTouched(value => ({ ...value, password: true }))} error={touched.password && !password ? 'Şifreni gir.' : null}
-              labelAction={<Pressable onPress={onForgot} disabled={busy} accessibilityRole="button" hitSlop={9}>
-                <Text style={styles.forgot}>Şifremi unuttum</Text>
-              </Pressable>}
               placeholder="Şifren" password autoCapitalize="none" autoComplete="current-password" textContentType="password"
               returnKeyType="go" onSubmitEditing={() => void submit()} editable={!busy} />
-            <ErrorMessage message={error} />
-            <Button label="Giriş yap" onPress={() => void submit()} loading={busy} />
+            <Pressable onPress={onForgot} disabled={busy} accessibilityRole="button" hitSlop={9} style={styles.forgotRow}>
+              <Text style={styles.forgot}>Şifremi unuttum</Text>
+            </Pressable>
           </View>
-          <SwitchPrompt text="Hesabın yok mu?" action="Kaydol" onPress={onRegister} disabled={busy} />
+          <ErrorMessage message={error} />
+          <Button label="Giriş yap" onPress={() => void submit()} loading={busy} />
         </View>
-      </ScrollView>
-    </KeyboardAvoidingView>
+        <SwitchPrompt text="Hesabın yok mu?" action="Kaydol" onPress={onRegister} disabled={busy} />
+      </View>
+    </FormPage>
   );
 }
 
@@ -238,18 +241,20 @@ const styles = StyleSheet.create({
   centerText: { textAlign: 'center' },
   pressed: { opacity: 0.7 },
   login: { flexGrow: 1, alignItems: 'center', backgroundColor: colors.surface },
-  sky: { backgroundColor: colors.border, width: '100%', maxWidth: 620 },
-  landscape: { width: '100%', aspectRatio: COVER_RATIO },
-  brandRow: { position: 'absolute', left: 24, right: 22, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  sky: { backgroundColor: colors.tint, width: '100%', maxWidth: 520 },
+  brandRow: { position: 'absolute', left: 24, right: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   help: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFFA8', borderRadius: 22 },
-  sheet: { marginTop: -22, backgroundColor: colors.surface, paddingHorizontal: 24, paddingTop: 32,
-    width: '100%', maxWidth: 620, borderTopLeftRadius: 28, borderTopRightRadius: 28, gap: 24 },
+  sheet: { marginTop: -24, backgroundColor: colors.surface, paddingHorizontal: 24, paddingTop: 24,
+    width: '100%', maxWidth: 520, borderTopLeftRadius: 26, borderTopRightRadius: 26, gap: 18 },
+  compact: { paddingHorizontal: 18, paddingTop: 18, gap: 14 },
+  compactTitle: { fontSize: 25, lineHeight: 31 },
   header: { gap: spacing.sm },
   form: { gap: spacing.lg + 2 },
   kinds: { flexDirection: 'row', padding: 4, borderRadius: radius.md, backgroundColor: colors.background },
   kind: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md - 4 },
   chosen: { backgroundColor: colors.surface },
   fieldGroup: { gap: spacing.sm },
+  forgotRow: { alignSelf: 'flex-start' },
   forgot: { fontSize: 14, color: colors.primary, fontWeight: '600' },
   link: { color: colors.primary, fontWeight: '700', fontSize: 15 },
   linkMuted: { color: colors.muted, fontWeight: '600', fontSize: 14, alignSelf: 'flex-start' },

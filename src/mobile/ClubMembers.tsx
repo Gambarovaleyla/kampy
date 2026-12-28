@@ -1,113 +1,96 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
-import { api, ClubPage, errorMessage, Person } from './api';
+import { ActivityIndicator, Alert, FlatList, StyleSheet, Text, View } from 'react-native';
+import { api, ApiError, ClubPage, ClubRole, errorMessage, Person } from './api';
+import { roleLabels } from './campusLife';
 import { Button, EmptyState, ErrorMessage } from './components';
 import { Photo } from './Photos';
 import { colors, type } from './theme';
 
-type List = { people: Person[]; has_more: boolean };
+type List = { people: (Person & { role?: ClubRole | null })[]; has_more: boolean };
 
-/** Those who ask to become a member come first, because they wait for an answer. */
-export function ClubMembers({ club, changed }: { club: ClubPage; changed: (club: ClubPage) => void }) {
-  const [lists, setLists] = useState<{ pending: List; member: List }>();
+export function ClubMembers({ club, status, changed }: {
+  club: ClubPage; status: 'pending' | 'member'; changed: (club: ClubPage) => void;
+}) {
+  const pending = status === 'pending';
+  const [list, setList] = useState<List>();
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState<string | null>(null);
-  const [again, retry] = useState(0);
-  const active = useRef(true);
-  // Only the newest answer has the right numbers for the club.
-  const latest = useRef(0);
+  const request = useRef(0);
 
-  async function load() {
-    const [pending, member] = await Promise.all([api.clubMembers(club.id, 'pending'), api.clubMembers(club.id, 'member')]);
-    if (active.current) setLists({ pending, member });
+  async function load(older = false) {
+    if (busy) return;
+    const id = ++request.current;
+    setBusy(older ? 'more' : 'refresh');
+    setError(null);
+    try {
+      const page = await api.clubMembers(club.id, status, older ? list?.people.at(-1)?.id : undefined);
+      if (request.current !== id) return;
+      setList(older && list ? { ...page, people: [...list.people, ...page.people] } : page);
+    } catch (e) {
+      if (request.current === id) {
+        if (e instanceof ApiError && [401, 403, 404].includes(e.status)) setList(undefined);
+        setError(errorMessage(e, pending ? 'Başvurular yüklenemedi.' : 'Üyeler yüklenemedi.'));
+      }
+    } finally { if (request.current === id) setBusy(undefined); }
   }
   useEffect(() => {
-    active.current = true;
-    setError(null);
-    load().catch(e => { if (active.current) setError(errorMessage(e, 'Üyeler yüklenemedi.')); });
-    return () => { active.current = false; };
-  }, [club.id, again]);
+    void load();
+    return () => { request.current++; };
+  }, [club.id, status]);
 
-  async function run(id: string, work: () => Promise<unknown>) {
+  async function answer(person: Person, accept: boolean) {
     if (busy) return;
-    setBusy(id);
+    setBusy(person.id);
     setError(null);
-    try { await work(); }
-    catch (e) { if (active.current) setError(errorMessage(e, 'İşlem tamamlanamadı.')); }
-    finally { if (active.current) setBusy(undefined); }
-  }
-  /** The person moves at once. When the server refuses it, the lists are loaded again. */
-  async function answer(person: Person, member: boolean) {
-    setError(null);
-    setLists(old => old && {
-      pending: { ...old.pending, people: old.pending.people.filter(row => row.id !== person.id) },
-      member: { ...old.member, people: member ? [person, ...old.member.people] : old.member.people.filter(row => row.id !== person.id) },
-    });
-    const current = ++latest.current;
     try {
-      const next = await api.setClubMember(club.id, person.id, member);
-      if (current === latest.current) changed(next);
+      const next = await api.setClubMember(club.id, person.id, accept, pending);
+      changed(next);
+      setList(old => old && { ...old, people: old.people.filter(row => row.id !== person.id) });
     } catch (e) {
-      if (!active.current) return;
       setError(errorMessage(e, 'İşlem tamamlanamadı.'));
-      load().catch(() => { /* The error above is already shown. */ });
-    }
+    } finally { setBusy(undefined); }
   }
-  const more = (status: 'pending' | 'member') => void run(status, async () => {
-    const old = lists![status];
-    const next = await api.clubMembers(club.id, status, old.people[old.people.length - 1]?.id);
-    if (active.current) setLists(now => now && { ...now, [status]: { people: [...now[status].people, ...next.people.filter(row => !now[status].people.some(known => known.id === row.id))], has_more: next.has_more } });
-  });
   function remove(person: Person) {
-    Alert.alert('Üyelikten çıkar?', person.display_name + ' üyelere özel paylaşımları artık göremez.', [
+    Alert.alert('Üyelikten çıkar?', person.display_name + ' üyelere özel paylaşımları ve sohbeti artık göremez.', [
       { text: 'Vazgeç', style: 'cancel' }, { text: 'Çıkar', style: 'destructive', onPress: () => void answer(person, false) },
     ]);
   }
 
-  if (!lists) return error ? <View style={s.pad}><ErrorMessage message={error} /><Button label="Yenile" variant="secondary" onPress={() => retry(old => old + 1)} /></View>
-    : <ActivityIndicator color={colors.primary} style={s.pad} />;
-  const { pending, member } = lists;
-  return <>
-    {error && <View style={s.pad}><ErrorMessage message={error} /></View>}
-    {pending.people.length > 0 && <Text style={s.title} accessibilityRole="header">Üye olmak isteyenler</Text>}
-    {pending.people.map(person => <Line key={person.id} person={person}>
-      <Small label="Reddet" name={person.display_name + ' isteğini reddet'} onPress={() => void answer(person, false)} />
-      <Small label="Onayla" name={person.display_name + ' isteğini onayla'} primary onPress={() => void answer(person, true)} />
-    </Line>)}
-    {pending.has_more && <View style={s.pad}><Button label="Daha fazla istek" variant="secondary" loading={busy === 'pending'} onPress={() => more('pending')} /></View>}
-    {member.people.length > 0 && <Text style={s.title} accessibilityRole="header">Üyeler</Text>}
-    {member.people.map(person => <Line key={person.id} person={person}>
-      <Small label="Çıkar" name={person.display_name + ' kişisini üyelikten çıkar'} onPress={() => remove(person)} />
-    </Line>)}
-    {member.has_more && <View style={s.pad}><Button label="Daha fazla üye" variant="secondary" loading={busy === 'member'} onPress={() => more('member')} /></View>}
-    {!pending.people.length && !member.people.length && <EmptyState icon="people-outline" title="Henüz üye yok" description="Öğrenciler kulüp sayfasındaki Üye ol düğmesiyle istek gönderir." />}
-  </>;
-}
-
-function Line({ person, children }: { person: Person; children: React.ReactNode }) {
-  return <View style={s.line}>
-    <Photo name={person.display_name} imageKey={person.avatar_key} />
-    <View style={s.main}>
-      <Text style={type.label} numberOfLines={1}>{person.display_name}</Text>
-      {!!person.username && <Text style={type.small} numberOfLines={1}>@{person.username}</Text>}
-    </View>
-    {children}
-  </View>;
-}
-
-function Small({ label, name, primary = false, onPress }: { label: string; name: string; primary?: boolean; onPress: () => void }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={name} hitSlop={4} onPress={onPress}
-    style={({ pressed }) => [s.small, primary && s.primary, pressed && s.faded]}>
-    <Text style={[type.label, primary && { color: colors.onPrimary }]}>{label}</Text>
-  </Pressable>;
+  return <FlatList style={s.list} data={list?.people ?? []} keyExtractor={person => person.id}
+    refreshing={!!list && busy === 'refresh'} onRefresh={() => void load()}
+    ListHeaderComponent={<View style={s.heading}>
+      <Text style={type.overline}>{club.name}</Text>
+      {error && <><ErrorMessage message={error} />
+        <Button label="Yenile" variant="secondary" onPress={() => void load()} /></>}
+    </View>}
+    ListEmptyComponent={error || list?.has_more ? undefined : !list ? <ActivityIndicator color={colors.primary} style={s.pad} />
+      : pending ? <EmptyState icon="mail-open-outline" title="Bekleyen başvuru yok" description="Yeni üyelik başvurularını burada onaylayabilir veya reddedebilirsin." />
+      : <EmptyState icon="people-outline" title="Henüz üye yok" description="Onayladığın öğrenciler burada listelenir." />}
+    ListFooterComponent={list?.has_more ? <Button label="Daha fazla göster" variant="ghost" disabled={!!busy}
+      loading={busy === 'more'} onPress={() => void load(true)} /> : undefined}
+    renderItem={({ item }) => <View style={s.pad}>
+      <View style={s.line}>
+        <Photo name={item.display_name} imageKey={item.avatar_key} />
+        <View style={s.main}>
+          <Text style={type.label}>{item.display_name}</Text>
+          {!!item.username && <Text style={type.small}>@{item.username}</Text>}
+        </View>
+        {/* The roles are changed under "Ekip". */}
+        {!pending && item.role ? <Text style={type.small}>{roleLabels[item.role]}</Text> : !pending && <Button label="Çıkar" variant="danger" style={s.action} disabled={!!busy} loading={busy === item.id} onPress={() => remove(item)} />}
+      </View>
+      {pending && <View style={s.line}>
+        <Button label="Reddet" variant="secondary" style={[s.main, s.action]} disabled={!!busy} onPress={() => void answer(item, false)} />
+        <Button label="Onayla" style={[s.main, s.action]} disabled={!!busy} onPress={() => void answer(item, true)} />
+      </View>}
+      {pending && busy === item.id && <ActivityIndicator color={colors.primary} />}
+    </View>} />;
 }
 
 const s = StyleSheet.create({
-  pad: { padding: 18, gap: 12 },
-  title: { ...type.heading, paddingHorizontal: 18, paddingTop: 14, paddingBottom: 4 },
-  line: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 18, paddingVertical: 8, minHeight: 62 },
-  main: { flex: 1, marginLeft: 4 },
-  small: { minHeight: 36, paddingHorizontal: 13, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.hairline },
-  primary: { backgroundColor: colors.primary },
-  faded: { opacity: 0.55 },
+  list: { flex: 1, width: '100%', maxWidth: 680, alignSelf: 'center' },
+  heading: { paddingHorizontal: 16, paddingVertical: 12, gap: 10, backgroundColor: colors.background },
+  pad: { padding: 16, gap: 12, borderBottomWidth: 1, borderBottomColor: colors.hairline },
+  line: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  main: { flex: 1 },
+  action: { minHeight: 44, borderRadius: 14, paddingHorizontal: 14 },
 });

@@ -6,12 +6,12 @@ import { AccountSwitcher } from './AccountSwitcher';
 import { api, ApiError, beforeLeaving, connection, deviceAccounts, sessionEnded, CodeDelivery, currentSessionVersion, errorMessage, User } from './api';
 import { AuthNotice, AuthScreen } from './AuthScreen';
 import { CampusApp } from './CampusApp';
-import { Brand, Button, EmptyState } from './components';
+import { Brand, Button, EmptyState, Screen } from './components';
 import { accountStep } from './campusLife';
 import { ClubWaitingScreen } from './ClubWaitingScreen';
 import { clearDevice, openDevice, save, saved } from './device';
 import { EmailVerificationScreen } from './EmailVerificationScreen';
-import { colors, spacing } from './theme';
+import { colors } from './theme';
 import { clearDeviceNotifications, unregisterPushDevice } from './pushNotifications';
 
 // The phone only gets notifications of the open account. Without an answer the next account takes the phone over anyway.
@@ -171,7 +171,7 @@ function Root() {
   return (
     <SafeAreaView style={styles.safe} edges={(user || error) && !adding ? undefined : ['left', 'right']}>
       {accounts}
-      {!user && error && !adding ? <View style={styles.center}>
+      {!user && error && !adding ? <Screen centered>
           <EmptyState icon="cloud-offline-outline" title="Bağlantı kurulamadı" description={error} />
           <Button label="Tekrar dene" icon="refresh" disabled={loggingOut} onPress={() => void restore()} />
           {deviceAccounts().list.length > 1 && <Button label="Hesap değiştir" variant="secondary" disabled={loggingOut} onPress={() => setChoosing(true)} />}
@@ -181,7 +181,7 @@ function Root() {
               { text: 'Çıkış yap', style: 'destructive', onPress: () => void logout() },
             ]);
           }} />
-        </View>
+        </Screen>
         : !user || adding ? <AuthScreen onAuthenticated={authenticated} notice={adding ? undefined : authNotice}
           onCancel={adding && (user || error) ? () => setAdding(false) : undefined} />
         : accountStep(user) === 'application' ? <ClubWaitingScreen key={user.id} user={user} several={deviceAccounts().list.length > 1} onAccounts={() => setChoosing(true)} onChanged={setUser} onLogout={() => void logout()} />
@@ -202,5 +202,4 @@ export default function App() {
 const styles = StyleSheet.create({
   splash: { flex: 1, backgroundColor: colors.background, justifyContent: 'center', alignItems: 'center', gap: 24 },
   safe: { flex: 1, backgroundColor: colors.surface },
-  center: { flex: 1, padding: spacing.xl, gap: spacing.lg, justifyContent: 'center', alignItems: 'stretch', maxWidth: 520, width: '100%', alignSelf: 'center' },
 });

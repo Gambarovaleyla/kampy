@@ -49,7 +49,7 @@ const s = StyleSheet.create({
   lines: { flex: 1, gap: 9, paddingTop: 4 },
   middle: { justifyContent: 'center', paddingTop: 0 },
   picture: { width: '100%', aspectRatio: 1.35, borderRadius: 18, backgroundColor: colors.hairline },
-  cover: { height: 96, backgroundColor: colors.hairline },
+  cover: { width: '100%', aspectRatio: 3, maxHeight: 170, backgroundColor: colors.hairline },
   profile: { paddingHorizontal: 16, paddingBottom: 14, gap: 10 },
   photo: { width: 84, height: 84, borderRadius: 42, marginTop: -30, borderWidth: 4, borderColor: colors.surface, backgroundColor: colors.hairline },
 });

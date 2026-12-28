@@ -4,7 +4,7 @@ import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, Sectio
 import { Activity, api, Club, errorMessage, Listing, Person, User } from './api';
 import { MenuModal, MenuPanel, Option } from './BottomSheet';
 import { byDay, eventCategories, EventFilter, eventLook, eventTimes, hasBegun, matchesFilter, ownEvents, priceInKurus, roleLabels } from './campusLife';
-import { ClubAudience } from './ClubAudience';
+import { Announce } from './Announce';
 import { CategoryPicker, ChoiceRow } from './CategoryControls';
 import { ClubInvite } from './ClubApplication';
 import { Button, EmptyState, ErrorMessage, IconName } from './components';
@@ -202,9 +202,9 @@ export function FeedSection({ user, section, header, onError, message, openClub,
         style={({ pressed }) => [s.rowMain, pressed && s.faded]}>
         <Photo name={club.name} imageKey={club.logo_key} size={54} />
         <View style={s.flex}>
-          <Text style={s.name} numberOfLines={1}>{club.name}</Text>
+          <Text style={s.name} numberOfLines={2}>{club.name}</Text>
           <Text style={type.small} numberOfLines={1}>{club.description}</Text>
-          <Text style={type.small}>{club.followers} takipçi{club.role ? ' · ' + roleLabels[club.role] : ''}</Text>
+          <Text style={type.small}>{club.followers} takipçi{club.role ? ' · ' + roleLabels[club.role] : club.membership === 'member' ? ' · Üyesin' : club.membership === 'pending' ? ' · Başvuru bekliyor' : ''}</Text>
         </View>
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel={club.name + (club.following ? ' takibini bırak' : ' kulübünü takip et')} hitSlop={4}
@@ -277,27 +277,30 @@ function Search({ value, onChange, label, focus = false }: { value: string; onCh
 }
 
 /** Opens from the plus button in the tab bar, so nobody has to find a section first to add something to it. */
-export function CreateMenu({ onPost, onSection, close }: { onPost: () => void; onSection: (section: Section) => void; close: () => void }) {
-  const row = (icon: IconName, back: string, ink: string, label: string, note: string, onPress: () => void) => <Pressable key={label} accessibilityRole="button" accessibilityLabel={label}
+export function CreateMenu({ club = false, teams = [], onPost, onSection, close }: { /** A club account shares announcements and events. */ club?: boolean;
+  /** The clubs this student publishes for. */ teams?: Club[]; onPost: () => void; onSection: (section: Section, club?: Club) => void; close: () => void }) {
+  const row = (icon: IconName, back: string, ink: string, label: string, note: string, onPress: () => void, key = label) => <Pressable key={key} accessibilityRole="button" accessibilityLabel={label}
     accessibilityHint={note} onPress={onPress} style={({ pressed }) => [s.create, pressed && s.faded]}>
     <View style={[s.createIcon, { backgroundColor: back }]}><Ionicons name={icon} size={22} color={ink} /></View>
     <View style={s.flex}><Text style={s.name}>{label}</Text><Text style={type.small}>{note}</Text></View>
   </Pressable>;
   return <MenuModal close={close}><MenuPanel title="Ne paylaşmak istiyorsun?" close={close}>
-    {row('create', colors.hairline, colors.navy, 'Gönderi', 'Kampüsünle paylaş', onPost)}
+    {club ? row('megaphone', '#F1E8FF', '#6D28D9', 'Duyuru', 'Takipçilerinle veya yalnızca üyelerinle paylaş', () => onSection('clubs'))
+      : row('create', colors.hairline, colors.navy, 'Gönderi', 'Kampüsünle paylaş', onPost)}
+    {!club && teams.map(team => row('megaphone', '#F1E8FF', '#6D28D9', 'Kulüp duyurusu', team.name + ' ile birlikte paylaş', () => onSection('clubs', team), team.id))}
     {row('calendar', '#E3EEFF', '#1D4FA8', 'Etkinlik oluştur', 'Kampüsünü bir araya getir', () => onSection('events'))}
-    {shortcuts.map(item => row(item.icon, item.back, item.ink, item.action, item.note, () => onSection(item.id)))}
+    {!club && shortcuts.map(item => row(item.icon, item.back, item.ink, item.action, item.note, () => onSection(item.id)))}
   </MenuPanel></MenuModal>;
 }
 
 /** The form that the menu leads to. It lies over the page where the button was pressed. */
-export function CreateSheet({ section, close, done, onError }: { section: Section; close: () => void; done: () => void; onError: (err: unknown) => void }) {
+export function CreateSheet({ section, user, own, close, done, onError }: { section: Section; user: User; /** The club that is signed in, or the one a student of its team announces something for. */ own?: Club; close: () => void; done: () => void; onError: (err: unknown) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Someone who helps a club can also publish the event in its name.
   const [clubs, setClubs] = useState<Club[]>([]);
   useEffect(() => {
-    if (section !== 'events') return;
+    if (section !== 'events' || own) return;
     let active = true;
     api.campusLife().then(life => { if (active) setClubs((life.clubs ?? []).filter(club => club.mine)); }, () => { /* The event can still be one's own. */ });
     return () => { active = false; };
@@ -316,6 +319,12 @@ export function CreateSheet({ section, close, done, onError }: { section: Sectio
       onError(err);
     }
   }
+  if (own && section === 'clubs') return <Announce club={own} user={user} close={close} onError={onError} done={() => { publish({ type: 'new' }); done(); }} />;
+  if (own) return <Sheet title="Etkinlik oluştur" close={() => { if (!busy) close(); }}>
+    <ScrollView contentContainerStyle={s.form} keyboardShouldPersistTaps="handled">
+      <Publish section={section} clubs={[own]} only busy={busy} run={action => void publishIt(action)} /><ErrorMessage message={error} />
+    </ScrollView>
+  </Sheet>;
   if (section === 'clubs') return <ClubInvite close={close} />;
   if (section === 'events') return <EventCreate clubs={clubs} busy={busy} error={error} run={action => void publishIt(action)} close={close} />;
   return <Sheet title={shortcuts.find(item => item.id === section)!.action} close={() => { if (!busy) close(); }}>
@@ -372,23 +381,20 @@ function Segments({ labels, value, disabled, onChange }: { labels: Record<string
 
 /** The form of a section. `only` publishes for the one club given, from its own page. */
 export function Publish({ section, clubs, only = false, busy, run }: { section: Section; clubs: Club[]; only?: boolean; busy: boolean; run: Run }) {
-  return section === 'events' ? <EventForm clubs={clubs} only={only} busy={busy} run={run} /> : <ListingForm section={section} club={clubs[0]} busy={busy} run={run} />;
+  return section === 'events' ? <EventForm clubs={clubs} only={only} busy={busy} run={run} /> : <ListingForm section={section} busy={busy} run={run} />;
 }
 
-function ListingForm({ section, club, busy, run }: { section: Section; club?: Club; busy: boolean; run: Run }) {
+function ListingForm({ section, busy, run }: { section: Section; busy: boolean; run: Run }) {
   const [fields, set] = useState<Record<string, string>>({});
   const [condition, setCondition] = useState('Yeni');
   const [status, setStatus] = useState('lost');
   const [images, setImages] = useState<string[]>([]);
-  const [membersOnly, setMembersOnly] = useState(false);
-  const limit = section === 'clubs' ? 4 : 1;
   const field = (key: string, label: string, max: number, keyboardType: 'default' | 'decimal-pad' = 'default') =>
     <TextInput style={[s.input, key === 'description' && s.long]} accessibilityLabel={label} placeholder={label} placeholderTextColor={colors.subtle} value={fields[key] ?? ''}
       maxLength={max} editable={!busy} keyboardType={keyboardType} multiline={key === 'description'} onChangeText={value => set(old => ({ ...old, [key]: value }))} />;
   async function submit() {
     const title = fields.title?.trim() ?? '';
     const description = fields.description?.trim() ?? '';
-    if (section === 'clubs') return api.createPost(description, images, { club_id: club?.id, members_only: membersOnly || undefined });
     if (section === 'lost_found') return api.createPost(description, images, { category: 'lost_found', item_status: status === 'lost' ? 'lost' : 'found' });
     if (section === 'study') return api.publishListing({ kind: section, title, description, course_code: fields.course });
     if (section !== 'market') return;
@@ -397,12 +403,11 @@ function ListingForm({ section, club, busy, run }: { section: Section; club?: Cl
     return api.publishListing({ kind: section, title, description, price_kurus, item_condition: condition, image: images[0] });
   }
   return <View style={s.fields}>
-    {section === 'clubs' && <Text style={type.bodyMuted}>{club?.name} adına</Text>}
     {section === 'lost_found' && <Segments labels={{ lost: 'Kaybettim', found: 'Buldum' }} value={status} disabled={busy} onChange={setStatus} />}
     {section !== 'study' && <>
       <PhotoPreviews value={images} disabled={busy} onChange={setImages} />
-      {images.length < limit && <Pressable accessibilityRole="button" disabled={busy} style={({ pressed }) => [s.addPhoto, pressed && s.faded]}
-        onPress={async () => { const found = await pickPhotos(images, limit); if (found) setImages(found); }}>
+      {images.length < 1 && <Pressable accessibilityRole="button" disabled={busy} style={({ pressed }) => [s.addPhoto, pressed && s.faded]}
+        onPress={async () => { const found = await pickPhotos(images, 1); if (found) setImages(found); }}>
         <Ionicons name="camera-outline" size={26} color={colors.primary} /><Text style={s.link}>Fotoğraf ekle</Text>
       </Pressable>}
     </>}
@@ -412,10 +417,9 @@ function ListingForm({ section, club, busy, run }: { section: Section; club?: Cl
       {field('price', 'Fiyat (₺)', 11, 'decimal-pad')}
       <Segments labels={{ Yeni: 'Yeni', 'Az kullanılmış': 'Az kullanılmış', Kullanılmış: 'Kullanılmış' }} value={condition} disabled={busy} onChange={setCondition} />
     </>}
-    {field('description', section === 'study' ? 'Çalışma amacı ve uygun saatler' : section === 'clubs' ? 'Ne duyurmak istiyorsun?' : 'Açıklama', section === 'clubs' ? 2000 : 1000)}
+    {field('description', section === 'study' ? 'Çalışma amacı ve uygun saatler' : 'Açıklama', 1000)}
     {section === 'market' && <Text style={type.small}>İlan 30 gün sonra kendiliğinden kapanır.</Text>}
     {section === 'lost_found' && status === 'found' && <Text style={type.small}>Ayırt edici bir özelliği paylaşma, sahibine sor.</Text>}
-    {section === 'clubs' && club?.membership !== undefined && <View style={s.framed}><ClubAudience membersOnly={membersOnly} disabled={busy} onChange={setMembersOnly} /></View>}
     <Button label="Yayınla" loading={busy} onPress={() => run(submit)} />
   </View>;
 }
@@ -432,7 +436,7 @@ const s = StyleSheet.create({
   tool: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   searchLine: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 6 },
   search: { flexDirection: 'row', alignItems: 'center', gap: 9, minHeight: 44, paddingHorizontal: 13, borderRadius: 14, backgroundColor: colors.background },
-  searchInput: { ...type.body, flex: 1, minHeight: 44, padding: 0 },
+  searchInput: { ...type.field, flex: 1, minHeight: 44 },
   chosen: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingTop: 6 },
   day: { ...type.heading, fontSize: 17, paddingHorizontal: 16, paddingTop: 16, paddingBottom: 8 },
   split: { height: 1, backgroundColor: colors.hairline, marginVertical: 6, marginHorizontal: 14 },
@@ -449,7 +453,7 @@ const s = StyleSheet.create({
   feedRow: { borderBottomWidth: 1, borderBottomColor: colors.hairline },
   rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
   name: { ...type.label, fontSize: 16, lineHeight: 21, fontWeight: '700', letterSpacing: -0.2 },
-  pill: { minHeight: 36, paddingHorizontal: 15, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary },
+  pill: { minHeight: 42, paddingHorizontal: 14, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary },
   quiet: { backgroundColor: colors.hairline },
   offer: { gap: 8 },
   offerer: { flexDirection: 'row', alignItems: 'center', gap: 6 },
@@ -461,10 +465,9 @@ const s = StyleSheet.create({
   fields: { gap: 14 },
   photo: { width: '100%', aspectRatio: 1.1, borderRadius: 22 },
   dock: { padding: 16, borderTopWidth: 1, borderTopColor: colors.hairline, width: '100%', maxWidth: 680, alignSelf: 'center' },
-  input: { ...type.body, backgroundColor: colors.background, paddingHorizontal: 16, paddingVertical: 13, borderRadius: 16, minHeight: 52 },
-  long: { minHeight: 120, textAlignVertical: 'top' },
+  input: { ...type.field, backgroundColor: colors.background, paddingHorizontal: 16, borderRadius: 16, minHeight: 52 },
+  long: { minHeight: 120, paddingVertical: 14, lineHeight: 23, textAlignVertical: 'top' },
   addPhoto: { minHeight: 104, borderRadius: 20, borderWidth: 1.5, borderStyle: 'dashed', borderColor: colors.border, alignItems: 'center', justifyContent: 'center', gap: 5 },
-  framed: { borderRadius: 20, borderWidth: 1, borderColor: colors.hairline, overflow: 'hidden' },
   segments: { flexDirection: 'row', padding: 4, borderRadius: 15, backgroundColor: colors.hairline },
   segment: { flex: 1, minHeight: 38, alignItems: 'center', justifyContent: 'center', borderRadius: 11, paddingHorizontal: 4 },
   segmentOn: { backgroundColor: colors.surface },

@@ -102,7 +102,7 @@ trait Reports
             'activity' => "SELECT organizer_id AS owner_id, title, description AS body, status <> 'scheduled' AS gone FROM activities WHERE id = ?",
             'listing' => "SELECT l.author_id AS owner_id, l.title, l.description AS body, l.status <> 'open' AS gone,
                 (SELECT lm.storage_key FROM listing_media lm WHERE lm.listing_id = l.id ORDER BY lm.id LIMIT 1) AS image FROM listings l WHERE l.id = ?",
-            'club' => 'SELECT owner_id, name AS title, description AS body, approved_at IS NULL AS gone, logo_key AS image FROM campus_clubs WHERE id = ?',
+            'club' => 'SELECT owner_id, name AS title, description AS body, approved_at IS NULL AS gone, logo_key AS image, cover_key AS image2 FROM campus_clubs WHERE id = ?',
         };
         $query = $this->db->prepare($sql);
         $query->execute([$id]);
@@ -208,8 +208,8 @@ trait Reports
             OR (r.target_type = 'listing' AND EXISTS (SELECT 1 FROM listing_media x WHERE x.listing_id = r.target_id AND x.storage_key = ?))
             OR (r.target_type = 'message' AND EXISTS (SELECT 1 FROM messages x WHERE x.id = r.target_id AND x.image_key = ?))
             OR (r.target_type = 'user' AND EXISTS (SELECT 1 FROM profiles x WHERE x.user_id = r.target_id AND (x.avatar_key = ? OR x.cover_key = ?)))
-            OR (r.target_type = 'club' AND EXISTS (SELECT 1 FROM campus_clubs x WHERE x.id = r.target_id AND x.logo_key = ?)) LIMIT 1");
-        $query->execute(array_fill(0, 6, $key));
+            OR (r.target_type = 'club' AND EXISTS (SELECT 1 FROM campus_clubs x WHERE x.id = r.target_id AND (x.logo_key = ? OR x.cover_key = ?))) LIMIT 1");
+        $query->execute(array_fill(0, 7, $key));
         return (bool) $query->fetchColumn();
     }
 

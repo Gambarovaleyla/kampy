@@ -129,7 +129,7 @@ export function PersonRow({ person, own = false, invite = 'Takip et', onOpen, on
     </Pressable>
     {!own && <Pressable accessibilityRole="button" accessibilityLabel={`${person.display_name}: ${label}`}
       hitSlop={6} onPress={onFollow} style={({ pressed }) => [s.follow, !person.following && s.primary, pressed && s.faded]}>
-      <Text style={[type.label, !person.following && s.onPrimary]} numberOfLines={1}>{label}</Text>
+      <Text style={[type.label, s.center, !person.following && s.onPrimary]}>{label}</Text>
     </Pressable>}
   </View>;
 }
@@ -159,7 +159,8 @@ const s = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 9 },
   person: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
   name: { ...type.label, fontSize: 15, lineHeight: 20 },
-  follow: { minHeight: 34, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 10, borderWidth: 1, borderColor: colors.border },
+  center: { textAlign: 'center' },
+  follow: { minHeight: 42, maxWidth: '42%', justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12, borderWidth: 1, borderColor: colors.border },
   primary: { backgroundColor: colors.primary, borderColor: colors.primary },
   onPrimary: { color: colors.onPrimary },
   mark: { width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background },

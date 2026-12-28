@@ -13,6 +13,7 @@ final class RateLimiter
         'POST /api/v1/auth/register' => [30, 3600],
         'POST /api/v1/auth/password/forgot' => [20, 3600],
         'POST /api/v1/auth/password/reset' => [30, 900],
+        'POST /api/v1/auth/password/verify' => [30, 900],
         'POST /api/v1/auth/student-email/check' => [60, 60],
         'POST /api/v1/auth/refresh' => [120, 60],
     ];
@@ -24,6 +25,7 @@ final class RateLimiter
         'POST /api/v1/auth/register' => [3, 3600],
         'POST /api/v1/auth/password/forgot' => [5, 3600],
         'POST /api/v1/auth/password/reset' => [10, 900],
+        'POST /api/v1/auth/password/verify' => [10, 900],
     ];
 
     private const USER_LIMITS = [
@@ -34,6 +36,7 @@ final class RateLimiter
         'POST /api/v1/board' => [15, 3600],
         'POST /api/v1/clubs' => [5, 86400],
         'POST /api/v1/clubs/edit' => [15, 60],
+        'POST /api/v1/clubs/group' => [15, 60],
         'POST /api/v1/clubs/team' => [40, 3600],
         'POST /api/v1/clubs/follow' => [60, 60],
         'POST /api/v1/replies/like' => [120, 60],
@@ -59,8 +62,10 @@ final class RateLimiter
         'POST /api/v1/profile' => [15, 60],
         'POST /api/v1/replies' => [20, 60],
         'POST /api/v1/posts/report' => [10, 3600],
+        'POST /api/v1/posts/report/undo' => [20, 3600],
         'POST /api/v1/posts/edit' => [30, 60],
         'POST /api/v1/posts/archive' => [60, 60],
+        'POST /api/v1/posts/visibility' => [30, 60],
         'POST /api/v1/posts/delete' => [30, 60],
         'POST /api/v1/report' => [10, 3600],
         'POST /api/v1/block' => [30, 60],

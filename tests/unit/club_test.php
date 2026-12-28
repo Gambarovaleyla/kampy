@@ -103,11 +103,12 @@ $who = fn(int $id): array => $id === $owner ? $account : $students($id);
 check($api->clubs($who(60)) === [] && $api->clubs($who(1))[0]['role'] === null && $api->clubs($account)[0]['role'] === 'president', 'own campus');
 
 // What a club does not do.
-foreach (['follow', 'messages', 'board', 'activities/participation', 'clubs/follow', 'pin', 'profile'] as $route) {
+foreach (['follow', 'board', 'activities/participation', 'clubs/follow', 'pin', 'profile'] as $route) {
     refused(fn() => ClubAccounts::assertAllowed($account, 'POST /api/v1/' . $route), 'students_only');
     ClubAccounts::assertAllowed($who(1), 'POST /api/v1/' . $route);
 }
 ClubAccounts::assertAllowed($account, 'POST /api/v1/posts');
+refused(fn() => $api->sendMessage($account, ['user_id' => '1', 'body' => 'Selam']), 'students_only');
 check($api->search($who(1), ['q' => 'Doğa'])['people'] === [], 'not among the students');
 check($api->timeline($who(1), ['author' => $account['id']])['profile']['club_id'] === $club && $api->timeline($who(1), ['author' => '2'])['profile']['club_id'] === null, 'its name leads to the page');
 refused(fn() => $api->follow($who(1), ['user_id' => $account['id'], 'following' => true]), 'invalid_follow');
@@ -141,18 +142,36 @@ refused(fn() => $api->image($who(1), ['key' => $logo]), 'photo_missing');
 check($auth->profile($account['id'])['avatar_key'] === $next, 'comments of the club carry its logo');
 check($next !== $logo && (int) $db->query('SELECT COUNT(*) FROM campus_images')->fetchColumn() === 1, 'the old logo is gone');
 
-// Announcements carry the name of the club, and only the team learns who wrote them.
+// The cover, like that of a student.
+refused(fn() => $edit(3, ['cover' => 'x']), 'invalid_photo');
+$page = $edit(3, ['cover' => $picture()])['club'];
+$cover = $page['cover_key'];
+check($cover !== null && $page['logo_key'] === $next && $api->clubs($who(1))[0]['cover_key'] === $cover, 'the cover changes alone');
+check((int) $db->query("SELECT owner_id FROM campus_images WHERE storage_key = '$cover'")->fetchColumn() === $owner, 'it belongs to the club, not to the manager');
+check(isset($api->image($who(1), ['key' => $cover])['jpeg']), 'the campus sees it');
+refused(fn() => $api->image($who(60), ['key' => $cover]), 'photo_missing');
+check($edit($owner)['club']['cover_key'] === $cover, 'the cover stays when only the text changes');
+check($edit($owner, ['cover' => null])['club']['cover_key'] === null, 'taken away');
+refused(fn() => $api->image($who(1), ['key' => $cover]), 'photo_missing');
+check((int) $db->query('SELECT COUNT(*) FROM campus_images')->fetchColumn() === 1 && $auth->profile($account['id'])['avatar_key'] === $next, 'the logo is untouched');
+
+// Announcements carry the name of the club and of the student who wrote them.
 foreach ([1, 5, 6, 7] as $user) $api->followClub($who($user), ['club_id' => $club, 'following' => true]);
 refused(fn() => $api->followClub($who(60), ['club_id' => $club, 'following' => true]), 'club_missing');
 (new ProfileService($db))->updatePreferences('6', ['notifications' => ['clubs' => 'off']]);
 $db->exec('INSERT INTO blocked_users VALUES (7,4)');
 (new ProfileService($db))->updatePreferences('4', ['comment_audience' => 'closed', 'quote_audience' => 'closed']);
+check($api->club($who(1), ['id' => $club])['club']['posts'] === 0, 'no announcement yet');
 $post = $api->createPost($who(4), ['body' => 'Cumartesi yürüyüş @user5', 'club_id' => $club])['id'];
 $seen = $api->post($who(1), ['post_id' => $post])['post'];
 check($seen['display_name'] === 'Doğa Kulübü' && $seen['avatar_key'] === $next && $seen['username'] === null, 'name and logo');
-check($seen['author_id'] === '0' && $seen['club'] === ['id' => $club, 'role' => null, 'by' => null] && !isset($seen['club_id']), 'the author stays unnamed');
-check(!str_contains(json_encode($seen, JSON_UNESCAPED_UNICODE), 'Deniz') && $seen['can_reply'] && $seen['can_quote'] && $seen['category'] === 'announcement', 'club rules');
-check($api->post($who(3), ['post_id' => $post])['post']['club'] === ['id' => $club, 'role' => 'manager', 'by' => 'Deniz'], 'the team knows');
+check($seen['author_id'] === '0' && $seen['club'] === ['id' => $club, 'role' => null, 'by' => 'Deniz', 'by_id' => '4'] && !isset($seen['club_id']), 'the club and the writer');
+check($api->post($who(7), ['post_id' => $post])['post']['club']['by'] === null, 'not for someone who blocked the writer');
+$db->exec("UPDATE users SET account_status = 'suspended' WHERE id = 4");
+check($api->post($who(1), ['post_id' => $post])['post']['club'] === ['id' => $club, 'role' => null, 'by' => null, 'by_id' => null], 'a suspended writer is not named');
+$db->exec("UPDATE users SET account_status = 'active' WHERE id = 4");
+check($seen['can_reply'] && $seen['can_quote'] && $seen['category'] === 'announcement', 'club rules');
+check($api->post($who(3), ['post_id' => $post])['post']['club'] === ['id' => $club, 'role' => 'manager', 'by' => 'Deniz', 'by_id' => '4'], 'the team knows');
 check($inbox(1)[0]['type'] === 'club_post' && $inbox(1)[0]['names'] === 'Doğa Kulübü' && $inbox(1)[0]['post_id'] === $post, 'followers hear about it');
 check(array_column($inbox(5), 'type') === ['mention'] && $inbox(5)[0]['names'] === 'Doğa Kulübü', 'once, in the name of the club');
 check($inbox(7)[0]['type'] === 'club_post', 'whoever blocked the writer still follows the club');
@@ -182,7 +201,7 @@ $worker = new PushWorker($db, new Config(''), function (string $path, array $pay
 // The account of the club speaks for the club without saying so.
 foreach (range(2, 5) as $number) $last = $api->createPost($account, ['body' => "Duyuru $number"])['id'];
 $seen = $api->post($who(3), ['post_id' => $last])['post'];
-check($seen['club'] === ['id' => $club, 'role' => 'manager', 'by' => null] && $seen['category'] === 'announcement', 'written by the club itself');
+check($seen['club'] === ['id' => $club, 'role' => 'manager', 'by' => null, 'by_id' => null] && $seen['category'] === 'announcement', 'written by the club itself');
 refused(fn() => $api->createPost($account, ['body' => '', 'repost' => true, 'source_id' => $post]), 'sharing_disabled');
 $api->reply($account, ['post_id' => $post, 'body' => 'Görüşürüz']);
 check(in_array('Doğa Kulübü', array_column($api->replies($who(1), ['post_id' => $post])['replies'], 'display_name'), true), 'a comment of the club');
@@ -197,6 +216,7 @@ $other = $list(1, ['club' => $club])[0];
 refused(fn() => $api->deletePost($who(4), ['post_id' => $other]), 'post_missing');
 $api->deletePost($who(3), ['post_id' => $other]);
 check(!in_array($other, $list(1, ['club' => $club]), true) && count($inbox(1)) === 4, 'taken down');
+check($api->club($who(1), ['id' => $club])['club']['posts'] === count($list(1, ['club' => $club])), 'the number of announcements');
 $own = $api->createPost($who(4), ['body' => 'Kendi gönderim'])['id'];
 refused(fn() => $api->deletePost($account, ['post_id' => $own]), 'post_missing');
 
@@ -250,9 +270,15 @@ check(count($inbox($owner)) === 1 && $inbox(1) === [], 'and nobody else');
 refused(fn() => $members('pending', 1), 'club_denied');
 refused(fn() => $answer(8, 8, true), 'club_denied');
 refused(fn() => $answer(3, 10, true), 'request_missing');
-check($members('pending') === ['9', '8'] && $members('member') === [], 'requests');
+check($members('pending') === ['9', '8'] && $members('member') === ['3'], 'requests, and the team among the members');
+check($api->clubMembers($who(3), ['id' => $club])['people'][0]['role'] === 'manager' && $api->club($who(1), ['id' => $club])['club']['members'] === 1, 'with their role, and counted for everyone');
 $page = $answer(3, 8, true);
-check($page['members'] === 1 && $page['requests'] === 1 && $members('member') === ['8'] && !isset($api->club($who(8), ['id' => $club])['club']['requests']), 'accepted');
+$api->setClubMember($account, ['club_id' => $club, 'user_id' => '8', 'member' => false, 'pending' => true]);
+check($members('member') === ['8', '3'], 'a stale rejection cannot remove an approved member');
+$join(11);
+$api->setClubMember($account, ['club_id' => $club, 'user_id' => '11', 'member' => false, 'pending' => true]);
+check($members('pending') === ['9'], 'a pending request can be rejected');
+check($page['members'] === 2 && $page['requests'] === 1 && $members('member') === ['8', '3'] && !isset($api->club($who(8), ['id' => $club])['club']['requests']), 'accepted');
 check($inbox(8)[0]['type'] === 'club_member' && $inbox(8)[0]['names'] === 'Doğa Kulübü', 'told so');
 check($join(9, false) === null && $inbox(3) === [] && $members('pending') === [], 'a request taken back');
 
@@ -268,6 +294,7 @@ $join(9);
 foreach ([1, 9, 5] as $user) {
     $feeds = [$list($user, ['club' => $club]), $list($user, []), $list($user, ['following' => '1']), $list($user, ['tag' => 'gizlikamp'])];
     check(!in_array($secret, array_merge(...$feeds), true), "$user does not");
+    check($api->club($who($user), ['id' => $club])['club']['posts'] === count($feeds[0]) && count($feeds[0]) === count($list(8, ['club' => $club])) - 1, "$user does not see it counted");
     foreach (['post_missing' => [fn() => $api->post($who($user), ['post_id' => $secret]), fn() => $api->like($who($user), ['post_id' => $secret, 'liked' => true]),
         fn() => $api->reply($who($user), ['post_id' => $secret, 'body' => 'Ben de']), fn() => $api->replies($who($user), ['post_id' => $secret]),
         fn() => $api->save($who($user), ['post_id' => $secret, 'saved' => true]), fn() => $api->createPost($who($user), ['body' => 'Bakın', 'source_id' => $secret])],
@@ -310,7 +337,13 @@ check($reminded() > 0, 'a member is reminded');
 check($join(8, false) === null && $db->query("SELECT status FROM activity_participants WHERE activity_id = $camp AND user_id = 9")->fetchColumn() === 'joined', 'the seat moves on');
 check(!in_array($camp, $events(8), true) && !in_array($secret, $list(8, []), true) && $inbox(8) === [], 'nothing left for someone who left');
 $answer(3, 9, false);
-check($db->query("SELECT COUNT(*) FROM activity_participants WHERE activity_id = $camp AND status <> 'left'")->fetchColumn() == 0 && $members('member') === [], 'removed by the club');
+check($db->query("SELECT COUNT(*) FROM activity_participants WHERE activity_id = $camp AND status <> 'left'")->fetchColumn() == 0 && $members('member') === ['3'], 'removed by the club');
+// Someone of the team who also asked is listed once, and no longer among the requests.
+$db->exec("INSERT INTO club_memberships VALUES ($club, 3, 'pending')");
+check($members('pending') === [] && $members('member') === ['3'], 'the team needs no approval');
+$db->exec("UPDATE club_memberships SET status = 'member' WHERE user_id = 3");
+check($members('member') === ['3'] && $api->club($who(3), ['id' => $club])['club']['members'] === 1, 'counted once');
+$db->exec('DELETE FROM club_memberships WHERE user_id = 3');
 $seat(3);
 $team($owner, 3, null);
 check(!in_array($camp, $events(3), true) && $db->query("SELECT status FROM activity_participants WHERE activity_id = $camp AND user_id = 3")->fetchColumn() === 'left', 'leaving the team counts too');

@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useState } from 'react';
-import { Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Keyboard, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Post } from './api';
 import { MenuModal, MenuPanel } from './BottomSheet';
 import { categories, Category, categoryKeys, categoryLabel, itemLabels, ItemStatus, QuestionState } from './categories';
@@ -27,15 +27,18 @@ export type CategoryRow = { key: string; icon: IconName; label: string; selected
 /** One line that opens downwards and shows every category at once. The feed and the events share it. */
 export function CategoryPicker({ chosen, rows }: { chosen?: string; rows: CategoryRow[] }) {
   const [open, setOpen] = useState(false);
+  const { width, fontScale } = useWindowDimensions();
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel={'Kategori seç' + (chosen ? ', ' + chosen : '')} accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)}
       style={({ pressed }) => [s.opener, pressed && s.faded]}>
       <Ionicons name="grid-outline" size={22} color={colors.slate} />
-      <Text style={[s.rowText, s.strong, s.main]}>Kategori seç</Text>
-      {!!chosen && <Text style={type.small} numberOfLines={1}>{chosen}</Text>}
+      <View style={s.main}>
+        <Text style={[s.rowText, s.strong]}>Kategori seç</Text>
+        {!!chosen && <Text style={type.small}>{chosen}</Text>}
+      </View>
       <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={20} color={colors.muted} />
     </Pressable>
-    {open && <View style={s.grid}>{rows.map(({ key, ...row }) => <View key={key} style={s.half}><ChoiceRow {...row} /></View>)}</View>}
+    {open && <View style={s.grid}>{rows.map(({ key, ...row }) => <View key={key} style={width / fontScale < 400 ? s.full : s.half}><ChoiceRow {...row} /></View>)}</View>}
   </>;
 }
 
@@ -79,8 +82,8 @@ export function CategorySheet({ filter = false, places = [], returned = false, v
 }
 
 /** The category of a post that is being written or edited: one line that opens the list. */
-export function CategoryButton({ value, status, returned, disabled = false, onChange }: {
-  value?: Category; status?: ItemStatus | null; returned?: boolean; disabled?: boolean; onChange: (value?: Category, status?: ItemStatus) => void;
+export function CategoryButton({ value, status, returned, inline = false, disabled = false, onChange }: {
+  value?: Category; status?: ItemStatus | null; returned?: boolean; /** Behind the name of the writer. */ inline?: boolean; disabled?: boolean; onChange: (value?: Category, status?: ItemStatus) => void;
 }) {
   const [open, setOpen] = useState(false);
   const chosen = value && value !== 'general' ? categories[value] : undefined;
@@ -88,9 +91,14 @@ export function CategoryButton({ value, status, returned, disabled = false, onCh
   return <>
     {open && <CategorySheet value={value ?? 'general'} status={status} returned={returned} onChange={onChange} close={() => setOpen(false)} />}
     <Pressable accessibilityRole="button" accessibilityLabel={chosen ? 'Kategori: ' + text : text} accessibilityState={{ disabled }} disabled={disabled}
-      onPress={() => { Keyboard.dismiss(); setOpen(true); }} style={({ pressed }) => [s.button, (pressed || disabled) && s.faded]}>
-      <Ionicons name={chosen ? chosen[1] : 'pricetag-outline'} size={16} color={colors.primary} />
-      <Text style={s.link}>{text}</Text>
+      onPress={() => { Keyboard.dismiss(); setOpen(true); }} hitSlop={inline ? 10 : undefined} style={({ pressed }) => [s.button, inline && s.inline, (pressed || disabled) && s.faded]}>
+      {inline ? <>
+        <Ionicons name="chevron-forward" size={13} color={colors.subtle} />
+        <Text style={[s.inlineText, !!chosen && s.strong]} numberOfLines={1}>{text}</Text>
+      </> : <>
+        <Ionicons name={chosen ? chosen[1] : 'pricetag-outline'} size={16} color={colors.primary} />
+        <Text style={s.link}>{text}</Text>
+      </>}
     </Pressable>
   </>;
 }
@@ -117,7 +125,7 @@ export function FilterBar({ value, section, state, onChange }: {
         const selected = state === key;
         return <Pressable key={label} accessibilityRole="radio" accessibilityState={{ checked: selected }} hitSlop={{ top: 5, bottom: 5 }}
           onPress={() => onChange('question', key)} style={[s.segment, selected && s.segmentOn]}>
-          <Text style={[type.small, s.segmentText, selected && s.strong]} numberOfLines={1} maxFontSizeMultiplier={1.2}>{label}</Text>
+          <Text style={[type.small, s.segmentText, selected && s.strong]} maxFontSizeMultiplier={1.2}>{label}</Text>
         </Pressable>;
       })}
     </View>}
@@ -141,17 +149,20 @@ const s = StyleSheet.create({
   opener: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 54, marginHorizontal: 6, paddingHorizontal: 14, borderRadius: 16, backgroundColor: colors.background },
   grid: { flexDirection: 'row', flexWrap: 'wrap', paddingTop: 6 },
   half: { width: '50%' },
+  full: { width: '100%' },
   split: { height: 1, backgroundColor: colors.hairline, marginVertical: 6, marginHorizontal: 14 },
   pressed: { backgroundColor: colors.tint },
   faded: { opacity: 0.6 },
   button: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 7, minHeight: 44 },
+  inline: { minHeight: 24, flexShrink: 1, gap: 5, alignSelf: 'center' },
+  inlineText: { ...type.label, fontSize: 15, lineHeight: 21, fontWeight: '500', color: colors.subtle, flexShrink: 1 },
   link: { ...type.small, color: colors.primary, fontWeight: '600' },
   bar: { paddingHorizontal: 16, paddingBottom: 10, gap: 6 },
   barLine: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40 },
   clear: { minHeight: 32, justifyContent: 'center' },
   segments: { flexDirection: 'row', padding: 3, borderRadius: 11, backgroundColor: colors.hairline },
-  segment: { flex: 1, minHeight: 32, alignItems: 'center', justifyContent: 'center', borderRadius: 8 },
+  segment: { flex: 1, minHeight: 40, paddingVertical: 4, alignItems: 'center', justifyContent: 'center', borderRadius: 8 },
   segmentOn: { backgroundColor: colors.surface },
-  segmentText: { fontWeight: '500' },
+  segmentText: { fontWeight: '500', textAlign: 'center' },
   label: { ...type.small, fontWeight: '600' },
 });
