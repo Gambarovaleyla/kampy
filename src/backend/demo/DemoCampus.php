@@ -28,6 +28,8 @@ final class DemoCampus
     private array $news = [];
     /** @var array<string, array{int, list<array{string, string}>}> Who passed on a post of the guest, by its id. */
     private array $passed = [];
+    /** Whether new notifications take in more people. Beside a real one of the same group there is no room for them. */
+    private bool $gathers = true;
     /** Midnight in Turkey. */
     private int $today;
 
@@ -51,7 +53,7 @@ final class DemoCampus
         $more = require __DIR__ . '/mcbu_more.php';
         $life = require __DIR__ . '/mcbu_life.php';
         return ['people' => [...$people['people'], ...$more['people']], 'posts' => [...$people['posts'], ...$more['posts'], ...$life['posts']],
-            'guest' => require __DIR__ . '/mcbu_guest.php'] + (require __DIR__ . '/mcbu_places.php') + $life;
+            'guest' => require __DIR__ . '/mcbu_guest.php', 'groups' => require __DIR__ . '/mcbu_group.php'] + (require __DIR__ . '/mcbu_places.php') + $life;
     }
 
     /** @return list<string> */
@@ -350,7 +352,7 @@ final class DemoCampus
             default => 'NULL',
         };
         $sql = ["INSERT INTO notifications (user_id, type, data, source_post_id, source_comment_id, source_club_id, group_key, active_at, read_at) SELECT me.id, '$type', '{}', $post, $comment, $club, "
-            . ($new ? "$group, $at, NULL" : "NULL, $at, $at") . " FROM users me WHERE me.id = {$this->guest}"];
+            . ($this->gathers && $new ? $group : 'NULL') . ", $at, " . ($new ? 'NULL' : $at) . " FROM users me WHERE me.id = {$this->guest}"];
         foreach ($people as [$who, $said]) {
             $sql[] = "INSERT INTO notification_entries (notification_id, actor_id, comment_id) SELECT MAX(n.id), u.id, $said FROM notifications n CROSS JOIN users u
                 WHERE n.user_id = {$this->guest} AND n.type = '$type' AND n.active_at = $at AND u.email = {$this->email($who)} GROUP BY u.id";
@@ -369,6 +371,65 @@ final class DemoCampus
         if ($address === null) return $campus->manager($key, $guest);
         if (!filter_var($address, FILTER_VALIDATE_EMAIL)) throw new InvalidArgumentException('Not an address.');
         return [...$campus->manager($key, $guest), 'UPDATE users SET backup_email = ' . self::text(strtolower($address)) . " WHERE email = $email"];
+    }
+
+    /**
+     * Life in the group of a club, requests to join it, and a real account that runs it and gets followers and chats. For a campus that is there already:
+     * nothing else changes, and it can be repeated. @return list<string>
+     */
+    public static function group(array $data, string $key, int $account, int $now): array
+    {
+        $group = $data['groups'][$key] ?? throw new InvalidArgumentException("No group: $key");
+        if ($account < 1) throw new InvalidArgumentException('Not an account.');
+        $campus = new self(['guest' => $group['account'] + ['posts' => []]] + $data, $now, $account);
+        $campus->gathers = false;
+        $campus->tell($campus->moment(...$group['asked']), 'club_request', 'NULL', array_map(static fn(string $who): array => [$who, '0'], $group['asking']), club: $campus->clubId($key));
+        $everyone = self::EVERYONE;
+        return [
+            "DELETE FROM notifications WHERE user_id = $account AND type IN ('follow', 'club_request') AND id IN (SELECT e.notification_id FROM notification_entries e WHERE e.actor_id IN ($everyone))
+                AND NOT EXISTS (SELECT 1 FROM notification_entries e JOIN users u ON u.id = e.actor_id WHERE e.notification_id = notifications.id AND u.email NOT LIKE '%" . self::DOMAIN . "')",
+            ...$campus->friends($account), ...$campus->talk($key, $group, $account),
+        ];
+    }
+
+    private function clubId(string $key): string
+    {
+        return "(SELECT c.id FROM campus_clubs c JOIN users o ON o.id = c.owner_id WHERE o.email = {$this->email("@$key")})";
+    }
+
+    /** @return list<string> */
+    private function talk(string $key, array $group, int $account): array
+    {
+        $club = $this->clubId($key);
+        $chat = "(SELECT v.id FROM conversations v WHERE v.club_id = $club)";
+        $asking = 'SELECT id FROM users WHERE email IN (' . $this->list($group['asking']) . ')';
+        $writers = array_filter(array_unique(array_column($group['group'], 0)), static fn(string $who): bool => $who[0] !== '@');
+        $began = self::time($this->moment($group['group'][0][1], $group['group'][0][2]) - 3600);
+        $team = "NOT EXISTS (SELECT 1 FROM club_members t WHERE t.club_id = $club AND t.user_id = u.id)";
+        $sql = [
+            // Who asks is not in the club yet.
+            "DELETE FROM club_memberships WHERE club_id = $club AND user_id IN ($asking)",
+            "INSERT INTO club_memberships (club_id, user_id, status) SELECT $club, u.id, 'pending' FROM users u WHERE u.id IN ($asking) AND $team",
+            "UPDATE club_memberships SET status = 'member' WHERE club_id = $club AND user_id IN (SELECT id FROM users WHERE email IN (" . $this->list($writers) . '))',
+            "INSERT INTO club_memberships (club_id, user_id, status) SELECT $club, u.id, 'member' FROM users u WHERE u.email IN (" . $this->list($writers) . ") AND $team
+                AND NOT EXISTS (SELECT 1 FROM club_memberships m WHERE m.club_id = $club AND m.user_id = u.id)",
+            "INSERT INTO conversations (type, club_id) SELECT 'group', c.id FROM campus_clubs c WHERE c.id = $club AND NOT EXISTS (SELECT 1 FROM conversations v WHERE v.club_id = c.id)",
+            "DELETE FROM conversation_members WHERE conversation_id = $chat AND user_id IN ($asking)",
+            // Everyone who belongs to the club sees all of it.
+            "INSERT INTO conversation_members (conversation_id, user_id, accepted, joined_at) SELECT $chat, u.id, 1, $began FROM users u WHERE (u.id = (SELECT c.owner_id FROM campus_clubs c WHERE c.id = $club)
+                OR NOT $team OR EXISTS (SELECT 1 FROM club_memberships m WHERE m.club_id = $club AND m.user_id = u.id AND m.status = 'member'))
+                AND NOT EXISTS (SELECT 1 FROM conversation_members x WHERE x.conversation_id = $chat AND x.user_id = u.id)",
+            "UPDATE conversation_members SET left_at = NULL, cleared_id = 0 WHERE conversation_id = $chat AND user_id = $account",
+            "DELETE FROM messages WHERE conversation_id = $chat AND sender_id IN (" . self::EVERYONE . ')',
+        ];
+        foreach ($this->byTime($group['group'], 1) as $n => [$moment, $row]) {
+            $at = self::time($moment);
+            $event = isset($row[4]) ? $this->beginning('activities', 'title', $row[4][1]) : 'NULL';
+            $sql[] = "INSERT INTO messages (conversation_id, sender_id, body, activity_id, created_at) SELECT $chat, u.id, " . self::text($row[3]) . ", $event, $at FROM users u WHERE u.email = {$this->email($row[0])}";
+            if ($n === count($group['group']) - $group['unread'] - 1) $read = $at;
+        }
+        $own = "SELECT v.id FROM conversations v WHERE v.club_id = $club";
+        return [...$sql, $this->reads($own, "= $account", $read), $this->reads($own, 'IN (' . self::EVERYONE . ')', self::time($this->now))];
     }
 
     /** @return list<string> */
@@ -401,7 +462,8 @@ final class DemoCampus
             }
         }
         foreach ($this->data['guest']['clubs'] as $key) {
-            $sql[] = "INSERT INTO club_followers (club_id, user_id) SELECT c.id, $guest FROM campus_clubs c JOIN users o ON o.id = c.owner_id WHERE o.email = {$this->emails["@$key"]}";
+            $sql[] = "INSERT INTO club_followers (club_id, user_id) SELECT c.id, $guest FROM campus_clubs c JOIN users o ON o.id = c.owner_id WHERE o.email = {$this->emails["@$key"]}
+                AND NOT EXISTS (SELECT 1 FROM club_followers f WHERE f.club_id = c.id AND f.user_id = $guest)";
         }
         foreach ($this->passed as $post => [$moment, $people]) $this->tell($moment, 'repost', $post, $people);
         foreach ($this->data['guest']['runs'] as $key) array_push($sql, ...$this->manager($key, $guest));

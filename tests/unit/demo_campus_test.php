@@ -169,6 +169,43 @@ foreach ([['yok', 'a@example.com'], ['kod', "x' OR 1=1"]] as [$key, $address]) {
     try { DemoCampus::runBy($data, $key, 1, $address); $refused = false; } catch (InvalidArgumentException) { $refused = true; }
     check($refused, "refused: $key $address");
 }
+// The group of a club, the requests to join it, and a second real account that runs it. What a real student does there stays.
+$plan = $data['groups']['kod'];
+$others = array_map($count, ['posts', 'comments', 'activities', 'campus_clubs']);
+foreach ([1, 2] as $round) {
+    foreach (DemoCampus::group($data, 'kod', 2, time()) as $statement) $db->exec($statement);
+    if ($round === 1) $api->sendMessage($who(1), ['club_id' => $code['id'], 'body' => 'Gerçek mesaj']);
+}
+check(array_map($count, ['posts', 'comments', 'activities', 'campus_clubs']) === $others, 'nothing else changes');
+$asking = $api->clubMembers($who(2), ['id' => $code['id'], 'status' => 'pending'])['people'];
+$handles = array_column($asking, 'username'); sort($handles);
+$expected = $plan['asking']; sort($expected);
+check($handles === $expected && $api->club($who(2), ['id' => $code['id']])['club']['requests'] === count($expected), 'who asks to join');
+$list = $api->conversations($who(2), []);
+$requests = array_filter($plan['account']['chats'], fn(array $chat): bool => $chat[3]);
+check(count($list['conversations']) === count($plan['account']['chats']) - count($requests) && $list['requests'] === count($requests), 'chats of the manager');
+$unread = array_column($plan['account']['chats'], 2, 0);
+foreach ($list['conversations'] as $chat) check($chat['unread_count'] === $unread[$chat['person']['username']], 'unread from ' . $chat['person']['username']);
+$talk = $api->messages($who(2), ['club_id' => $code['id']]);
+$written = array_values(array_filter($talk['messages'], fn(array $message): bool => $message['body'] !== 'Gerçek mesaj'));
+$bodies = array_reverse(array_column($plan['group'], 3));
+check(count($written) >= 20 && array_column($written, 'body') === array_slice($bodies, 0, count($written)) && count($talk['messages']) - count($written) <= 1, 'the group in its order');
+check((int) $db->query("SELECT COUNT(*) FROM messages WHERE body = 'Gerçek mesaj'")->fetchColumn() === 1, 'the real message stays');
+check($list['groups'][0]['unread_count'] >= $plan['unread'], 'new in the group');
+$page = $api->timeline($who(2), ['author' => '2'])['profile'];
+check($page['follower_count'] >= $plan['account']['followers'] && $page['following_count'] >= $plan['account']['following'], 'followers of the manager');
+$inbox = (new NotificationService($db))->inbox('2', null)['notifications'];
+$told = array_values(array_filter($inbox, fn(array $item): bool => $item['type'] === 'club_request'));
+check(count($told) === 1 && $told[0]['total'] === count($expected), 'one notification for the requests');
+$first = array_values(array_filter($asking, fn(array $person): bool => $person['username'] === 'ipeknazyrdk'))[0]['id'];
+refused(fn() => $api->messages($who((int) $first), ['club_id' => $code['id']]), 'club_chat_denied');
+$api->setClubMember($who(2), ['club_id' => $code['id'], 'user_id' => $first, 'member' => true]);
+check($api->messages($who((int) $first), ['club_id' => $code['id']])['messages'] === [], 'accepted, and sees what comes from now on');
+foreach ([['yok', 2], ['kod', 0]] as [$key, $account]) {
+    try { DemoCampus::group($data, $key, $account, time()); $refused = false; } catch (InvalidArgumentException) { $refused = true; }
+    check($refused, "refused: group $key $account");
+}
+$db->exec("DELETE FROM messages WHERE body = 'Gerçek mesaj'");
 foreach (DemoCampus::remove($data) as $statement) $db->exec($statement);
 check(array_map($count, array_slice($tables, 0, 2)) === [$before[0], 1] && $count('messages') === 1 && $count('conversations') === 1, 'only the real things are left');
 foreach (['campus_clubs', 'activities', 'listings'] as $table) check($count($table) === 0, "$table is empty");

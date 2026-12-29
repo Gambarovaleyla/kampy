@@ -1,9 +1,9 @@
 {
   "project_name": "Kampy - Üniversite Öğrencileri İçin Kampüs Sosyal Ağı",
-  "live_url": "",
+  "live_url": "https://expo.dev/artifacts/eas/8yzeVlHMH3k8q7asaYXIHqqP2pEp6rrf0qPFOOfn4JA.apk",
   "health_endpoint": "https://lulusolutions.com.tr/backend/kampy/api/v1/health",
   "repo_url": "https://github.com/Gambarovaleyla/kampy",
-  "ci_run_url": "https://github.com/Gambarovaleyla/kampy/actions/runs/52130240456",
+  "ci_run_url": "https://github.com/Gambarovaleyla/kampy/actions/runs/52359914118",
   "demo_video_url": "",
   "demo_timestamps": {
     "live_product_walkthrough": "",
@@ -11,13 +11,15 @@
     "ci_cd_and_ai_workflow": ""
   },
   "tech_stack": [
-    "Expo",
     "React Native",
+    "Expo",
     "TypeScript",
     "PHP",
+    "REST API",
     "MySQL",
     "MariaDB",
     "Docker",
+    "Docker Compose",
     "GitHub Actions"
   ],
   "ai_tools_used": [
@@ -26,34 +28,34 @@
   ],
   "team_members": [
     {
-      "name": "",
-      "student_id": "",
+      "name": "Leyla Gambarova",
+      "student_id": "242802083",
       "github_username": "Gambarovaleyla",
-      "role": ""
+      "role": "Sistem mimarisi, mobil uygulama ve API geliştirme, veritabanı ve DevOps"
     },
     {
       "name": "Ömer Faruk Eren",
-      "student_id": "",
+      "student_id": "242804001",
       "github_username": "omerfrkrn",
-      "role": ""
-    },
-    {
-      "name": "Elif Basyigit",
-      "student_id": "",
-      "github_username": "elifbasyigit0307",
-      "role": ""
+      "role": "Kampüs akışı, sosyal etkileşimler ve ilanlar"
     },
     {
       "name": "Emir Can Tahtalıoğlu",
-      "student_id": "",
+      "student_id": "242804011",
       "github_username": "EmirThtl",
-      "role": ""
+      "role": "Mobil arayüz, kullanıcı deneyimi ve iş kuralları"
     },
     {
-      "name": "Berkay",
-      "student_id": "",
-      "github_username": "",
-      "role": ""
+      "name": "Elif Başyiğit",
+      "student_id": "242802059",
+      "github_username": "elifbasyigit0307",
+      "role": "Mesajlaşma, bildirimler, keşfet ve takip istekleri"
+    },
+    {
+      "name": "Berkay Özdalı",
+      "student_id": "2528002012",
+      "github_username": "ozdaliberkay",
+      "role": "Harita entegrasyonu, hesap güvenliği ve içerik moderasyonu"
     }
   ]
 }
