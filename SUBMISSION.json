@@ -3,12 +3,12 @@
   "live_url": "https://expo.dev/artifacts/eas/8yzeVlHMH3k8q7asaYXIHqqP2pEp6rrf0qPFOOfn4JA.apk",
   "health_endpoint": "https://lulusolutions.com.tr/backend/kampy/api/v1/health",
   "repo_url": "https://github.com/Gambarovaleyla/kampy",
-  "ci_run_url": "https://github.com/Gambarovaleyla/kampy/actions/runs/52359914118",
-  "demo_video_url": "",
+  "ci_run_url": "https://github.com/Gambarovaleyla/kampy/actions/runs/52605205677",
+  "demo_video_url": "https://youtu.be/vDckisRpOOU",
   "demo_timestamps": {
-    "live_product_walkthrough": "",
-    "core_logic_and_error_case": "",
-    "ci_cd_and_ai_workflow": ""
+    "live_product_walkthrough": "00:00",
+    "core_logic_and_error_case": "01:18",
+    "ci_cd_and_ai_workflow": "04:51"
   },
   "tech_stack": [
     "React Native",
